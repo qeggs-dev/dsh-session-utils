@@ -1,0 +1,3 @@
+- insert:
+    - id: session-utils
+      name: '@local/dsh-session-utils'

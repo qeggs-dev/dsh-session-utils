@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Session Utils">
+  <defs>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#eaf2ff"/>
+      <stop offset="1" stop-color="#d3e3fb"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="9" width="26" height="33" rx="5" fill="none" stroke="#4b78d6" stroke-width="2.6" opacity="0.55"/>
+  <path d="M13 18h11M13 25h11M13 32h7" fill="none" stroke="#4b78d6" stroke-width="2.2" stroke-linecap="round" opacity="0.55"/>
+  <rect x="15" y="20" width="28" height="34" rx="5" fill="url(#card)" stroke="#2f5fc4" stroke-width="2.8"/>
+  <path d="M23 29h12M23 36h12M23 43h8" fill="none" stroke="#2f5fc4" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M46 24h4" fill="none" stroke="#27a06a" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M49 24l6-7M49 24l6 7" fill="none" stroke="#27a06a" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="56.5" cy="16" r="2.6" fill="#27a06a"/>
+  <circle cx="56.5" cy="32" r="2.6" fill="#27a06a"/>
+</svg>

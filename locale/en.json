@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session Utils",
+    "description": "Git-like Session operations for Agents: list workspaces and Sessions, check whether a Session exists, create a Session (workspace, permission, preset, model, first message), send, wait, fork, archive, and move Sessions, plus a composer button that copies the current Session ID."
+  }
+}

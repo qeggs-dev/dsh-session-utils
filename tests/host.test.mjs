@@ -1,0 +1,1112 @@
+/**
+ * Contract tests for the six Session Utils tools.
+ *
+ * These drive the Host half with in-memory fakes: no Harness, no database, no
+ * profile. They pin the observable contract — which service call each tool
+ * makes, what it writes, and the workspace / self / running boundaries.
+ */
+
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { apply, inject, name } from '../host.js'
+
+const CALLER_CWD = 'D:\\Projects\\demo'
+const OTHER_CWD = 'D:\\Projects\\other'
+const SELF_ID = 'session-self'
+
+/** Two completed turns; enough for move's re-home cut. */
+function sampleEvents(id = 'session-source') {
+  return [
+    { type: 'user/message', seq: 0, time: 1000, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] } },
+    { type: 'turn/start', seq: 1, time: 1001, data: { turn: 1 } },
+    { type: 'assistant/message', seq: 2, time: 1002, data: { message: { content: [{ type: 'text', text: 'hello' }] } } },
+    { type: 'turn/end', seq: 3, time: 1003, data: { turn: 1, reason: { kind: 'completed' } } },
+    { type: 'session/title', seq: 4, time: 1004, data: { title: `${id} title` } }
+  ]
+}
+
+/**
+ * Build one plugin context and its fakes.
+ *
+ * @param {object} [options] - scenario overrides.
+ */
+function harness(options = {}) {
+  const config = { wakeGraceMs: 0, ...(options.config ?? {}) }
+  const state = {
+    calls: [],
+    persisted: [],
+    archived: new Set(options.archived ?? []),
+    summaries: new Map(),
+    agents: new Map(),
+    live: new Map(),
+    inspected: new Map(),
+    titles: new Map(),
+    listeners: new Map(),
+    effects: [],
+    pushed: [],
+    delivered: [],
+    mode: options.mode,
+    approvalOutcome: 'allowed-once',
+    approvalOverride: undefined,
+    modelSelection: undefined,
+    agentPreset: 'standard',
+    defaultSelection: { provider: 'deepseek-official', model: 'deepseek-flash' },
+    providers: [{ id: 'deepseek-official' }, { id: 'other-provider' }],
+    services: options.sleepControl === undefined ? {} : { sleepControl: options.sleepControl }
+  }
+
+  const workspaces = options.workspaces ?? [
+    {
+      id: 'ws-demo',
+      title: 'Demo',
+      path: CALLER_CWD,
+      sessionIds: ['session-source', SELF_ID],
+      async attachSession(id) {
+        state.calls.push({ kind: 'attach', workspace: this.id, id })
+      },
+      async detachSession(id) {
+        state.calls.push({ kind: 'detach', workspace: this.id, id })
+      }
+    },
+    {
+      id: 'ws-other',
+      title: 'Other',
+      path: OTHER_CWD,
+      sessionIds: [],
+      async attachSession(id) {
+        state.calls.push({ kind: 'attach', workspace: this.id, id })
+      },
+      async detachSession(id) {
+        state.calls.push({ kind: 'detach', workspace: this.id, id })
+      }
+    }
+  ]
+
+  /**
+   * A fake live Agent that records plugin-pushed messages.
+   *
+   * @param {string} id - Session id.
+   * @param {'idle' | 'running'} [status] - reported status.
+   */
+  function agentFor(id, status = 'idle') {
+    return {
+      id,
+      status,
+      followup(message) {
+        state.delivered.push({ id, mode: 'queue', message })
+      },
+      steer(message) {
+        state.delivered.push({ id, mode: 'steer', message })
+      }
+    }
+  }
+
+  const tools = new Map()
+  const ctx = {
+    tools: {
+      register(definition) {
+        tools.set(definition.name, definition)
+        return () => tools.delete(definition.name)
+      }
+    },
+    on(event, listener) {
+      state.listeners.set(event, listener)
+      return () => state.listeners.delete(event)
+    },
+    get(name) {
+      return state.services[name]
+    },
+    inject(deps, callback) {
+      if (!deps.every((dep) => state.services[dep] !== undefined)) return () => {}
+      const child = Object.create(ctx)
+      for (const dep of deps) child[dep] = state.services[dep]
+      const dispose = callback(child)
+      return typeof dispose === 'function' ? dispose : () => {}
+    },
+    effect(factory) {
+      const dispose = factory()
+      if (typeof dispose === 'function') state.effects.push(dispose)
+      return () => {}
+    },
+    sessions: {
+      get(id) {
+        return state.live.get(id)
+      }
+    },
+    agents: {
+      get(id) {
+        return state.agents.get(id)
+      }
+    },
+    workingDirectory: {
+      get(session) {
+        return session.header?.cwd
+      }
+    },
+    sessionController: {
+      async list() {
+        return { items: [...state.summaries.values()] }
+      },
+      async projections({ sessionId }) {
+        const title = state.titles.get(sessionId)
+        return { values: title === undefined ? {} : { title } }
+      },
+      async prompt(request) {
+        state.calls.push({ kind: 'prompt', request })
+        return { accepted: true }
+      },
+      async resolveAgent(sessionId) {
+        state.calls.push({ kind: 'resolveAgent', sessionId })
+        const known = state.live.has(sessionId) || state.inspected.has(sessionId)
+        if (!known) return { error: { message: `session "${sessionId}" not found` } }
+        return { agent: agentFor(sessionId) }
+      },
+      async fork(request) {
+        state.calls.push({ kind: 'fork', request })
+        return { sessionId: 'session-forked' }
+      },
+      async create(request) {
+        state.calls.push({ kind: 'create', request })
+        const sessionId = 'session-new'
+        state.live.set(sessionId, {
+          id: sessionId,
+          seq: 0,
+          appended: [],
+          append(type, data) {
+            this.appended.push({ type, data })
+          }
+        })
+        return { sessionId }
+      },
+      async selectModel(request) {
+        state.calls.push({ kind: 'selectModel', request })
+        return { selected: request }
+      }
+    },
+    sessionProjections: {
+      stateOf(session, key) {
+        if (session === undefined) throw new Error('sessionProjections.stateOf requires a Session')
+        if (key === 'modelSelection') return state.modelSelection
+        if (key === 'agentPreset') return state.agentPreset
+        return undefined
+      }
+    },
+    llm: {
+      listProviders() {
+        return state.providers
+      },
+      async resolveCallConfig(config) {
+        state.calls.push({ kind: 'resolveCallConfig', config })
+        return config
+      }
+    },
+    agentDefaultModel: {
+      currentSelection() {
+        return state.defaultSelection
+      }
+    },
+    sessionPersistence: {
+      async create(header, createOptions) {
+        const handle = {
+          header,
+          options: createOptions,
+          events: [],
+          async append(batch) {
+            handle.events.push(...batch)
+          },
+          async flush() {},
+          async close() {}
+        }
+        state.persisted.push(handle)
+        return handle
+      },
+      async stat(id) {
+        const value = state.inspected.get(id)
+        if (value === undefined) return undefined
+        return {
+          header: value.meta,
+          formatStatus: 'current',
+          revision: 'rev',
+          eventCount: value.events.length
+        }
+      },
+      async open(id) {
+        const value = state.inspected.get(id)
+        if (value === undefined) throw new Error(`session "${id}" not found`)
+        return {
+          id,
+          header: value.meta,
+          inheritedEventCount: value.inheritedEventCount ?? 0,
+          async read() {
+            return { eventState: 'detached', events: value.events }
+          },
+          async close() {}
+        }
+      }
+    },
+    workspaceRegistry: {
+      list() {
+        return workspaces
+      },
+      get archivedSessionIds() {
+        return [...state.archived]
+      },
+      async resolveByPath(path) {
+        return workspaces.find((workspace) => workspace.path.toLowerCase() === String(path).toLowerCase())
+      },
+      async archiveSession(id, archiveOptions) {
+        state.calls.push({ kind: 'archive', id, options: archiveOptions ?? {} })
+        if (options.archiveThrowsActive === true && state.calls.filter((call) => call.kind === 'archive').length === 1) {
+          const error = new Error('active')
+          error.name = 'WorkspaceActiveSessionError'
+          throw error
+        }
+        state.archived.add(id)
+      }
+    },
+    approval: {
+      async request(request) {
+        state.calls.push({ kind: 'approval', request })
+        return state.approvalOutcome
+      },
+      overrideOf(session) {
+        if (session === undefined) throw new Error('approval.overrideOf requires a Session')
+        return state.approvalOverride
+      }
+    },
+    sandboxPolicy: {
+      defaultMode: 'danger-full-access',
+      overrideOf() {
+        return state.mode
+      }
+    }
+  }
+
+  // The caller itself is a live Agent unless a test overrides its status.
+  if (!state.agents.has(SELF_ID)) state.agents.set(SELF_ID, agentFor(SELF_ID))
+
+  apply(ctx, config)
+
+  const exec = {
+    agent: { id: SELF_ID, session: { id: SELF_ID, header: { cwd: CALLER_CWD } } },
+    callId: 'call-1',
+    signal: new AbortController().signal
+  }
+
+  /** Register one inspected Session's header and log. */
+  function addSession(id, overrides = {}) {
+    const events = overrides.events ?? sampleEvents(id)
+    const meta = {
+      version: 4,
+      id,
+      createdAt: 900,
+      cwd: CALLER_CWD,
+      isSeeded: false,
+      agentPreset: 'standard',
+      ...(overrides.meta ?? {})
+    }
+    state.inspected.set(id, { meta, events, inheritedEventCount: 0 })
+    state.summaries.set(id, {
+      sessionId: id,
+      running: false,
+      blank: false,
+      cwd: meta.cwd,
+      updatedAt: 1000,
+      projections: { values: {} },
+      ...(meta.origin === undefined ? {} : { origin: meta.origin }),
+      ...(overrides.summary ?? {})
+    })
+    return { meta, events }
+  }
+
+  addSession('session-source')
+
+  /** Dispatch one Session event into the plugin's global listener. */
+  function emitSession(sessionId, event) {
+    const listener = state.listeners.get('session/event')
+    if (listener === undefined) throw new Error('no session/event listener registered')
+    listener({ id: sessionId }, event)
+  }
+
+  return { ctx, tools, exec, state, workspaces, addSession, emitSession, agentFor }
+}
+
+test('plugin identity', () => {
+  assert.equal(name, 'session-utils')
+  for (const service of ['tools', 'sessions', 'agents', 'sessionController', 'sessionPersistence', 'workspaceRegistry', 'workingDirectory']) {
+    assert.ok(inject.includes(service), `inject must include ${service}`)
+  }
+})
+
+test('session_list skips archived and subagent sessions and honours active', async () => {
+  const h = harness({ archived: ['session-archived'] })
+  h.addSession('session-archived')
+  h.addSession('session-sub', { meta: { origin: 'subagent', cwd: CALLER_CWD } })
+  h.addSession('session-running', { summary: { running: true, updatedAt: 2000 } })
+  h.state.titles.set('session-source', 'Source title')
+
+  const list = h.tools.get('session_list')
+  const all = await list.execute({}, h.exec)
+  const ids = all.sessions.map((row) => row.sessionId)
+  assert.deepEqual(ids, ['session-running', 'session-source'])
+  assert.equal(all.sessions[1].title, 'Source title')
+  assert.equal(all.sessions[1].workspace, 'Demo')
+  assert.equal(all.sessions[1].self, false)
+
+  const running = await list.execute({ active: true }, h.exec)
+  assert.deepEqual(running.sessions.map((row) => row.sessionId), ['session-running'])
+
+  const withSubagents = await list.execute({ include_subagents: true }, h.exec)
+  assert.ok(withSubagents.sessions.some((row) => row.sessionId === 'session-sub'))
+
+  const other = await list.execute({ workspace: 'Other' }, h.exec)
+  assert.deepEqual(other.sessions, [])
+})
+
+test('session_send prefixes the sender and skips waiting for an idle target', async () => {
+  const h = harness()
+  const result = await h.tools.get('session_send').execute({ session_id: 'session-source', text: 'ping' }, h.exec)
+  assert.equal(h.state.delivered.length, 1, 'one plugin message must be pushed')
+  const { id, mode, message } = h.state.delivered[0]
+  assert.equal(id, 'session-source')
+  assert.equal(mode, 'queue')
+  assert.equal(message.role, 'user')
+  assert.equal(message.source.kind, 'agent-message')
+  assert.equal(message.source.form, 'relay')
+  assert.equal(message.source.senderSessionId, SELF_ID)
+  assert.equal(message.content[0].text, `[来自会话 ${SELF_ID}]\nping`)
+  assert.equal(result.waitedMs, 0)
+  assert.equal(result.self, false)
+})
+
+test('session_send can address the caller itself without waiting', async () => {
+  const h = harness()
+  h.state.agents.set(SELF_ID, h.agentFor(SELF_ID, 'running'))
+  await h.tools.get('session_send').execute({ session_id: SELF_ID, text: 'note' }, h.exec)
+  const delivered = h.state.delivered[0]
+  assert.equal(delivered.message.content[0].text, 'note', 'self messages carry no sender prefix')
+  assert.equal(delivered.message.source.senderSessionId, SELF_ID)
+})
+
+test('session_send refuses another workspace and archived targets', async () => {
+  const h = harness({ archived: ['session-archived'] })
+  h.addSession('session-foreign', { meta: { cwd: OTHER_CWD } })
+  h.addSession('session-archived')
+
+  await assert.rejects(
+    () => h.tools.get('session_send').execute({ session_id: 'session-foreign', text: 'x' }, h.exec),
+    /another workspace/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_send').execute({ session_id: 'session-archived', text: 'x' }, h.exec),
+    /is archived/
+  )
+  assert.equal(h.state.delivered.length, 0)
+})
+
+test('session_send waits for a running target to finish its turn', async () => {
+  const h = harness()
+  h.state.agents.set('session-source', h.agentFor('session-source', 'running'))
+  setTimeout(() => h.state.agents.set('session-source', h.agentFor('session-source', 'idle')), 50)
+  const result = await h.tools.get('session_send').execute({ session_id: 'session-source', text: 'later' }, h.exec)
+  assert.ok(result.waitedMs >= 0)
+  assert.equal(h.state.delivered.length, 1)
+})
+
+test('session_send refuses to block on a target that never goes idle', async () => {
+  const h = harness({ config: { waitTimeoutMs: 1000 } })
+  h.state.agents.set('session-source', h.agentFor('session-source', 'running'))
+  await assert.rejects(
+    () => h.tools.get('session_send').execute({ session_id: 'session-source', text: 'x' }, h.exec),
+    /is still running/
+  )
+  assert.equal(h.state.delivered.length, 0)
+})
+
+test('session_wait refuses self and returns immediately for an idle target', async () => {
+  const h = harness()
+  await assert.rejects(
+    () => h.tools.get('session_wait').execute({ session_id: SELF_ID }, h.exec),
+    /Cannot wait for the caller itself/
+  )
+  const result = await h.tools.get('session_wait').execute({ session_id: 'session-source' }, h.exec)
+  assert.equal(result.produced, false)
+  assert.equal(result.timedOut, false)
+  assert.deepEqual(result.messages, [])
+})
+
+test('session_wait returns the assistant text produced by the finished turn', async () => {  const h = harness()
+  const source = h.addSession('session-source')
+  h.state.agents.set('session-source', { id: 'session-source', status: 'running' })
+  setTimeout(() => {
+    source.events.push({
+      type: 'assistant/message',
+      seq: source.events.length,
+      time: 2000,
+      data: { message: { content: [{ type: 'text', text: 'answer' }] } }
+    })
+    source.events.push({ type: 'turn/end', seq: source.events.length, time: 2001, data: { turn: 2, reason: { kind: 'completed' } } })
+    h.state.agents.set('session-source', { id: 'session-source', status: 'idle' })
+  }, 50)
+  const result = await h.tools.get('session_wait').execute({ session_id: 'session-source' }, h.exec)
+  assert.equal(result.produced, true)
+  assert.equal(result.timedOut, false)
+  assert.deepEqual(result.messages, [{ role: 'assistant', text: 'answer' }])
+  assert.equal(result.turnEnd, 'completed')
+})
+
+test('session_wait sees a reply that finished between send and wait', async () => {
+  const h = harness()
+  const source = h.addSession('session-source')
+  await h.tools.get('session_send').execute({ session_id: 'session-source', text: 'go' }, h.exec)
+  // The target answered before the wait began; a strict wait-entry baseline
+  // would miss it.
+  source.events.push({
+    type: 'assistant/message',
+    seq: source.events.length,
+    time: 2000,
+    data: { message: { content: [{ type: 'text', text: 'fast answer' }] } }
+  })
+  source.events.push({ type: 'turn/end', seq: source.events.length, time: 2001, data: { turn: 2, reason: { kind: 'completed' } } })
+
+  const result = await h.tools.get('session_wait').execute({ session_id: 'session-source' }, h.exec)
+  assert.equal(result.produced, true)
+  assert.deepEqual(result.messages, [{ role: 'assistant', text: 'fast answer' }])
+
+  // The handshake marker is consumed, so a second wait does not replay it.
+  const again = await h.tools.get('session_wait').execute({ session_id: 'session-source' }, h.exec)
+  assert.equal(again.produced, false)
+})
+
+test('session_fork defaults to the caller and forwards an explicit boundary', async () => {
+  const h = harness()
+  const self = await h.tools.get('session_fork').execute({}, h.exec)
+  assert.deepEqual(h.state.calls.find((call) => call.kind === 'fork').request, { sessionId: SELF_ID })
+  assert.equal(self.sessionId, 'session-forked')
+
+  await h.tools.get('session_fork').execute({ session_id: 'session-source', at_seq: 3 }, h.exec)
+  assert.deepEqual(h.state.calls.filter((call) => call.kind === 'fork')[1].request, { sessionId: 'session-source', atSeq: 3 })
+})
+
+test('session_fork rejects bad boundaries, subagent sources, and archived sources', async () => {
+  const h = harness({ archived: ['session-archived'] })
+  h.addSession('session-sub', { meta: { origin: 'subagent' } })
+  h.addSession('session-archived')
+
+  await assert.rejects(() => h.tools.get('session_fork').execute({ at_seq: -1 }, h.exec), /at_seq/)
+  await assert.rejects(() => h.tools.get('session_fork').execute({ session_id: 'session-sub' }, h.exec), /subagent session/)
+  await assert.rejects(() => h.tools.get('session_fork').execute({ session_id: 'session-archived' }, h.exec), /is archived/)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'fork').length, 0)
+})
+
+test('session_archive archives an idle target and short-circuits when already archived', async () => {
+  const h = harness()
+  const result = await h.tools.get('session_archive').execute({ session_id: 'session-source' }, h.exec)
+  assert.equal(result.alreadyArchived, false)
+  assert.equal(result.title, 'session-source title')
+  const archive = h.state.calls.find((call) => call.kind === 'archive')
+  assert.equal(archive.id, 'session-source')
+  assert.deepEqual(archive.options, {})
+
+  const again = await h.tools.get('session_archive').execute({ session_id: 'session-source' }, h.exec)
+  assert.equal(again.alreadyArchived, true)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'archive').length, 1)
+})
+
+test('session_archive retries with stopActivity for a still-active session', async () => {
+  const h = harness({ archiveThrowsActive: true })
+  const result = await h.tools.get('session_archive').execute({ session_id: 'session-source' }, h.exec)
+  assert.equal(result.stoppedActivity, true)
+  const calls = h.state.calls.filter((call) => call.kind === 'archive')
+  assert.equal(calls.length, 2)
+  assert.deepEqual(calls[1].options, { stopActivity: true })
+})
+
+test('session_archive refuses the caller itself and subagent sessions', async () => {
+  const h = harness()
+  h.addSession('session-sub', { meta: { origin: 'subagent' } })
+  await assert.rejects(() => h.tools.get('session_archive').execute({ session_id: SELF_ID }, h.exec), /Cannot archive the caller itself/)
+  await assert.rejects(() => h.tools.get('session_archive').execute({ session_id: 'session-sub' }, h.exec), /subagent session/)
+})
+
+test('session_move re-accounts a session whose cwd already matches the target', async () => {
+  const h = harness()
+  h.workspaces.push({
+    id: 'ws-demo-copy',
+    title: 'Demo copy',
+    path: 'D:\\Projects\\demo',
+    sessionIds: [],
+    async attachSession(id) {
+      h.state.calls.push({ kind: 'attach', workspace: this.id, id })
+    },
+    async detachSession(id) {
+      h.state.calls.push({ kind: 'detach', workspace: this.id, id })
+    }
+  })
+  const result = await h.tools.get('session_move').execute({ session_id: 'session-source', workspace: 'Demo copy' }, h.exec)
+  assert.equal(result.rehomed, false)
+  assert.equal(result.sessionId, 'session-source')
+  assert.deepEqual(h.state.calls.filter((call) => call.kind === 'detach').map((call) => call.workspace), ['ws-demo'])
+  assert.deepEqual(h.state.calls.filter((call) => call.kind === 'attach').map((call) => call.workspace), ['ws-demo-copy'])
+})
+
+test('session_move re-homes a session into a different directory and archives the source', async () => {
+  const h = harness()
+  const result = await h.tools.get('session_move').execute({ session_id: 'session-source', workspace: 'Other' }, h.exec)
+  assert.equal(result.rehomed, true)
+  assert.equal(result.previousSessionId, 'session-source')
+  assert.match(result.sessionId, /^session-[0-9a-f-]{36}$/)
+  assert.equal(result.archivedSource, true)
+
+  const handle = h.state.persisted[0]
+  assert.equal(handle.header.cwd, OTHER_CWD)
+  assert.equal(handle.header.isSeeded, true)
+  assert.equal(handle.header.parentSession, undefined)
+  assert.equal(handle.options.inheritedEventCount, 5)
+  assert.equal(handle.events.at(-1).type, 'session/end-seed')
+  assert.deepEqual(h.state.calls.filter((call) => call.kind === 'attach').map((call) => call.workspace), ['ws-other'])
+  const archive = h.state.calls.find((call) => call.kind === 'archive')
+  assert.equal(archive.id, 'session-source')
+  assert.deepEqual(archive.options, { stopActivity: true })
+})
+
+test('workspace_list reports paths, counts, and the caller workspace', async () => {
+  const h = harness()
+  const result = await h.tools.get('workspace_list').execute({}, h.exec)
+  assert.equal(result.total, 2)
+  const demo = result.workspaces.find((workspace) => workspace.id === 'ws-demo')
+  assert.equal(demo.title, 'Demo')
+  assert.equal(demo.path, CALLER_CWD)
+  assert.equal(demo.current, true)
+  assert.equal(demo.sessions, 2)
+  assert.equal(demo.pathOk, true)
+  const other = result.workspaces.find((workspace) => workspace.id === 'ws-other')
+  assert.equal(other.current, false)
+  assert.equal(other.sessions, 0)
+})
+
+test('session_archive can hide a Session whose log cannot be inspected', async () => {
+  const h = harness()
+  h.state.inspected.delete('session-source')
+  const result = await h.tools.get('session_archive').execute({ session_id: 'session-source' }, h.exec)
+  assert.equal(result.alreadyArchived, false)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'archive').length, 1)
+})
+
+test('session_move rewrites backend delivery markers to the new Session id', async () => {
+  const h = harness()
+  const events = sampleEvents()
+  events.push({
+    type: 'session-log-deepseek/delivery-accepted',
+    seq: events.length,
+    time: 1005,
+    data: { sessionId: 'session-source', sessionFormatVersion: 4, throughSeq: 4 }
+  })
+  h.addSession('session-source', { events })
+  const result = await h.tools.get('session_move').execute({ session_id: 'session-source', workspace: 'Other' }, h.exec)
+  const handle = h.state.persisted[0]
+  const marker = handle.events.find((event) => event.type === 'session-log-deepseek/delivery-accepted')
+  assert.ok(marker, 'the marker must survive the copy')
+  assert.equal(marker.data.sessionId, result.sessionId)
+  assert.equal(marker.data.throughSeq, 4)
+  assert.equal(handle.options.inheritedEventCount, 6)
+})
+
+test('session_move refuses self, unknown workspaces, and cross-workspace pulls by default', async () => {
+  const h = harness()
+  h.addSession('session-foreign', { meta: { cwd: OTHER_CWD } })
+  h.workspaces[1].sessionIds.push('session-foreign')
+
+  await assert.rejects(
+    () => h.tools.get('session_move').execute({ session_id: SELF_ID, workspace: 'Other' }, h.exec),
+    /Cannot move the caller itself/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_move').execute({ session_id: 'session-source', workspace: 'Nope' }, h.exec),
+    /not found\. Available:/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_move').execute({ session_id: 'session-foreign', workspace: 'Demo' }, h.exec),
+    /another workspace/
+  )
+})
+
+test('non-full-access callers need one approval per write', async () => {
+  const h = harness({ mode: 'workspace-write' })
+  h.state.approvalOutcome = 'rejected'
+  await assert.rejects(
+    () => h.tools.get('session_send').execute({ session_id: 'session-source', text: 'secret' }, h.exec),
+    /Not approved/
+  )
+  assert.equal(h.state.delivered.length, 0, 'a rejected write must not happen')
+
+  h.state.approvalOutcome = 'allowed-once'
+  const result = await h.tools.get('session_send').execute({ session_id: 'session-source', text: 'secret' }, h.exec)
+  assert.equal(result.ok, true)
+  const approvals = h.state.calls.filter((call) => call.kind === 'approval')
+  assert.equal(approvals.length, 2)
+  assert.equal(approvals.at(-1).request.toolName, 'session_send')
+  assert.match(approvals.at(-1).request.reason, /session-source/)
+  assert.match(approvals.at(-1).request.displayReason.zh, /secret/)
+
+  // Sending to yourself never leaves the Session, so it asks for nothing.
+  const before = h.state.calls.filter((call) => call.kind === 'approval').length
+  await h.tools.get('session_send').execute({ session_id: SELF_ID, text: 'note' }, h.exec)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, before)
+})
+
+test('full-access callers write without approval', async () => {
+  const h = harness()
+  await h.tools.get('session_archive').execute({ session_id: 'session-source' }, h.exec)
+  await h.tools.get('session_fork').execute({}, h.exec)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0)
+})
+
+test('archive, fork, and move each ask exactly once for a confined caller', async () => {
+  for (const [tool, args] of [
+    ['session_archive', { session_id: 'session-source' }],
+    ['session_fork', { session_id: 'session-source' }],
+    ['session_move', { session_id: 'session-source', workspace: 'Other' }]
+  ]) {
+    const h = harness({ mode: 'read-only' })
+    const result = await h.tools.get(tool).execute(args, h.exec)
+    assert.equal(result.ok, true, tool)
+    const approvals = h.state.calls.filter((call) => call.kind === 'approval')
+    assert.equal(approvals.length, 1, `${tool} must ask once`)
+    assert.equal(approvals[0].request.toolName, tool)
+  }
+})
+
+test('session_create inherits workspace, preset, permission, and model', async () => {
+  const h = harness()
+  const result = await h.tools.get('session_create').execute({}, h.exec)
+  assert.deepEqual(h.state.calls.find((call) => call.kind === 'create').request, {
+    workspaceId: 'ws-demo',
+    agentPreset: 'standard'
+  })
+  assert.equal(result.sessionId, 'session-new')
+  assert.equal(result.permission, 'danger-full-access')
+  const live = h.state.live.get('session-new')
+  assert.deepEqual(live.appended.find((event) => event.type === 'sandbox/mode').data, { mode: 'danger-full-access' })
+  assert.equal(h.state.calls.filter((call) => call.kind === 'selectModel').length, 0, 'the default model needs no selection event')
+})
+
+test('session_create honours an explicit workspace, lower permission, preset, and model', async () => {
+  const h = harness()
+  const result = await h.tools.get('session_create').execute({
+    workspace: 'Other',
+    permission: 'read-only',
+    agent_preset: 'plan',
+    model: 'deepseek-official/deepseek-pro',
+    reasoning_effort: 'high'
+  }, h.exec)
+  assert.deepEqual(h.state.calls.find((call) => call.kind === 'create').request, {
+    workspaceId: 'ws-other',
+    agentPreset: 'plan'
+  })
+  const live = h.state.live.get('session-new')
+  assert.deepEqual(live.appended.find((event) => event.type === 'sandbox/mode').data, { mode: 'read-only' })
+  const select = h.state.calls.find((call) => call.kind === 'selectModel').request
+  assert.equal(select.provider, 'deepseek-official')
+  assert.equal(select.model, 'deepseek-pro')
+  assert.equal(select.reasoningEffort, 'high')
+  assert.equal(result.permission, 'read-only')
+  assert.equal(result.agentPreset, 'plan')
+  assert.equal(result.provider, 'deepseek-official')
+  assert.equal(result.model, 'deepseek-pro')
+  assert.equal(result.reasoningEffort, 'high')
+})
+
+test('session_create refuses a permission above the caller and unknown modes', async () => {
+  const h = harness({ mode: 'workspace-write' })
+  await assert.rejects(
+    () => h.tools.get('session_create').execute({ permission: 'danger-full-access' }, h.exec),
+    /Cannot create a session with more permission/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_create').execute({ permission: 'root' }, h.exec),
+    /permission must be one of/
+  )
+  assert.equal(h.state.calls.filter((call) => call.kind === 'create').length, 0)
+})
+
+test('session_create never silently grants the deployment default', async () => {
+  const h = harness({ mode: 'read-only' })
+  const result = await h.tools.get('session_create').execute({}, h.exec)
+  assert.equal(result.permission, 'read-only')
+  const live = h.state.live.get('session-new')
+  assert.deepEqual(live.appended.find((event) => event.type === 'sandbox/mode').data, { mode: 'read-only' })
+})
+
+test('session_create sends the first message after creating', async () => {
+  const h = harness()
+  const result = await h.tools.get('session_create').execute({ text: 'hello there' }, h.exec)
+  assert.equal(h.state.delivered.length, 1, 'the first message must be delivered')
+  const delivered = h.state.delivered[0]
+  assert.equal(delivered.id, 'session-new')
+  assert.equal(delivered.mode, 'queue')
+  assert.equal(delivered.message.content[0].text, 'hello there')
+  assert.equal(delivered.message.source.kind, 'agent-message')
+  assert.equal(delivered.message.source.senderSessionId, SELF_ID)
+  assert.equal(result.started, true)
+})
+
+test('session_create always asks a confined caller, even without text', async () => {
+  const h = harness({ mode: 'workspace-write' })
+  await h.tools.get('session_create').execute({}, h.exec)
+  const approvals = h.state.calls.filter((call) => call.kind === 'approval')
+  assert.equal(approvals.length, 1)
+  assert.equal(approvals[0].request.toolName, 'session_create')
+})
+
+test('session_exists reports live, archived, corrupt, and missing ids', async () => {
+  const h = harness({ archived: ['session-archived'] })
+  h.addSession('session-source')
+  h.addSession('session-archived')
+  h.addSession('session-corrupt')
+  h.state.inspected.delete('session-corrupt')
+  h.state.agents.set('session-source', { id: 'session-source', status: 'running' })
+
+  const exists = h.tools.get('session_exists')
+  const live = await exists.execute({ session_id: 'session-source' }, h.exec)
+  assert.equal(live.exists, true)
+  assert.equal(live.running, true)
+  assert.equal(live.live, true)
+  assert.equal(live.readable, true)
+  assert.equal(live.title, 'session-source title')
+
+  const archived = await exists.execute({ session_id: 'session-archived' }, h.exec)
+  assert.equal(archived.exists, true)
+  assert.equal(archived.archived, true)
+
+  const corrupt = await exists.execute({ session_id: 'session-corrupt' }, h.exec)
+  assert.equal(corrupt.exists, true)
+  assert.equal(corrupt.readable, false)
+
+  const missing = await exists.execute({ session_id: 'session-nope' }, h.exec)
+  assert.equal(missing.exists, false)
+  assert.equal(missing.live, false)
+})
+
+test('session_send refuses an unknown session instead of creating one', async () => {
+  const h = harness()
+  await assert.rejects(
+    () => h.tools.get('session_send').execute({ session_id: 'session-nope', text: 'x' }, h.exec),
+    /Session session-.* not found/
+  )
+  assert.equal(h.state.delivered.length, 0)
+})
+
+test('session_send with callback pushes the finished turn into the caller', async () => {
+  const h = harness()
+  h.state.agents.set(SELF_ID, {
+    id: SELF_ID,
+    status: 'idle',
+    steer(message) {
+      h.state.pushed.push(message)
+    }
+  })
+  await h.tools.get('session_send').execute({ session_id: 'session-source', text: 'go', callback: true }, h.exec)
+  const messageId = h.state.delivered[0].message.id
+  h.emitSession('session-source', {
+    type: 'user/message',
+    seq: 10,
+    time: 1,
+    data: { id: messageId, source: { kind: 'agent-message', form: 'relay', senderSessionId: SELF_ID }, content: [] }
+  })
+  h.emitSession('session-source', {
+    type: 'assistant/message',
+    seq: 11,
+    time: 2,
+    data: { message: { content: [{ type: 'text', text: 'the answer' }] } }
+  })
+  h.emitSession('session-source', { type: 'turn/end', seq: 12, time: 3, data: { turn: 1, reason: { kind: 'completed' } } })
+
+  assert.equal(h.state.pushed.length, 1)
+  const message = h.state.pushed[0]
+  assert.equal(message.source.kind, 'agent-message')
+  assert.equal(message.source.senderSessionId, 'session-source')
+  assert.match(message.content[0].text, /Session callback/)
+  assert.match(message.content[0].text, /the answer/)
+})
+
+test('session_send without callback pushes nothing', async () => {
+  const h = harness()
+  h.state.agents.set(SELF_ID, {
+    id: SELF_ID,
+    status: 'idle',
+    steer(message) {
+      h.state.pushed.push(message)
+    }
+  })
+  await h.tools.get('session_send').execute({ session_id: 'session-source', text: 'go' }, h.exec)
+  const messageId = h.state.delivered[0].message.id
+  h.emitSession('session-source', {
+    type: 'user/message',
+    seq: 10,
+    time: 1,
+    data: { id: messageId, source: { kind: 'agent-message', form: 'relay', senderSessionId: SELF_ID }, content: [] }
+  })
+  h.emitSession('session-source', { type: 'turn/end', seq: 11, time: 2, data: { turn: 1, reason: { kind: 'completed' } } })
+  assert.equal(h.state.pushed.length, 0)
+})
+
+test('session_send rejects a callback aimed at the caller itself', async () => {
+  const h = harness()
+  await assert.rejects(
+    () => h.tools.get('session_send').execute({ session_id: SELF_ID, text: 'x', callback: true }, h.exec),
+    /Cannot set a callback on a message to yourself/
+  )
+  assert.equal(h.state.delivered.length, 0)
+})
+
+test('session_create with callback forwards the first turn', async () => {
+  const h = harness()
+  h.state.agents.set(SELF_ID, {
+    id: SELF_ID,
+    status: 'idle',
+    steer(message) {
+      h.state.pushed.push(message)
+    }
+  })
+  const result = await h.tools.get('session_create').execute({ text: 'hi', callback: true }, h.exec)
+  assert.equal(result.callback, true)
+  const messageId = h.state.delivered[0].message.id
+  h.emitSession('session-new', {
+    type: 'user/message',
+    seq: 10,
+    time: 1,
+    data: { id: messageId, source: { kind: 'agent-message', form: 'relay', senderSessionId: SELF_ID }, content: [] }
+  })
+  h.emitSession('session-new', {
+    type: 'assistant/message',
+    seq: 11,
+    time: 2,
+    data: { message: { content: [{ type: 'text', text: 'created answer' }] } }
+  })
+  h.emitSession('session-new', { type: 'turn/end', seq: 12, time: 3, data: { turn: 1, reason: { kind: 'error' } } })
+
+  assert.equal(h.state.pushed.length, 1)
+  assert.match(h.state.pushed[0].content[0].text, /created answer/)
+  assert.match(h.state.pushed[0].content[0].text, /error/)
+})
+
+test('session_create rejects callback without text', async () => {
+  const h = harness()
+  await assert.rejects(
+    () => h.tools.get('session_create').execute({ callback: true }, h.exec),
+    /callback requires text/
+  )
+  assert.equal(h.state.calls.filter((call) => call.kind === 'create').length, 0)
+})
+
+test('session_cancel_sleep is not registered without the sleepControl service', () => {
+  const h = harness()
+  assert.equal(h.tools.has('session_cancel_sleep'), false)
+})
+
+test('session_cancel_sleep cancels the wait stamped with the target session', async () => {
+  const cancelled = []
+  const h = harness({
+    sleepControl: {
+      active() {
+        return [{ id: 'sleep-7', sessionId: 'session-source', requestedMs: 120000, targetMs: 120000, elapsedMs: 1500, remainingMs: 118500 }]
+      },
+      cancel(id, reason) {
+        cancelled.push({ id, reason })
+        return true
+      },
+      cancelAll() {
+        return 0
+      }
+    }
+  })
+  const result = await h.tools.get('session_cancel_sleep').execute({ session_id: 'session-source' }, h.exec)
+  assert.equal(result.cancelled, true)
+  assert.equal(result.sleepId, 'sleep-7')
+  assert.equal(result.elapsedMs, 1500)
+  assert.equal(cancelled.length, 1)
+  assert.equal(cancelled[0].id, 'sleep-7')
+  assert.match(cancelled[0].reason, /session_cancel_sleep/)
+})
+
+test('session_cancel_sleep is a no-op when the target is not sleeping', async () => {
+  const cancelled = []
+  const h = harness({
+    sleepControl: {
+      active: () => [],
+      cancel(id) {
+        cancelled.push(id)
+        return true
+      },
+      cancelAll: () => 0
+    }
+  })
+  const result = await h.tools.get('session_cancel_sleep').execute({ session_id: 'session-source' }, h.exec)
+  assert.equal(result.cancelled, false)
+  assert.equal(cancelled.length, 0)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0, 'a no-op needs no grant')
+})
+
+test('session_cancel_sleep correlates an anonymous wait with the open sleep call', async () => {
+  const cancelled = []
+  const events = sampleEvents()
+  events.push({
+    type: 'tool/call',
+    seq: 5,
+    time: Date.now() - 1000,
+    data: { callId: 'call-1', name: 'sleep', arguments: '{"ms":120000}' }
+  })
+  const h = harness({
+    sleepControl: {
+      active() {
+        return [{ id: 'sleep-9', requestedMs: 120000, targetMs: 120000, elapsedMs: 1000, remainingMs: 119000 }]
+      },
+      cancel(id) {
+        cancelled.push(id)
+        return true
+      },
+      cancelAll: () => 0
+    }
+  })
+  h.addSession('session-source', { events })
+  const result = await h.tools.get('session_cancel_sleep').execute({ session_id: 'session-source' }, h.exec)
+  assert.equal(result.cancelled, true)
+  assert.equal(result.sleepId, 'sleep-9')
+  assert.deepEqual(cancelled, ['sleep-9'])
+})
+
+test('session_cancel_sleep asks a confined caller before cancelling', async () => {
+  const cancelled = []
+  const h = harness({
+    mode: 'workspace-write',
+    sleepControl: {
+      active() {
+        return [{ id: 'sleep-3', sessionId: 'session-source', requestedMs: 60000, targetMs: 60000, elapsedMs: 500, remainingMs: 59500 }]
+      },
+      cancel(id) {
+        cancelled.push(id)
+        return true
+      },
+      cancelAll: () => 0
+    }
+  })
+  h.state.approvalOutcome = 'rejected'
+  await assert.rejects(
+    () => h.tools.get('session_cancel_sleep').execute({ session_id: 'session-source' }, h.exec),
+    /Not approved/
+  )
+  assert.equal(cancelled.length, 0)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+})
+
+/** A Session owned by the other workspace, reachable only with an explicit grant. */
+function addForeignSession(h) {
+  h.addSession('session-foreign', { meta: { cwd: OTHER_CWD } })
+  h.workspaces[1].sessionIds.push('session-foreign')
+}
+
+test('workspace_id grants one cross-workspace call without allowCrossWorkspace', async () => {
+  const h = harness()
+  addForeignSession(h)
+
+  await assert.rejects(
+    () => h.tools.get('session_send').execute({ session_id: 'session-foreign', text: 'x' }, h.exec),
+    /another workspace/
+  )
+  assert.equal(h.state.delivered.length, 0)
+
+  const result = await h.tools.get('session_send').execute(
+    { session_id: 'session-foreign', text: 'x', workspace_id: 'ws-other' },
+    h.exec
+  )
+  assert.equal(result.ok, true)
+  assert.equal(h.state.delivered.length, 1)
+})
+
+test('workspace_id must match the addressed session workspace', async () => {
+  const h = harness()
+  addForeignSession(h)
+  await assert.rejects(
+    () => h.tools.get('session_send').execute(
+      { session_id: 'session-foreign', text: 'x', workspace_id: 'ws-demo' },
+      h.exec
+    ),
+    /is not in workspace "Demo"/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_send').execute(
+      { session_id: 'session-foreign', text: 'x', workspace_id: 'nope' },
+      h.exec
+    ),
+    /not found\. Available:/
+  )
+  assert.equal(h.state.delivered.length, 0)
+})
+
+test('workspace_id works across wait, archive, and fork', async () => {
+  const h = harness()
+  addForeignSession(h)
+
+  const wait = await h.tools.get('session_wait').execute(
+    { session_id: 'session-foreign', workspace_id: 'ws-other', timeout_ms: 1000 },
+    h.exec
+  )
+  assert.equal(wait.ok, true)
+  assert.equal(wait.produced, false)
+
+  const fork = await h.tools.get('session_fork').execute(
+    { session_id: 'session-foreign', workspace_id: 'ws-other' },
+    h.exec
+  )
+  assert.equal(fork.ok, true)
+
+  const archive = await h.tools.get('session_archive').execute(
+    { session_id: 'session-foreign', workspace_id: 'ws-other' },
+    h.exec
+  )
+  assert.equal(archive.alreadyArchived, false)
+})
+
+test('session_exists reports workspaceMatches for an explicit workspace', async () => {
+  const h = harness()
+  addForeignSession(h)
+  const exists = h.tools.get('session_exists')
+  const matching = await exists.execute(
+    { session_id: 'session-foreign', workspace_id: 'ws-other' },
+    h.exec
+  )
+  assert.equal(matching.exists, true)
+  assert.equal(matching.workspaceMatches, true)
+  const mismatching = await exists.execute(
+    { session_id: 'session-foreign', workspace_id: 'ws-demo' },
+    h.exec
+  )
+  assert.equal(mismatching.exists, true)
+  assert.equal(mismatching.workspaceMatches, false)
+})
+
+test('workspace_list filters to one workspace with workspace_id', async () => {
+  const h = harness()
+  const result = await h.tools.get('workspace_list').execute({ workspace_id: 'ws-other' }, h.exec)
+  assert.equal(result.total, 1)
+  assert.equal(result.workspaces[0].id, 'ws-other')
+})
+
+test('session_create and session_move accept workspace_id as the target', async () => {
+  const h = harness()
+  const created = await h.tools.get('session_create').execute({ workspace_id: 'ws-other' }, h.exec)
+  assert.equal(created.workspace, 'Other')
+  assert.deepEqual(h.state.calls.find((call) => call.kind === 'create').request, {
+    workspaceId: 'ws-other',
+    agentPreset: 'standard'
+  })
+
+  const moved = await h.tools.get('session_move').execute(
+    { session_id: 'session-source', workspace_id: 'Other' },
+    h.exec
+  )
+  assert.equal(moved.rehomed, true)
+  assert.equal(moved.previousSessionId, 'session-source')
+})

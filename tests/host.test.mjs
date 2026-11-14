@@ -1110,3 +1110,30 @@ test('session_create and session_move accept workspace_id as the target', async 
   assert.equal(moved.rehomed, true)
   assert.equal(moved.previousSessionId, 'session-source')
 })
+
+test('session_send interrupt delivers immediately without waiting for the running target', async () => {
+  // A 1s write wait would abort; interrupt must not enter that path at all.
+  const h = harness({ config: { waitTimeoutMs: 1000 } })
+  h.state.agents.set('session-source', h.agentFor('session-source', 'running'))
+  const started = Date.now()
+  const result = await h.tools.get('session_send').execute(
+    { session_id: 'session-source', text: 'hi', delivery: 'queue', interrupt: true },
+    h.exec
+  )
+  assert.ok(Date.now() - started < 900, 'interrupt must not wait for the target turn')
+  assert.equal(result.interrupt, true)
+  assert.equal(result.delivery, 'steer', 'interrupt forces steer')
+  assert.equal(result.waitedMs, 0)
+  assert.equal(h.state.delivered.length, 1)
+  assert.equal(h.state.delivered[0].mode, 'steer')
+})
+
+test('session_send without interrupt still waits for a running target', async () => {
+  const h = harness({ config: { waitTimeoutMs: 1000 } })
+  h.state.agents.set('session-source', h.agentFor('session-source', 'running'))
+  await assert.rejects(
+    () => h.tools.get('session_send').execute({ session_id: 'session-source', text: 'hi' }, h.exec),
+    /is still running/
+  )
+  assert.equal(h.state.delivered.length, 0)
+})

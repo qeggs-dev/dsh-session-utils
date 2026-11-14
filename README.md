@@ -135,6 +135,11 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 先 `sessionController.resolveAgent()` 把它恢复成活动 Agent 再推。所以目标看到的是
 「来自另一个会话」，不是人类消息——不再借用 `prompt` 的 user/rpcId 通道。
 
+**`interrupt: true`（插话）**：跳过「目标在运行就先等它结束」这一步，立刻把消息 `steer` 到
+目标下一个步骤边界（目标空闲时就是下一轮的第一条）。此时 `delivery` 被忽略、恒为 `steer`，
+结果里的 `waitedMs` 为 0、`interrupt` 为 true。默认 `false`，保持等待语义。
+注意 `delivery: 'steer'` 本身**仍会等待**目标空闲——真正的插话必须用 `interrupt: true`。
+
 默认在正文前加一行 `[来自会话 <你的 id>]`，`markSender: false` 关闭。非完全权限的发起方
 每次发送都要一次授权，弹窗里带目标标题与消息预览。
 

@@ -1412,6 +1412,7 @@ export function apply(ctx, config = {}) {
       '目标看到的是「来自另一个会话」，不是人类消息。如果目标正在运行，工具先等它这一轮结束（只对非自己的会话等待），再投递，不会打断它。' +
       '发起方不是完全权限时，每次发送都需要一次用户授权（走 DSH 的审批弹窗）。' +
       'callback=true 时，目标这一轮结束后会把输出作为一条消息自动推回本会话（不用再 session_wait）；默认 false。' +
+      'interrupt=true 时不等目标当前轮结束，直接插话：消息以 steer 方式插到它下一个步骤边界（目标空闲时就是下一轮的第一条）。' +
       '默认在正文前加一行「[来自会话 <你的 id>]」，可用插件配置 markSender=false 关闭。默认只允许同一工作区。' +
       '发送后对方的回复不会自动回来：接着用 session_wait 等它输出。给自己发消息也可以，但不会等待（会排进当前会话的下一轮）。',
     parameters: {
@@ -1425,7 +1426,11 @@ export function apply(ctx, config = {}) {
         delivery: {
           type: 'string',
           enum: ['queue', 'steer'],
-          description: 'queue（默认）排到下一个 turn；steer 插到最近一个步骤边界。'
+          description: 'queue（默认）排到下一个 turn；steer 插到最近一个步骤边界。interrupt=true 时恒为 steer。'
+        },
+        interrupt: {
+          type: 'boolean',
+          description: 'true = deliver immediately without waiting for the target turn to finish, inserting at its next step boundary (steer). false = wait for the running turn to end first (default).'
         },
         callback: {
           type: 'boolean',
@@ -1437,7 +1442,7 @@ export function apply(ctx, config = {}) {
       schema: {
         type: 'object',
         additionalProperties: false,
-        required: ['ok', 'sessionId', 'delivery', 'callback'],
+        required: ['ok', 'sessionId', 'delivery', 'callback', 'interrupt'],
         properties: {
           ok: { type: 'boolean' },
           sessionId: { type: 'string' },
@@ -1445,7 +1450,8 @@ export function apply(ctx, config = {}) {
           delivery: { type: 'string', enum: ['queue', 'steer'] },
           waitedMs: { type: 'integer' },
           self: { type: 'boolean' },
-          callback: { type: 'boolean' }
+          callback: { type: 'boolean' },
+          interrupt: { type: 'boolean' }
         }
       },
       render: (_args, value) => jsonBlock(value),
@@ -1458,7 +1464,10 @@ export function apply(ctx, config = {}) {
       if (targetId.length === 0) throw new Error('session_id must not be empty: pass the target session id.')
       const text = typeof input.text === 'string' ? input.text.trim() : ''
       if (text.length === 0) throw new Error('text must not be empty.')
-      const delivery = input.delivery === 'steer' ? 'steer' : 'queue'
+      const delivery = input.interrupt === true
+        ? 'steer'
+        : (input.delivery === 'steer' ? 'steer' : 'queue')
+      const interrupt = input.interrupt === true
       const callback = input.callback === true
       if (callback && targetId === caller.id) {
         throw new Error('Cannot set a callback on a message to yourself: the output would be pushed back into the same session.')
@@ -1472,7 +1481,7 @@ export function apply(ctx, config = {}) {
         await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
         if (archivedSet().has(targetId)) throw new Error(`Session ${targetId} is archived and will not respond; unarchive it first.`)
         title = titleFromEvents(Array.isArray(inspection.events) ? inspection.events : [])
-        waitedMs = await settleBeforeWrite(exec, targetId)
+        if (!interrupt) waitedMs = await settleBeforeWrite(exec, targetId)
         await authorizeWrite(
           exec,
           'session_send',
@@ -1502,7 +1511,8 @@ export function apply(ctx, config = {}) {
         delivery,
         waitedMs,
         self: targetId === caller.id,
-        callback
+        callback,
+        interrupt
       }
     }
   })

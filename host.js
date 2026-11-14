@@ -446,16 +446,21 @@ export function apply(ctx, config = {}) {
   /**
    * Push one plugin message into a Session (resuming it when cold).
    *
+   * The push is inbox acceptance, not a turn: it returns as soon as the target
+   * has the message, whether it is running or idle.
+   *
    * @param {string} targetId - target Session.
    * @param {object} message - a message from {@link createAgentMessage}.
    * @param {'queue' | 'steer'} mode - next turn or current step.
-   * @returns {Promise<string>} the message id.
+   * @returns {Promise<{ messageId: string, resumed: boolean }>} accepted id and
+   *   whether the target had to be resumed first.
    */
   async function deliverAgentMessage(targetId, message, mode) {
+    const resumed = ctx.agents.get(targetId) === undefined
     const agent = await agentOf(targetId)
     if (mode === 'steer') agent.steer(message)
     else agent.followup(message)
-    return message.id
+    return { messageId: message.id, resumed }
   }
 
   /**
@@ -543,6 +548,71 @@ export function apply(ctx, config = {}) {
   }
 
   /**
+   * Pending waits: waiter Session id → targets it is currently blocking on.
+   *
+   * The graph is process-wide: a tool call that blocks inside this Host adds an
+   * edge for its whole blocking span. A new wait is rejected when it would close
+   * a cycle back to the waiter (A waits B, B waits C, C waits A), because none
+   * of the three could ever finish.
+   */
+  const waitEdges = new Map()
+
+  /** Record that `waiterId` starts blocking on `targetId`. */
+  function beginWait(waiterId, targetId) {
+    let targets = waitEdges.get(waiterId)
+    if (targets === undefined) {
+      targets = new Map()
+      waitEdges.set(waiterId, targets)
+    }
+    targets.set(targetId, (targets.get(targetId) ?? 0) + 1)
+  }
+
+  /** Drop one blocking span (nested spans on the same pair are counted). */
+  function endWait(waiterId, targetId) {
+    const targets = waitEdges.get(waiterId)
+    if (targets === undefined) return
+    const count = targets.get(targetId)
+    if (count === undefined) return
+    if (count <= 1) targets.delete(targetId)
+    else targets.set(targetId, count - 1)
+    if (targets.size === 0) waitEdges.delete(waiterId)
+  }
+
+  /**
+   * True when starting to wait for `targetId` would close a wait cycle
+   * through `waiterId` — directly (mutual wait) or through any chain.
+   *
+   * @param {string} waiterId - Session about to block.
+   * @param {string} targetId - Session it would block on.
+   * @returns {{ cycle: boolean, path: string[] }} whether a cycle exists, plus
+   *   the chain from `targetId` back to `waiterId` when one does.
+   */
+  function waitCyclePath(waiterId, targetId) {
+    const previous = new Map([[targetId, undefined]])
+    const queue = [targetId]
+    while (queue.length > 0) {
+      const current = queue.shift()
+      if (current === waiterId) {
+        const path = []
+        let at = current
+        while (at !== undefined) {
+          path.unshift(at)
+          at = previous.get(at)
+        }
+        return { cycle: true, path }
+      }
+      const targets = waitEdges.get(current)
+      if (targets === undefined) continue
+      for (const next of targets.keys()) {
+        if (previous.has(next)) continue
+        previous.set(next, current)
+        queue.push(next)
+      }
+    }
+    return { cycle: false, path: [] }
+  }
+
+  /**
    * Wait for one non-self target to finish its current turn before a write.
    *
    * @param {object} exec - tool run context (carries the caller Agent).
@@ -552,13 +622,25 @@ export function apply(ctx, config = {}) {
   async function settleBeforeWrite(exec, targetId) {
     if (targetId === exec.agent.id) return 0
     if (statusOf(targetId) !== 'running') return 0
-    const idle = await waitUntilIdle(targetId, waitTimeoutMs, exec.signal)
-    if (!idle.matched) {
-      throw new Error(
-        `Target session ${targetId} is still running after ${Math.round(waitTimeoutMs / 1000)}s; nothing was executed.`
-      )
+    beginWait(exec.agent.id, targetId)
+    try {
+      const cycle = waitCyclePath(exec.agent.id, targetId)
+      if (cycle.cycle) {
+        throw new Error(
+          `Wait cycle: waiting for ${targetId} would deadlock (${cycle.path.join(' -> ')}). ` +
+            'Cancel one of the pending waits or send a message instead of waiting.'
+        )
+      }
+      const idle = await waitUntilIdle(targetId, waitTimeoutMs, exec.signal)
+      if (!idle.matched) {
+        throw new Error(
+          `Target session ${targetId} is still running after ${Math.round(waitTimeoutMs / 1000)}s; nothing was executed.`
+        )
+      }
+      return idle.waitedMs
+    } finally {
+      endWait(exec.agent.id, targetId)
     }
-    return idle.waitedMs
   }
 
   /** Resolve a title for a listed Session, cheapest source first. */
@@ -1409,12 +1491,13 @@ export function apply(ctx, config = {}) {
     name: 'session_send',
     description:
       '给另一个会话发一条消息（目标没加载时会先恢复再推送）。投递走 DSH 的插件推送入口（agent-message 源），' +
-      '目标看到的是「来自另一个会话」，不是人类消息。如果目标正在运行，工具先等它这一轮结束（只对非自己的会话等待），再投递，不会打断它。' +
+      '目标看到的是「来自另一个会话」，不是人类消息。发送只等对方**收到**（消息进入对方 inbox）就返回，不等对方这一轮结束；' +
+      '目标正在运行时消息按 delivery 排队（queue 下一轮、steer 下一个步骤边界）。' +
       '发起方不是完全权限时，每次发送都需要一次用户授权（走 DSH 的审批弹窗）。' +
       'callback=true 时，目标这一轮结束后会把输出作为一条消息自动推回本会话（不用再 session_wait）；默认 false。' +
-      'interrupt=true 时不等目标当前轮结束，直接插话：消息以 steer 方式插到它下一个步骤边界（目标空闲时就是下一轮的第一条）。' +
+      'interrupt=true 是 delivery=steer 的快捷写法（立即插话，插到目标下一个步骤边界）。' +
       '默认在正文前加一行「[来自会话 <你的 id>]」，可用插件配置 markSender=false 关闭。默认只允许同一工作区。' +
-      '发送后对方的回复不会自动回来：接着用 session_wait 等它输出。给自己发消息也可以，但不会等待（会排进当前会话的下一轮）。',
+      '发送后对方的回复不会自动回来：接着用 session_wait 等它输出。给自己发消息也可以（排进下一轮）。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1426,11 +1509,11 @@ export function apply(ctx, config = {}) {
         delivery: {
           type: 'string',
           enum: ['queue', 'steer'],
-          description: 'queue（默认）排到下一个 turn；steer 插到最近一个步骤边界。interrupt=true 时恒为 steer。'
+          description: 'queue（默认）排到下一个 turn；steer 插到最近一个步骤边界。两者都只等对方收到即返回。'
         },
         interrupt: {
           type: 'boolean',
-          description: 'true = deliver immediately without waiting for the target turn to finish, inserting at its next step boundary (steer). false = wait for the running turn to end first (default).'
+          description: 'Shorthand for delivery=steer: interject at the target\'s next step boundary instead of queueing for the next turn. Does not change the wait — sending never waits for the target turn to finish.'
         },
         callback: {
           type: 'boolean',
@@ -1442,13 +1525,14 @@ export function apply(ctx, config = {}) {
       schema: {
         type: 'object',
         additionalProperties: false,
-        required: ['ok', 'sessionId', 'delivery', 'callback', 'interrupt'],
+        required: ['ok', 'sessionId', 'delivery', 'callback', 'interrupt', 'messageId', 'resumed'],
         properties: {
           ok: { type: 'boolean' },
           sessionId: { type: 'string' },
           title: { type: 'string' },
           delivery: { type: 'string', enum: ['queue', 'steer'] },
-          waitedMs: { type: 'integer' },
+          messageId: { type: 'string' },
+          resumed: { type: 'boolean' },
           self: { type: 'boolean' },
           callback: { type: 'boolean' },
           interrupt: { type: 'boolean' }
@@ -1474,14 +1558,12 @@ export function apply(ctx, config = {}) {
       }
 
       let title
-      let waitedMs = 0
       if (targetId !== caller.id) {
         const inspection = await inspectTarget(targetId, exec.signal)
         assertNotSubagent(inspection.meta, targetId)
         await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
         if (archivedSet().has(targetId)) throw new Error(`Session ${targetId} is archived and will not respond; unarchive it first.`)
         title = titleFromEvents(Array.isArray(inspection.events) ? inspection.events : [])
-        if (!interrupt) waitedMs = await settleBeforeWrite(exec, targetId)
         await authorizeWrite(
           exec,
           'session_send',
@@ -1498,8 +1580,9 @@ export function apply(ctx, config = {}) {
       const body = markSender && targetId !== caller.id ? `[来自会话 ${caller.id}]\n${text}` : text
       const message = createAgentMessage(caller.id, body)
       if (callback) startCallback({ callerId: caller.id, targetId, messageId: message.id })
+      let delivered
       try {
-        await deliverAgentMessage(targetId, message, delivery)
+        delivered = await deliverAgentMessage(targetId, message, delivery)
       } catch (error) {
         if (callback) cancelCallback(targetId, message.id)
         throw error
@@ -1509,7 +1592,8 @@ export function apply(ctx, config = {}) {
         sessionId: targetId,
         ...(title === undefined ? {} : { title }),
         delivery,
-        waitedMs,
+        messageId: delivered.messageId,
+        resumed: delivered.resumed,
         self: targetId === caller.id,
         callback,
         interrupt
@@ -1607,14 +1691,26 @@ export function apply(ctx, config = {}) {
         }
       }
 
-      if (!answerAlreadyCommitted && statusOf(targetId) !== 'running' && wakeGraceMs > 0) {
-        // A just-queued send may not have flipped the agent to `running` yet.
-        await waitUntilRunning(targetId, Math.min(wakeGraceMs, timeoutMs), exec.signal)
-      }
-      if (statusOf(targetId) === 'running') {
-        const remaining = Math.max(MIN_WAIT_MS, timeoutMs - (Date.now() - startedAt))
-        const idle = await waitUntilIdle(targetId, remaining, exec.signal)
-        timedOut = !idle.matched
+      beginWait(caller.id, targetId)
+      try {
+        const cycle = waitCyclePath(caller.id, targetId)
+        if (cycle.cycle) {
+          throw new Error(
+            `Wait cycle: waiting for ${targetId} would deadlock (${cycle.path.join(' -> ')}). ` +
+              'Cancel one of the pending waits or send a message instead of waiting.'
+          )
+        }
+        if (!answerAlreadyCommitted && statusOf(targetId) !== 'running' && wakeGraceMs > 0) {
+          // A just-queued send may not have flipped the agent to `running` yet.
+          await waitUntilRunning(targetId, Math.min(wakeGraceMs, timeoutMs), exec.signal)
+        }
+        if (statusOf(targetId) === 'running') {
+          const remaining = Math.max(MIN_WAIT_MS, timeoutMs - (Date.now() - startedAt))
+          const idle = await waitUntilIdle(targetId, remaining, exec.signal)
+          timedOut = !idle.matched
+        }
+      } finally {
+        endWait(caller.id, targetId)
       }
 
       const after = await inspectTarget(targetId, exec.signal)

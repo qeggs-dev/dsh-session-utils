@@ -364,7 +364,7 @@ test('session_list skips archived and subagent sessions and honours active', asy
   assert.deepEqual(other.sessions, [])
 })
 
-test('session_send prefixes the sender and skips waiting for an idle target', async () => {
+test('session_send prefixes the sender and delivers to an idle target', async () => {
   const h = harness()
   const result = await h.tools.get('session_send').execute({ session_id: 'session-source', text: 'ping' }, h.exec)
   assert.equal(h.state.delivered.length, 1, 'one plugin message must be pushed')
@@ -376,7 +376,8 @@ test('session_send prefixes the sender and skips waiting for an idle target', as
   assert.equal(message.source.form, 'relay')
   assert.equal(message.source.senderSessionId, SELF_ID)
   assert.equal(message.content[0].text, `[来自会话 ${SELF_ID}]\nping`)
-  assert.equal(result.waitedMs, 0)
+  assert.equal(result.messageId, message.id)
+  assert.equal(result.resumed, true, 'the target was cold and had to be resumed before delivery')
   assert.equal(result.self, false)
 })
 
@@ -405,23 +406,15 @@ test('session_send refuses another workspace and archived targets', async () => 
   assert.equal(h.state.delivered.length, 0)
 })
 
-test('session_send waits for a running target to finish its turn', async () => {
-  const h = harness()
-  h.state.agents.set('session-source', h.agentFor('session-source', 'running'))
-  setTimeout(() => h.state.agents.set('session-source', h.agentFor('session-source', 'idle')), 50)
-  const result = await h.tools.get('session_send').execute({ session_id: 'session-source', text: 'later' }, h.exec)
-  assert.ok(result.waitedMs >= 0)
-  assert.equal(h.state.delivered.length, 1)
-})
-
-test('session_send refuses to block on a target that never goes idle', async () => {
+test('session_send delivers to a running target without waiting for its turn', async () => {
   const h = harness({ config: { waitTimeoutMs: 1000 } })
   h.state.agents.set('session-source', h.agentFor('session-source', 'running'))
-  await assert.rejects(
-    () => h.tools.get('session_send').execute({ session_id: 'session-source', text: 'x' }, h.exec),
-    /is still running/
-  )
-  assert.equal(h.state.delivered.length, 0)
+  const started = Date.now()
+  const result = await h.tools.get('session_send').execute({ session_id: 'session-source', text: 'later' }, h.exec)
+  assert.ok(Date.now() - started < 900, 'sending must only wait for inbox acceptance')
+  assert.equal(result.delivery, 'queue')
+  assert.equal(result.messageId, h.state.delivered[0].message.id)
+  assert.equal(h.state.delivered.length, 1)
 })
 
 test('session_wait refuses self and returns immediately for an idle target', async () => {
@@ -1111,8 +1104,7 @@ test('session_create and session_move accept workspace_id as the target', async 
   assert.equal(moved.previousSessionId, 'session-source')
 })
 
-test('session_send interrupt delivers immediately without waiting for the running target', async () => {
-  // A 1s write wait would abort; interrupt must not enter that path at all.
+test('session_send interrupt steers immediately without waiting', async () => {
   const h = harness({ config: { waitTimeoutMs: 1000 } })
   h.state.agents.set('session-source', h.agentFor('session-source', 'running'))
   const started = Date.now()
@@ -1120,20 +1112,41 @@ test('session_send interrupt delivers immediately without waiting for the runnin
     { session_id: 'session-source', text: 'hi', delivery: 'queue', interrupt: true },
     h.exec
   )
-  assert.ok(Date.now() - started < 900, 'interrupt must not wait for the target turn')
+  assert.ok(Date.now() - started < 900, 'sending never waits for the target turn')
   assert.equal(result.interrupt, true)
   assert.equal(result.delivery, 'steer', 'interrupt forces steer')
-  assert.equal(result.waitedMs, 0)
+  assert.equal(result.messageId, h.state.delivered[0].message.id)
   assert.equal(h.state.delivered.length, 1)
   assert.equal(h.state.delivered[0].mode, 'steer')
 })
 
-test('session_send without interrupt still waits for a running target', async () => {
-  const h = harness({ config: { waitTimeoutMs: 1000 } })
-  h.state.agents.set('session-source', h.agentFor('session-source', 'running'))
+test('session_wait rejects a wait that would close a wait cycle through the chain', async () => {
+  const h = harness({ config: { waitTimeoutMs: 3000 } })
+  h.addSession(SELF_ID)
+  h.addSession('session-b')
+  h.addSession('session-c')
+  h.state.agents.set('session-b', h.agentFor('session-b', 'running'))
+  h.state.agents.set('session-c', h.agentFor('session-c', 'running'))
+
+  const execFor = (id) => ({
+    agent: { id, session: { id, header: { cwd: CALLER_CWD } } },
+    signal: new AbortController().signal
+  })
+
+  // A (SELF) waits on B, B waits on C — then C waiting on A would close the ring.
+  const pendingA = h.tools.get('session_wait').execute({ session_id: 'session-b', timeout_ms: 1500 }, h.exec)
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  const pendingB = h.tools.get('session_wait').execute({ session_id: 'session-c', timeout_ms: 1500 }, execFor('session-b'))
+  await new Promise((resolve) => setTimeout(resolve, 30))
+
   await assert.rejects(
-    () => h.tools.get('session_send').execute({ session_id: 'session-source', text: 'hi' }, h.exec),
-    /is still running/
+    () => h.tools.get('session_wait').execute({ session_id: SELF_ID, timeout_ms: 1500 }, execFor('session-c')),
+    /Wait cycle:.*deadlock/
   )
-  assert.equal(h.state.delivered.length, 0)
+
+  // Let both pending waits finish so the test leaves no dangling promise.
+  h.state.agents.set('session-b', h.agentFor('session-b', 'idle'))
+  h.state.agents.set('session-c', h.agentFor('session-c', 'idle'))
+  await pendingA
+  await pendingB
 })

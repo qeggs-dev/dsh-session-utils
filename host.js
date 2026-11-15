@@ -581,6 +581,40 @@ export function apply(ctx, config = {}) {
   }
 
   /**
+   * Waits this plugin is currently blocked in, published to `waitControl`.
+   *
+   * `dsh-job-wait`'s toolbar button reads the hub's merged entries, so while
+   * `session_wait` blocks the button appears for that Session and ends this
+   * wait without aborting the turn.
+   */
+  const publishedWaits = new Map()
+  let waitSequence = 0
+
+  /** Publish one blocking wait and return its handle. */
+  function publishWait(sessionId, requestedMs) {
+    const entry = {
+      id: `session-wait-${++waitSequence}`,
+      sessionId,
+      requestedMs,
+      startedAt: Date.now(),
+      controller: new AbortController(),
+      reason: undefined
+    }
+    publishedWaits.set(entry.id, entry)
+    return entry
+  }
+
+  /** Stop publishing one wait (it settled, timed out, or was cancelled). */
+  function unpublishWait(entry) {
+    publishedWaits.delete(entry.id)
+  }
+
+  /** True when `endWait` was caused by the toolbar button, not the turn. */
+  function cancelledByButton(entry, exec) {
+    return entry.controller.signal.aborted === true && exec.signal?.aborted !== true
+  }
+
+  /**
    * True when starting to wait for `targetId` would close a wait cycle
    * through `waiterId` — directly (mutual wait) or through any chain.
    *
@@ -1611,7 +1645,8 @@ export function apply(ctx, config = {}) {
       '等待目标会话产出新的助手回复：先等它这一轮跑完，再返回自调用以来新增的助手文本与这一轮的结束原因。' +
       '紧接着 session_send 调用时，会从发送前的位置开始读，所以对方即使已经答完也不会漏掉。' +
       '如果目标在调用时已经空闲且最近没有 send，会先等最多 2 秒看它是否被唤醒；仍没有动作就立即返回 produced=false。' +
-      '超时不会报错，而是返回 timedOut=true 和已经提交的片段。不能等待当前会话自己（会死锁）。默认只允许同一工作区。',
+      '超时不会报错，而是返回 timedOut=true 和已经提交的片段。不能等待当前会话自己（会死锁）。默认只允许同一工作区。' +
+      '等待期间会出现在 dsh-job-wait 的「打断等待」按钮里：用户点按钮（或别的会话用 session_cancel_wait 取消）时，本工具正常返回 cancelled=true 和已有片段，而不是报错。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1631,13 +1666,15 @@ export function apply(ctx, config = {}) {
       schema: {
         type: 'object',
         additionalProperties: false,
-        required: ['ok', 'sessionId', 'produced', 'timedOut', 'running', 'waitedMs', 'messages'],
+        required: ['ok', 'sessionId', 'produced', 'timedOut', 'cancelled', 'running', 'waitedMs', 'messages'],
         properties: {
           ok: { type: 'boolean' },
           sessionId: { type: 'string' },
           title: { type: 'string' },
           produced: { type: 'boolean' },
           timedOut: { type: 'boolean' },
+          cancelled: { type: 'boolean' },
+          cancelReason: { type: 'string' },
           running: { type: 'boolean' },
           waitedMs: { type: 'integer' },
           turnEnd: { type: 'string' },
@@ -1687,12 +1724,18 @@ export function apply(ctx, config = {}) {
           ...(titleFromEvents(inspection.events) === undefined ? {} : { title: titleFromEvents(inspection.events) }),
           produced: false,
           timedOut: false,
+          cancelled: false,
           running: false,
           waitedMs: 0,
           messages: []
         }
       }
 
+      // Publish this blocking span so `dsh-job-wait`'s toolbar button can end
+      // it; its own cancellation signal is combined with the caller's.
+      const waitEntry = publishWait(caller.id, timeoutMs)
+      const waitSignal = AbortSignal.any([exec.signal, waitEntry.controller.signal])
+      let cancelled = false
       beginWait(caller.id, targetId)
       try {
         const cycle = waitCyclePath(caller.id, targetId)
@@ -1702,17 +1745,23 @@ export function apply(ctx, config = {}) {
               'Cancel one of the pending waits or send a message instead of waiting.'
           )
         }
-        if (!answerAlreadyCommitted && statusOf(targetId) !== 'running' && wakeGraceMs > 0) {
-          // A just-queued send may not have flipped the agent to `running` yet.
-          await waitUntilRunning(targetId, Math.min(wakeGraceMs, timeoutMs), exec.signal)
-        }
-        if (statusOf(targetId) === 'running') {
-          const remaining = Math.max(MIN_WAIT_MS, timeoutMs - (Date.now() - startedAt))
-          const idle = await waitUntilIdle(targetId, remaining, exec.signal)
-          timedOut = !idle.matched
+        try {
+          if (!answerAlreadyCommitted && statusOf(targetId) !== 'running' && wakeGraceMs > 0) {
+            // A just-queued send may not have flipped the agent to `running` yet.
+            await waitUntilRunning(targetId, Math.min(wakeGraceMs, timeoutMs), waitSignal)
+          }
+          if (statusOf(targetId) === 'running') {
+            const remaining = Math.max(MIN_WAIT_MS, timeoutMs - (Date.now() - startedAt))
+            const idle = await waitUntilIdle(targetId, remaining, waitSignal)
+            timedOut = !idle.matched
+          }
+        } catch (error) {
+          if (!cancelledByButton(waitEntry, exec)) throw error
+          cancelled = true
         }
       } finally {
         endWait(caller.id, targetId)
+        unpublishWait(waitEntry)
       }
 
       const after = await inspectTarget(targetId, exec.signal)
@@ -1753,6 +1802,8 @@ export function apply(ctx, config = {}) {
         ...(title === undefined ? {} : { title }),
         produced: messages.length > 0,
         timedOut,
+        cancelled,
+        ...(cancelled && typeof waitEntry.reason === 'string' ? { cancelReason: waitEntry.reason } : {}),
         running: statusOf(targetId) === 'running',
         waitedMs: Date.now() - startedAt,
         ...(turnEnd === undefined ? {} : { turnEnd }),
@@ -1915,6 +1966,27 @@ export function apply(ctx, config = {}) {
   // tool covers `job_output` waits, foreground `pwsh`/`bash` commands,
   // `wait_agent`, `sleep`, and any provider another plugin registers.
   ctx.inject(['waitControl'], (waitCtx) => {
+    // Publish this plugin's own blocking waits: the hub merges every provider,
+    // so the toolbar button appears for a Session blocked in `session_wait`
+    // and ends that wait without aborting its turn.
+    ctx.effect(() => waitCtx.waitControl.register({
+      kind: 'session-wait',
+      list: () => [...publishedWaits.values()].map((entry) => ({
+        id: entry.id,
+        sessionId: entry.sessionId,
+        requestedMs: entry.requestedMs,
+        elapsedMs: Math.max(0, Date.now() - entry.startedAt),
+        remainingMs: Math.max(0, Math.round(entry.requestedMs - (Date.now() - entry.startedAt)))
+      })),
+      cancel: (id, reason) => {
+        const entry = publishedWaits.get(id)
+        if (entry === undefined) return false
+        entry.reason = reason
+        entry.controller.abort(reason)
+        return true
+      }
+    }), 'session-utils: publish session waits')
+
     waitCtx.tools.register({
       name: 'session_cancel_wait',
       description:

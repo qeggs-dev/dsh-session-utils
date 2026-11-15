@@ -176,6 +176,10 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 就立即报 `Wait cycle: ... would deadlock (A -> B -> C)` 并拒绝，不进入阻塞。
 `session_archive` / `session_fork` / `session_move` 里「等目标空闲再动手」也走同一套边和检查。
 
+**可打断**：阻塞期间会把自己注册进 `dsh-job-wait` 的 `waitControl`（`kind: "session-wait"`），
+所以本会话的工具栏会出现「打断等待」按钮。点按钮（或别的会话调用 `session_cancel_wait`）时，
+本工具**正常返回** `cancelled: true`、`cancelReason` 和已提交的片段，turn 继续——不是报错，也不是超时。
+
 ## session_cancel_sleep
 
 只在 `sleepControl` 服务存在时注册（`ctx.inject(['sleepControl'], …)`）：环境里没装

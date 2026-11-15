@@ -33,6 +33,15 @@ function sampleEvents(id = 'session-source') {
  */
 function harness(options = {}) {
   const config = { wakeGraceMs: 0, ...(options.config ?? {}) }
+  const waitProviders = new Map()
+  const waitControl = options.waitControl === undefined ? undefined : {
+    active: options.waitControl.active ?? (() => []),
+    cancel: options.waitControl.cancel ?? (() => 0),
+    register(provider) {
+      waitProviders.set(provider.kind, provider)
+      return () => waitProviders.delete(provider.kind)
+    }
+  }
   const state = {
     calls: [],
     persisted: [],
@@ -55,7 +64,7 @@ function harness(options = {}) {
     providers: [{ id: 'deepseek-official' }, { id: 'other-provider' }],
     services: {
       ...(options.sleepControl === undefined ? {} : { sleepControl: options.sleepControl }),
-      ...(options.waitControl === undefined ? {} : { waitControl: options.waitControl })
+      ...(waitControl === undefined ? {} : { waitControl })
     }
   }
 
@@ -332,7 +341,7 @@ function harness(options = {}) {
     listener({ id: sessionId }, event)
   }
 
-  return { ctx, tools, exec, state, workspaces, addSession, emitSession, agentFor }
+  return { ctx, tools, exec, state, workspaces, addSession, emitSession, agentFor, waitProviders }
 }
 
 test('plugin identity', () => {
@@ -1091,6 +1100,34 @@ test('session_cancel_wait refuses self and asks a confined caller first', async 
   )
   assert.equal(cancels.length, 0)
   assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+})
+
+test('session_wait publishes itself so the toolbar button can end it', async () => {
+  const h = harness({ waitControl: { active: () => [], cancel: () => 0 } })
+  h.state.agents.set('session-source', h.agentFor('session-source', 'running'))
+  const pending = h.tools.get('session_wait').execute({ session_id: 'session-source', timeout_ms: 5000 }, h.exec)
+  await new Promise((resolve) => setTimeout(resolve, 60))
+
+  const provider = h.waitProviders.get('session-wait')
+  assert.ok(provider, 'the session-wait provider must be registered with waitControl')
+  const entries = provider.list()
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].sessionId, SELF_ID)
+  assert.equal(provider.cancel(entries[0].id, 'user clicked the button'), true)
+
+  const result = await pending
+  assert.equal(result.cancelled, true)
+  assert.equal(result.timedOut, false)
+  assert.deepEqual(result.messages, [])
+  assert.equal(result.cancelReason, 'user clicked the button')
+  assert.equal(provider.list().length, 0, 'a settled wait is unpublished')
+})
+
+test('session_wait is not published when waitControl is absent', async () => {
+  const h = harness()
+  assert.equal(h.waitProviders.size, 0)
+  const result = await h.tools.get('session_wait').execute({ session_id: 'session-source' }, h.exec)
+  assert.equal(result.cancelled, false)
 })
 
 /** A Session owned by the other workspace, reachable only with an explicit grant. */

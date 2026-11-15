@@ -14,6 +14,7 @@
 | `session_send` | — | 给已存在的目标会话投递一条消息 |
 | `session_wait` | — | 等目标会话产出新的助手回复（阻塞） |
 | `session_cancel_sleep` | — | 取消目标会话里正在跑的 `sleep`（不中断 turn）；**仅在 sleepControl 存在时注册** |
+| `session_cancel_wait` | — | 取消目标会话里**任意**阻塞等待（job / 前台命令 / agent-wait / sleep）；走 `dsh-job-wait` 的 `waitControl`，**仅在 waitControl 存在时注册** |
 | `session_fork` | `git branch` / `git clone` | 把任意会话复制一份（默认当前会话） |
 | `session_archive` | — | 归档目标会话（数据保留，可取消归档） |
 | `session_move` | `git mv`（跨工作区） | 把会话迁移到另一个工作区 |
@@ -29,13 +30,15 @@
 
 ## 贯穿全部工具的规则
 
-1. **运行中的目标先等结束**：`session_send` / `session_archive` / `session_fork` / `session_move`
+1. **只有「写前需要它停下」的工具才等目标结束**：`session_archive` / `session_fork` / `session_move`
    在目标 `agent.status === 'running'` 时，每 400ms 轮询一次状态，等这一轮结束后再动手。
    等待上限由 `waitTimeoutMs` 控制（默认 5 分钟）；超时直接报错，**不执行**任何写操作。
+   `session_send` 不等——它只等对方收到消息（见下）。
 2. **只有非自己的会话才会阻塞等待**：目标是调用者自己时从不等待（等自己的 turn 结束必然死锁）。
    `session_wait` 因此直接拒绝等待自己；给自己 `session_send` 仍然可以，只是不等待。
 3. **操作性工具全要提权，读取性工具全不要**：发起方不是 `danger-full-access` 时，
-   `session_create`、`session_send`（发给别人）、`session_archive`、`session_fork`、`session_move`
+   `session_create`、`session_send`（发给别人）、`session_cancel_sleep`、`session_cancel_wait`、
+   `session_archive`、`session_fork`、`session_move`
    **每次操作**都要一次用户授权——复用 DSH 自己的审批路径（`approval.request`：`ask` 弹窗、
    `never` 自动拒绝）。完全权限直接执行。只读的 `workspace_list` / `session_exists` /
    `session_list` / `session_wait` 从不要求授权；给自己 `session_send` 也不要求（消息没有离开本会话）。
@@ -187,6 +190,26 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
   会话继续这一轮（不是 abort，也不是中断 turn）；
 - 目标没在 sleep 时返回 `cancelled: false`，不改动任何东西，也不要求授权；
 - 真正取消前有一次提权（非完全权限时），与其它操作性工具一致。
+
+## session_cancel_wait
+
+只在 `waitControl` 服务存在时注册（`ctx.inject(['waitControl'], …)`）——也就是
+`@local/dsh-job-wait` 挂载时。它是那个插件的**统一取消注册表**，所以这一个工具覆盖所有可打断的等待：
+
+| kind | 来源 | 取消后的结果 |
+|---|---|---|
+| `job` | `job_output(wait: true)`、前台 `pwsh` / `bash` 命令 | 等待提前返回当前输出；前台命令提升为后台任务 |
+| `agent-wait` | 核心 `wait_agent` | 该 Agent 收到一条备注，`wait_agent` 返回 `timedOut: false` |
+| `sleep` | `sleep` 工具（由它自己注册进 hub） | sleep 正常返回 `cancelled: true` |
+| 其它 | 任何插件 `ctx.waitControl.register` 的 provider | 由该 provider 的 `cancel()` 决定 |
+
+参数：`session_id`（必需）、`kind`（可选，只取消某一类）、`reason`（可选）、`workspace_id`。
+
+- 先 `waitControl.active()` 里筛出 `sessionId === 目标` 的条目（可再按 `kind` 过滤）；
+- 没有命中 → 返回 `cancelled: false`、`cancelledCount: 0`，不改动任何东西，也不要求授权；
+- 命中 → 一次提权后 `waitControl.cancel({ sessionId, kind? }, reason)`，返回
+  `cancelledCount` 与命中的 `waits`（`kind` / `id` / `jobId` / `requestedMs` / `elapsedMs`）；
+- 取消是**结果**而不是故障：被取消的等待按各自语义正常返回，目标会话继续这一轮。
 
 ## session_fork
 

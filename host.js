@@ -10,6 +10,7 @@
  * - `session_send`    — deliver one message to a target Session;
  * - `session_wait`    — block until the target Session produced new output;
  * - `session_cancel_sleep` — end a target's running `sleep` without aborting its turn (only registered while the sleep plugin is mounted);
+ * - `session_cancel_wait`  — end any blocking wait in a target Session through `dsh-job-wait`'s `waitControl` hub (only registered while that plugin is mounted);
  * - `session_fork`    — duplicate a Session into a new branch (parent lineage kept);
  * - `session_archive` — hide a Session from every list (data preserved);
  * - `session_move`    — re-home a Session into another workspace.
@@ -208,8 +209,9 @@ function retargetSessionId(event, fromId, toId) {
 /**
  * Register the tools.
  *
- * `session_cancel_sleep` goes through `ctx.inject(['sleepControl'])`: when no
- * plugin provides that service, the tool is never registered at all.
+ * `session_cancel_sleep` and `session_cancel_wait` go through
+ * `ctx.inject([...])`: when no plugin provides `sleepControl` / `waitControl`,
+ * the corresponding tool is never registered at all.
  *
  * @param {import('@deepseek-ai/cordis').Context} ctx - plugin context.
  * @param {object} [config] - row config.
@@ -1901,6 +1903,131 @@ export function apply(ctx, config = {}) {
           ...(typeof wait.requestedMs === 'number' ? { requestedMs: wait.requestedMs } : {}),
           ...(typeof wait.elapsedMs === 'number' ? { elapsedMs: Math.round(wait.elapsedMs) } : {}),
           ...(cancelled ? {} : { reason: 'the sleep already finished' })
+        }
+      }
+    })
+  })
+
+  // ── session_cancel_wait ─────────────────────────────────────────────────
+
+  // Registered only while `@local/dsh-job-wait` publishes `waitControl`: that
+  // hub is the unified registry over every cancellable blocking wait, so this
+  // tool covers `job_output` waits, foreground `pwsh`/`bash` commands,
+  // `wait_agent`, `sleep`, and any provider another plugin registers.
+  ctx.inject(['waitControl'], (waitCtx) => {
+    waitCtx.tools.register({
+      name: 'session_cancel_wait',
+      description:
+        '取消目标会话里正在阻塞的等待，但不中断它的 turn：被取消的等待按各自语义正常返回' +
+        '（后台 job 等待返回当前输出、前台命令提升为后台任务、wait_agent 收到一条备注、sleep 返回 cancelled=true），会话继续这一轮。' +
+        '覆盖 dsh-job-wait 统一注册表里的全部 provider（job / agent-wait / sleep …），可用 kind 只取消某一类。' +
+        '只在检测到 waitControl 服务（@local/dsh-job-wait 已启用）时才注册本工具。' +
+        '目标当前没有在等待时返回 cancelled=false，不改动任何东西。' +
+        '发起方不是完全权限时需要一次用户授权。默认只允许同一工作区。',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['session_id'],
+        properties: {
+          session_id: { type: 'string', description: '正在阻塞等待的会话 id。' },
+          workspace_id: WORKSPACE_ID_PARAM,
+          kind: { type: 'string', description: '可选：只取消这个 kind 的等待（如 job / agent-wait / sleep）。省略则取消该会话的全部等待。' },
+          reason: { type: 'string', description: '可选：写进等待结果的取消原因（默认标明来自 session_cancel_wait）。' }
+        }
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['ok', 'sessionId', 'cancelled', 'cancelledCount'],
+          properties: {
+            ok: { type: 'boolean' },
+            sessionId: { type: 'string' },
+            title: { type: 'string' },
+            cancelled: { type: 'boolean' },
+            cancelledCount: { type: 'integer' },
+            waits: {
+              type: 'array',
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  kind: { type: 'string' },
+                  id: { type: 'string' },
+                  jobId: { type: 'string' },
+                  requestedMs: { type: 'number' },
+                  elapsedMs: { type: 'integer' }
+                }
+              }
+            }
+          }
+        },
+        render: (_args, value) => jsonBlock(value),
+      },
+      // Approval can wait for a human, so leave room beyond the operation.
+      timeoutMs: waitTimeoutMs + 60000,
+      async execute(args, exec) {
+        const input = args !== null && typeof args === 'object' ? args : {}
+        const caller = callerSession(exec, 'session_cancel_wait')
+        const targetId = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+        if (targetId.length === 0) throw new Error('session_id must not be empty: pass the blocked session id.')
+        if (targetId === caller.id) {
+          throw new Error("Cannot cancel the caller's own wait: a blocked session cannot issue tool calls.")
+        }
+        const kind = typeof input.kind === 'string' ? input.kind.trim() : ''
+        const inspection = await inspectTarget(targetId, exec.signal)
+        assertNotSubagent(inspection.meta, targetId)
+        await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
+        const title = titleFromEvents(Array.isArray(inspection.events) ? inspection.events : [])
+        const control = waitCtx.waitControl
+        const active = typeof control.active === 'function' ? control.active() : []
+        const matching = active.filter((wait) =>
+          wait !== null && typeof wait === 'object' &&
+          wait.sessionId === targetId &&
+          (kind.length === 0 || wait.kind === kind)
+        )
+        if (matching.length === 0) {
+          return {
+            ok: true,
+            sessionId: targetId,
+            ...(title === undefined ? {} : { title }),
+            cancelled: false,
+            cancelledCount: 0,
+            waits: []
+          }
+        }
+        const label = title === undefined ? '' : ` "${title}"`
+        await authorizeWrite(
+          exec,
+          'session_cancel_wait',
+          `cancel ${matching.length} blocking wait(s) in ${targetId}`,
+          {
+            en: `Cancel ${matching.length} blocking wait${matching.length === 1 ? '' : 's'} in Session ${targetId}${label}? Its turn continues.`,
+            zh: `取消会话 ${targetId}${title === undefined ? '' : `「${title}」`}里正在阻塞的 ${matching.length} 个等待？它的这一轮会继续。`
+          }
+        )
+        const reason = typeof input.reason === 'string' && input.reason.trim().length > 0
+          ? input.reason.trim()
+          : `cancelled by session_cancel_wait (${caller.id})`
+        let cancelledCount
+        try {
+          cancelledCount = control.cancel({ sessionId: targetId, ...(kind.length === 0 ? {} : { kind }) }, reason)
+        } catch (error) {
+          throw new Error(`Cancelling waits failed: ${messageOf(error)}`)
+        }
+        return {
+          ok: true,
+          sessionId: targetId,
+          ...(title === undefined ? {} : { title }),
+          cancelled: cancelledCount > 0,
+          cancelledCount,
+          waits: matching.map((wait) => ({
+            kind: wait.kind,
+            id: wait.id,
+            ...(typeof wait.jobId === 'string' ? { jobId: wait.jobId } : {}),
+            ...(typeof wait.requestedMs === 'number' ? { requestedMs: wait.requestedMs } : {}),
+            ...(typeof wait.elapsedMs === 'number' ? { elapsedMs: Math.round(wait.elapsedMs) } : {})
+          }))
         }
       }
     })

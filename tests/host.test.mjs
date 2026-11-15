@@ -53,7 +53,10 @@ function harness(options = {}) {
     agentPreset: 'standard',
     defaultSelection: { provider: 'deepseek-official', model: 'deepseek-flash' },
     providers: [{ id: 'deepseek-official' }, { id: 'other-provider' }],
-    services: options.sleepControl === undefined ? {} : { sleepControl: options.sleepControl }
+    services: {
+      ...(options.sleepControl === undefined ? {} : { sleepControl: options.sleepControl }),
+      ...(options.waitControl === undefined ? {} : { waitControl: options.waitControl })
+    }
   }
 
   const workspaces = options.workspaces ?? [
@@ -991,6 +994,102 @@ test('session_cancel_sleep asks a confined caller before cancelling', async () =
     /Not approved/
   )
   assert.equal(cancelled.length, 0)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+})
+
+test('session_cancel_wait is not registered without the waitControl service', () => {
+  const h = harness()
+  assert.equal(h.tools.has('session_cancel_wait'), false)
+})
+
+test('session_cancel_wait cancels every wait registered for the target session', async () => {
+  const cancels = []
+  const h = harness({
+    waitControl: {
+      active: () => [
+        { kind: 'job', id: 'wait-1', sessionId: 'session-source', jobId: 'job-9', requestedMs: 30000, elapsedMs: 1200 },
+        { kind: 'agent-wait', id: 'agent-wait-1', sessionId: 'session-source', requestedMs: 30000, elapsedMs: 900 },
+        { kind: 'job', id: 'wait-2', sessionId: 'session-elsewhere', jobId: 'job-8', requestedMs: 30000, elapsedMs: 100 }
+      ],
+      cancel(selector, reason) {
+        cancels.push({ selector, reason })
+        return 2
+      }
+    }
+  })
+  const result = await h.tools.get('session_cancel_wait').execute({ session_id: 'session-source' }, h.exec)
+  assert.equal(result.cancelled, true)
+  assert.equal(result.cancelledCount, 2)
+  assert.deepEqual(result.waits.map((wait) => wait.id), ['wait-1', 'agent-wait-1'])
+  assert.deepEqual(cancels[0].selector, { sessionId: 'session-source' })
+  assert.match(cancels[0].reason, /session_cancel_wait/)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0, 'full access needs no grant')
+})
+
+test('session_cancel_wait narrows to one kind when asked', async () => {
+  const cancels = []
+  const h = harness({
+    waitControl: {
+      active: () => [
+        { kind: 'job', id: 'wait-1', sessionId: 'session-source', requestedMs: 30000, elapsedMs: 1200 },
+        { kind: 'sleep', id: 'sleep-1', sessionId: 'session-source', requestedMs: 60000, elapsedMs: 800 }
+      ],
+      cancel(selector) {
+        cancels.push(selector)
+        return 1
+      }
+    }
+  })
+  const result = await h.tools.get('session_cancel_wait').execute({ session_id: 'session-source', kind: 'sleep' }, h.exec)
+  assert.equal(result.cancelled, true)
+  assert.equal(result.cancelledCount, 1)
+  assert.deepEqual(result.waits.map((wait) => wait.id), ['sleep-1'])
+  assert.deepEqual(cancels, [{ sessionId: 'session-source', kind: 'sleep' }])
+})
+
+test('session_cancel_wait is a no-op when the target is not waiting', async () => {
+  let cancelled = 0
+  const h = harness({
+    waitControl: {
+      active: () => [{ kind: 'job', id: 'wait-9', sessionId: 'session-elsewhere', requestedMs: 1000, elapsedMs: 10 }],
+      cancel() {
+        cancelled += 1
+        return 1
+      }
+    }
+  })
+  const result = await h.tools.get('session_cancel_wait').execute({ session_id: 'session-source' }, h.exec)
+  assert.equal(result.cancelled, false)
+  assert.equal(result.cancelledCount, 0)
+  assert.deepEqual(result.waits, [])
+  assert.equal(cancelled, 0)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0, 'a no-op needs no grant')
+})
+
+test('session_cancel_wait refuses self and asks a confined caller first', async () => {
+  const self = harness({ waitControl: { active: () => [], cancel: () => 0 } })
+  await assert.rejects(
+    () => self.tools.get('session_cancel_wait').execute({ session_id: SELF_ID }, self.exec),
+    /Cannot cancel the caller's own wait/
+  )
+
+  const cancels = []
+  const h = harness({
+    mode: 'workspace-write',
+    waitControl: {
+      active: () => [{ kind: 'job', id: 'wait-3', sessionId: 'session-source', requestedMs: 30000, elapsedMs: 500 }],
+      cancel(selector, reason) {
+        cancels.push({ selector, reason })
+        return 1
+      }
+    }
+  })
+  h.state.approvalOutcome = 'rejected'
+  await assert.rejects(
+    () => h.tools.get('session_cancel_wait').execute({ session_id: 'session-source' }, h.exec),
+    /Not approved/
+  )
+  assert.equal(cancels.length, 0)
   assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
 })
 

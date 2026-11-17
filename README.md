@@ -9,7 +9,8 @@
 |---|---|---|
 | `workspace_list` | — | 列出注册工作区的标题 / 路径 / id / 会话数 |
 | `session_exists` | `git cat-file -e` | 检查会话 id 是否存在及其状态（只读） |
-| `session_create` | `git checkout -b` + 首次提交 | 新建会话，可指定工作区 / 权限 / preset / 模型 / 推理强度，并可带首条消息 |
+| `session_create` | `git checkout -b` + 首次提交 | 新建会话，可指定工作区 / 权限 / preset / 模型 / 推理强度 / 初始标题，并可带首条消息 |
+| `session_title` | — | 重命名已有会话并固定标题 |
 | `session_list` | `git status` / `git branch -a` | 列出所有**未归档**会话；`active=true` 只列正在运行的 |
 | `session_send` | — | 给已存在的目标会话投递一条消息 |
 | `session_wait` | — | 等目标会话产出新的助手回复（阻塞） |
@@ -84,6 +85,7 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 | `workspace` | 当前会话所在工作区 | 标题 / 路径 / id；按 `workspaceId` 创建，所以会直接出现在该工作区下 |
 | `permission` | 当前会话的权限 | `read-only` / `workspace-write` / `danger-full-access`；**高于当前会话会被拒绝** |
 | `agent_preset` | 当前会话的 preset | 取自 `agentPreset` projection，退回 header |
+| `title` | 无 | 新会话的**初始标题**：创建后立即 `sessionController.rename` 写入并固定，之后的自动标题生成不会覆盖；要改已有会话用 `session_title` |
 | `model` | 当前会话当前使用的模型 | 模型 id，或 `provider/model`（前缀必须是可用 provider） |
 | `reasoning_effort` | 当前会话当前使用的强度 | 模型参数 |
 | `text` | 无 | 首条消息；给出时创建后立即投递并开始这一轮（这就是「发起」），省略只建空会话 |
@@ -100,6 +102,16 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 - 创建是**操作性工具**：非完全权限的发起方每次创建（含空白创建）都要一次授权；
 - 带 `text` 时，首条消息走与 `session_send` 相同的**插件推送路径**（`agent-message` 源），只是不带发送者前缀；
 - `callback: true` 沿用 `session_send` 的回调：首条消息那一轮结束后输出推回发起方会话。
+
+## session_title
+
+重命名一个已有会话，走 `sessionController.rename({ sessionId, title })`——与 GUI 里重命名同一条路径。
+返回 `{ ok, sessionId, title, previousTitle?, seq? }`。
+
+- `previousTitle` 优先取日志里最新的 `session/title` 事件，没有再看 projection；
+- 标题写入后即**固定**：之后的自动标题生成不会再覆盖它；
+- 子智能体会话拒绝；工作区边界与其它写操作一致（`workspace_id` 可作单次跨工作区授权）；
+- 操作性工具：非完全权限的发起方每次重命名都要一次授权，弹窗里带原标题与新标题。
 
 ## session_exists
 

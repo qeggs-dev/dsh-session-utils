@@ -1,11 +1,12 @@
 /**
  * `@local/dsh-session-utils` — git-like Session operations for Agents.
  *
- * Ten model-facing tools, all addressed by Session id:
+ * Model-facing tools, all addressed by Session id:
  *
  * - `workspace_list` — registered workspaces and their ids/paths;
  * - `session_exists`  — does this Session id exist, and in what state;
- * - `session_create`  — a new Session with an explicit workspace/permission/preset/model, optionally started with a message;
+ * - `session_create`  — a new Session with an explicit workspace/permission/preset/model/title, optionally started with a message;
+ * - `session_title`   — rename one existing Session (pins the title);
  * - `session_list`    — every non-archived Session, optionally only running ones;
  * - `session_send`    — deliver one message to a target Session;
  * - `session_wait`    — block until the target Session produced new output;
@@ -679,6 +680,30 @@ export function apply(ctx, config = {}) {
     }
   }
 
+  /**
+   * Read one Session's current title, or `undefined` when it has none.
+   *
+   * Projections are the cheapest source; a live Session's committed events are
+   * the fallback when the projection read is unavailable.
+   *
+   * @param {string} sessionId - target Session.
+   * @param {object} live - the live Session object, when one exists.
+   * @returns {Promise<string | undefined>} the title.
+   */
+  async function sessionTitleOf(sessionId, live) {
+    try {
+      const value = await ctx.sessionController.projections({ sessionId })
+      const title = titleFromValues(value?.values)
+      if (title !== undefined) return title
+    } catch {
+      // Fall through to the log scan.
+    }
+    if (live !== undefined && typeof live.snapshotEvents === 'function') {
+      return titleFromEvents(live.snapshotEvents())
+    }
+    return undefined
+  }
+
   /** Resolve a title for a listed Session, cheapest source first. */
   async function titleOfSummary(summary, signal) {
     const hinted = titleFromValues(summary?.projections?.values)
@@ -1329,7 +1354,7 @@ export function apply(ctx, config = {}) {
     description:
       '新建一个普通会话（与 GUI 的「新建会话」同一条路径，会出现在会话列表里）。可指定：' +
       '工作区（省略=当前会话所在工作区）、权限（read-only / workspace-write / danger-full-access，只能低于或等于当前会话）、' +
-      'Agent Preset（省略=当前会话的 preset）、模型与推理强度（省略=当前会话当前使用的模型与参数）。' +
+      'Agent Preset（省略=当前会话的 preset）、模型与推理强度（省略=当前会话当前使用的模型与参数）、初始标题（title，创建后立即设置并固定）。' +
       '给出 text 时，创建后立即把这条消息推送给新会话（走与 session_send 相同的 agent-message 入口）——这就是「发起」，新会话会开始跑这一轮；' +
       'callback=true 时，这一轮结束后它的输出会作为消息自动推回本会话（需要同时给 text）。' +
       '发起方不是完全权限时，创建会话（无论是否带消息）都需要一次用户授权。' +
@@ -1356,6 +1381,10 @@ export function apply(ctx, config = {}) {
           type: 'string',
           description: '新会话的 Agent Preset id；省略表示与当前会话相同。'
         },
+        title: {
+          type: 'string',
+          description: '可选：新会话的标题（创建后立即设置并固定，作为初始标题；之后可用 session_title 修改）。'
+        },
         model: {
           type: 'string',
           description: '模型 id，或 provider/model（provider 前缀必须是可用 provider）；省略表示与当前会话当前使用的模型相同。'
@@ -1378,7 +1407,7 @@ export function apply(ctx, config = {}) {
       schema: {
         type: 'object',
         additionalProperties: false,
-        required: ['ok', 'sessionId', 'workspace', 'permission', 'provider', 'model', 'started', 'callback'],
+        required: ['ok', 'sessionId', 'workspace', 'permission', 'provider', 'model', 'started', 'callback', 'titleApplied'],
         properties: {
           ok: { type: 'boolean' },
           sessionId: { type: 'string' },
@@ -1388,6 +1417,8 @@ export function apply(ctx, config = {}) {
           provider: { type: 'string' },
           model: { type: 'string' },
           reasoningEffort: { type: 'string' },
+          title: { type: 'string' },
+          titleApplied: { type: 'boolean' },
           started: { type: 'boolean' },
           callback: { type: 'boolean' }
         }
@@ -1467,6 +1498,25 @@ export function apply(ctx, config = {}) {
       const approvalOverride = ctx.approval.overrideOf(caller)
       if (approvalOverride !== undefined) live.append('approval/policy', { policy: approvalOverride })
 
+      // A requested title is the Session's initial title: it is set before the
+      // first message so the title generator never invents a different one.
+      const requestedTitle = typeof input.title === 'string' ? input.title.trim() : ''
+      let currentTitle
+      let titleApplied = false
+      if (requestedTitle.length > 0) {
+        try {
+          const renamed = await ctx.sessionController.rename({ sessionId, title: requestedTitle })
+          currentTitle = typeof renamed?.title === 'string' && renamed.title.trim().length > 0
+            ? renamed.title.trim()
+            : requestedTitle
+          titleApplied = true
+        } catch (error) {
+          throw new Error(
+            `Session ${sessionId} was created, but setting its title failed: ${messageOf(error)}. The session is kept.`
+          )
+        }
+      }
+
       const base = ctx.agentDefaultModel.currentSelection()
       const differs = base.provider !== selection.provider ||
         base.model !== selection.model ||
@@ -1512,11 +1562,88 @@ export function apply(ctx, config = {}) {
         workspace: workspaceLabel,
         permission: mode,
         ...(agentPreset === undefined ? {} : { agentPreset }),
+        ...(currentTitle === undefined ? {} : { title: currentTitle }),
+        titleApplied,
         provider: applied.provider,
         model: applied.model,
         ...(applied.reasoningEffort === undefined ? {} : { reasoningEffort: applied.reasoningEffort }),
         started: text.length > 0,
         callback
+      }
+    }
+  })
+
+  // ── session_title ───────────────────────────────────────────────────────
+
+  ctx.tools.register({
+    name: 'session_title',
+    description:
+      '修改已有会话的标题（与在 GUI 里重命名一致），并把它固定下来——之后的自动标题生成不会再覆盖它。' +
+      '目标必须已经存在，且不能是子智能体会话。' +
+      '发起方不是完全权限时需要一次用户授权。默认只允许同一工作区。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id', 'title'],
+      properties: {
+        session_id: { type: 'string', description: '要重命名的会话 id。' },
+        title: { type: 'string', description: '新的标题（非空）。' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'title'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          previousTitle: { type: 'string' },
+          seq: { type: 'number' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    // Approval can wait for a human, so leave room beyond the operation.
+    timeoutMs: waitTimeoutMs + 60000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_title')
+      const targetId = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (targetId.length === 0) throw new Error('session_id must not be empty: pass the session id to rename.')
+      const title = typeof input.title === 'string' ? input.title.trim() : ''
+      if (title.length === 0) throw new Error('title must not be empty: pass the new Session title.')
+
+      const inspection = await inspectTarget(targetId, exec.signal)
+      assertNotSubagent(inspection.meta, targetId)
+      await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
+      const previousTitle = titleFromEvents(Array.isArray(inspection.events) ? inspection.events : []) ??
+        await sessionTitleOf(targetId, ctx.sessions.get(targetId))
+
+      await authorizeWrite(
+        exec,
+        'session_title',
+        `rename ${targetId}`,
+        {
+          en: `Rename Session ${targetId}${previousTitle === undefined ? '' : ` from "${previousTitle}"`} to "${title}"?`,
+          zh: `把会话 ${targetId}${previousTitle === undefined ? '' : `（原「${previousTitle}」）`}重命名为「${title}」？`
+        }
+      )
+
+      let renamed
+      try {
+        renamed = await ctx.sessionController.rename({ sessionId: targetId, title })
+      } catch (error) {
+        throw new Error(`Renaming session ${targetId} failed: ${messageOf(error)}`)
+      }
+      return {
+        ok: true,
+        sessionId: targetId,
+        title: typeof renamed?.title === 'string' && renamed.title.trim().length > 0 ? renamed.title.trim() : title,
+        ...(previousTitle === undefined ? {} : { previousTitle }),
+        ...(typeof renamed?.seq === 'number' ? { seq: renamed.seq } : {})
       }
     }
   })

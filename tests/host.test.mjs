@@ -194,6 +194,11 @@ function harness(options = {}) {
       async selectModel(request) {
         state.calls.push({ kind: 'selectModel', request })
         return { selected: request }
+      },
+      async rename(request) {
+        state.calls.push({ kind: 'rename', request })
+        state.titles.set(request.sessionId, request.title)
+        return { title: request.title, seq: 1 }
       }
     },
     sessionProjections: {
@@ -755,6 +760,69 @@ test('session_create sends the first message after creating', async () => {
   assert.equal(delivered.message.source.kind, 'agent-message')
   assert.equal(delivered.message.source.senderSessionId, SELF_ID)
   assert.equal(result.started, true)
+})
+
+test('session_create applies a requested title and reports it', async () => {
+  const h = harness()
+  const result = await h.tools.get('session_create').execute({ title: 'Named Session' }, h.exec)
+  const rename = h.state.calls.find((call) => call.kind === 'rename')
+  assert.ok(rename, 'the title must be applied')
+  assert.equal(rename.request.sessionId, 'session-new')
+  assert.equal(rename.request.title, 'Named Session')
+  assert.equal(result.titleApplied, true)
+  assert.equal(result.title, 'Named Session')
+})
+
+test('session_create pre-sets the title even when a title already exists', async () => {
+  const h = harness()
+  h.state.titles.set('session-new', 'Existing Title')
+  const result = await h.tools.get('session_create').execute({ title: 'Pre-set Title' }, h.exec)
+  const rename = h.state.calls.find((call) => call.kind === 'rename')
+  assert.ok(rename, 'the title must be applied')
+  assert.equal(rename.request.title, 'Pre-set Title')
+  assert.equal(result.titleApplied, true)
+  assert.equal(result.title, 'Pre-set Title')
+})
+
+test('session_create without a title never renames', async () => {
+  const h = harness()
+  const result = await h.tools.get('session_create').execute({}, h.exec)
+  assert.equal(h.state.calls.some((call) => call.kind === 'rename'), false)
+  assert.equal(result.titleApplied, false)
+  assert.equal(result.title, undefined)
+})
+
+test('session_title renames an existing session and reports the previous title', async () => {
+  const h = harness()
+  h.addSession('session-source')
+  h.state.titles.set('session-source', 'Old Title')
+  const result = await h.tools.get('session_title').execute({ session_id: 'session-source', title: 'New Title' }, h.exec)
+  const rename = h.state.calls.find((call) => call.kind === 'rename')
+  assert.ok(rename, 'rename must be called')
+  assert.deepEqual(rename.request, { sessionId: 'session-source', title: 'New Title' })
+  assert.equal(result.title, 'New Title')
+  assert.equal(result.previousTitle, 'session-source title', 'the log carries the newest title')
+  assert.equal(result.seq, 1)
+})
+
+test('session_title rejects an empty title and asks a confined caller', async () => {
+  const h = harness()
+  h.addSession('session-source')
+  await assert.rejects(
+    () => h.tools.get('session_title').execute({ session_id: 'session-source', title: '   ' }, h.exec),
+    /title must not be empty/
+  )
+  assert.equal(h.state.calls.some((call) => call.kind === 'rename'), false)
+
+  const confined = harness({ mode: 'workspace-write' })
+  confined.addSession('session-source')
+  confined.state.approvalOutcome = 'rejected'
+  await assert.rejects(
+    () => confined.tools.get('session_title').execute({ session_id: 'session-source', title: 'X' }, confined.exec),
+    /Not approved/
+  )
+  assert.equal(confined.state.calls.filter((call) => call.kind === 'approval').length, 1)
+  assert.equal(confined.state.calls.some((call) => call.kind === 'rename'), false)
 })
 
 test('session_create always asks a confined caller, even without text', async () => {

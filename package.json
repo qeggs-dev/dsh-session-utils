@@ -12,6 +12,8 @@
   },
   "files": [
     "host.js",
+    "search.js",
+    "search-worker.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",

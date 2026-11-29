@@ -30,6 +30,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { availableParallelism } from 'node:os'
+import { Worker } from 'node:worker_threads'
 
 import { SEARCH_MODES, collectChunks, compilePattern, findAll, isSearchMode, resolveSlice } from './search.js'
 
@@ -522,6 +523,96 @@ export function apply(ctx, config = {}) {
   /** Current agent status of one Session (`'idle'` when nothing is loaded). */
   function statusOf(sessionId) {
     return ctx.agents.get(sessionId)?.status ?? 'idle'
+  }
+
+  /**
+   * On-disk log path of one cold Session, when the backend exposes one.
+   *
+   * The worker pool reads that file directly; a missing location (or a live
+   * Session, whose events are only in memory) falls back to the persistence
+   * read on the main thread.
+   *
+   * @param {string} sessionId - target Session.
+   * @param {AbortSignal} signal - search cancellation.
+   * @returns {Promise<string | undefined>} the log file path.
+   */
+  async function sessionLogPathOf(sessionId, signal) {
+    try {
+      const snapshot = await ctx.sessionPersistence.stat(sessionId, { signal })
+      const path = snapshot?.location?.path
+      if (typeof path !== 'string' || path.length === 0) return undefined
+      const size = typeof snapshot.sizeBytes === 'number' ? snapshot.sizeBytes : 0
+      return { path, size }
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Scan cold Sessions in parallel worker threads.
+   *
+   * Each worker decompresses, parses, and matches its own slice of log files,
+   * so the CPU-bound work leaves the main thread. A failed worker reports
+   * nothing and its Sessions fall back to the main-thread read.
+   *
+   * @param {{ index: number, path: string }[]} jobs - files to scan.
+   * @param {{ concurrency: number, mode: string, pattern: string, caseSensitive: boolean, maxMatches: number, signal?: AbortSignal }} options - scan settings.
+   * @returns {Promise<Map<number, object>>} results keyed by scan index.
+   */
+  async function scanInWorkers(jobs, options) {
+    const results = new Map()
+    if (jobs.length === 0) return results
+    const workerCount = Math.max(1, Math.min(options.concurrency, jobs.length))
+    // Balance by log size: a few huge Sessions would otherwise pin one worker.
+    const ordered = jobs.slice().sort((left, right) => (right.size ?? 0) - (left.size ?? 0))
+    const slices = Array.from({ length: workerCount }, () => ({ size: 0, jobs: [] }))
+    for (const job of ordered) {
+      let target = slices[0]
+      for (const slice of slices) {
+        if (slice.size < target.size) target = slice
+      }
+      target.jobs.push(job)
+      target.size += job.size ?? 0
+    }
+    const workerUrl = new URL('./search-worker.js', import.meta.url)
+    const onAbort = () => {}
+    options.signal?.addEventListener('abort', onAbort, { once: true })
+    try {
+      await Promise.all(slices.filter((slice) => slice.jobs.length > 0).map(async (slice) => {
+        const worker = new Worker(workerUrl, {
+          workerData: {
+            jobs: slice.jobs,
+            mode: options.mode,
+            pattern: options.pattern,
+            caseSensitive: options.caseSensitive,
+            maxMatches: options.maxMatches
+          }
+        })
+        try {
+          const sliceResults = await new Promise((resolve, reject) => {
+            worker.once('message', resolve)
+            worker.once('error', reject)
+            worker.once('exit', (code) => {
+              if (code !== 0) reject(new Error(`search worker exited with code ${code}`))
+            })
+          })
+          if (Array.isArray(sliceResults)) {
+            for (const result of sliceResults) {
+              if (result !== null && typeof result === 'object' && typeof result.index === 'number' && result.error !== true) {
+                results.set(result.index, result)
+              }
+            }
+          }
+        } catch {
+          // Fallback: these Sessions are read on the main thread.
+        } finally {
+          await worker.terminate().catch(() => {})
+        }
+      }))
+    } finally {
+      options.signal?.removeEventListener('abort', onAbort)
+    }
+    return results
   }
 
   /**
@@ -1440,7 +1531,7 @@ export function apply(ctx, config = {}) {
       schema: {
         type: 'object',
         additionalProperties: false,
-        required: ['ok', 'pattern', 'mode', 'total', 'returned', 'truncated', 'range', 'capped', 'scanned', 'unreadable', 'durationMs', 'sessions'],
+        required: ['ok', 'pattern', 'mode', 'total', 'returned', 'truncated', 'range', 'capped', 'scanned', 'unreadable', 'durationMs', 'workers', 'sessions'],
         properties: {
           ok: { type: 'boolean' },
           pattern: { type: 'string' },
@@ -1449,6 +1540,7 @@ export function apply(ctx, config = {}) {
           returned: { type: 'integer' },
           truncated: { type: 'boolean' },
           durationMs: { type: 'integer' },
+          workers: { type: 'integer' },
           range: {
             type: 'object',
             additionalProperties: false,
@@ -1530,20 +1622,46 @@ export function apply(ctx, config = {}) {
       candidates.sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
       const scanned = candidates.slice(0, maxSessions)
 
-      // Read and match several Sessions at once: the pool size follows the
-      // host's CPU cores so independent log reads overlap instead of queueing.
+      // Read and match several Sessions at once. A cold Session with an on-disk
+      // log is scanned by the worker pool (real parallel decompress + match);
+      // live or unlocatable Sessions fall back to the persistence read here.
       const startedAt = Date.now()
       const concurrency = Math.min(
         positiveInteger(input.concurrency, defaultSearchConcurrency()),
         MAX_SEARCH_CONCURRENCY
       )
       const perSession = new Array(scanned.length)
+
+      const locations = await Promise.all(scanned.map(async (summary) => {
+        if (ctx.sessions.get(summary.sessionId) !== undefined) return undefined
+        return sessionLogPathOf(summary.sessionId, exec.signal)
+      }))
+      const jobs = []
+      for (let index = 0; index < scanned.length; index += 1) {
+        const location = locations[index]
+        if (location !== undefined) jobs.push({ index, path: location.path, size: location.size })
+      }
+      let workerSessions = 0
+      if (jobs.length > 0) {
+        const fromWorkers = await scanInWorkers(jobs, {
+          concurrency,
+          mode,
+          pattern: typeof input.pattern === 'string' ? input.pattern : '',
+          caseSensitive: input.case_sensitive === true,
+          maxMatches: MAX_COLLECTED_MATCHES,
+          signal: exec.signal
+        })
+        workerSessions = fromWorkers.size
+        for (const [index, result] of fromWorkers) perSession[index] = result
+      }
+
       let cursor = 0
       const scanOne = async () => {
         while (true) {
           const index = cursor
           cursor += 1
           if (index >= scanned.length) return
+          if (perSession[index] !== undefined) continue
           const summary = scanned[index]
           let inspection
           try {
@@ -1648,6 +1766,7 @@ export function apply(ctx, config = {}) {
         scanned: inspected,
         unreadable,
         durationMs,
+        workers: workerSessions,
         sessions
       }
     }

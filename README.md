@@ -171,7 +171,6 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 | `session_log` | 整个 session log：每个事件都按「事件类型 + `data` 原始 JSON」参与匹配 |
 
 结果按会话分组，形成树形结构：
-
 ```jsonc
 {
   "total": 37,          // 扫描到的全部匹配数（不受 limit 影响）
@@ -197,7 +196,8 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 
 切片示例：`limit: 2` → 前两条；`{ "s": 0, "e": -1 }` → 全部；`{ "s": 5 }` → 第 6 条到末尾；
 `{ "s": -2 }` → 最后两条；`{ "e": 2 }` → 前三条（`0..2` 含两端）。
-`limit` 按「返回条目数」截断：达到上限后仍会继续扫描并统计 `total`，只是不再收集条目；
+
+**并行扫描**：冷会话如果 persistence 给了日志文件路径（snapshot.location.path），整条链路（读文件 → zstd 解帧 → JSONL 解析 → 分桶 → 正则匹配）都放进 worker 线程，默认并发 = min(CPU 可用核心数, 16)，可用 concurrency 调；worker 按日志大小均衡分片，失败的会话回退到主线程的 persistence 读取（live 会话始终走主线程的内存快照）。结果里的 durationMs 是扫描耗时、workers 是实际由 worker 处理的会话数。`limit` 按「返回条目数」截断：达到上限后仍会继续扫描并统计 `total`，只是不再收集条目；
 若某个会话的条目在截断之后，它可能不出现在 `sessions` 里（`total` 仍包含它）。
 只读，不需要授权。
 

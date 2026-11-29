@@ -1555,7 +1555,7 @@ export function apply(ctx, config = {}) {
     description:
       '列出一个会话的所有子代理会话（DSH subagent），按最近活跃排序。' +
       '子代理可以直接用 `<父会话 id>/<子会话 id>` 的形式传给其它工具的 `session_id`（本工具同样接受这种写法，这时列出该子代理自己的子代理）。' +
-      '每行带子会话 id、标题、运行 / 加载状态与更新时间；默认不列已归档的子代理（include_archived=true 可包含）。' +
+      '每行带子会话 id、可直接寻址的 `ref`（`<父会话 id>/<子代理 id>`）、可读身份（`path` / `name` / `label` / `mode` / `activity` / `depth`）、标题、运行 / 加载状态与更新时间；默认不列已归档的子代理（include_archived=true 可包含）。' +
       '只读工具，不需要授权。',
     parameters: {
       type: 'object',
@@ -1588,9 +1588,16 @@ export function apply(ctx, config = {}) {
             items: {
               type: 'object',
               additionalProperties: false,
-              required: ['sessionId', 'running', 'live', 'blank'],
+              required: ['sessionId', 'ref', 'running', 'live', 'blank'],
               properties: {
                 sessionId: { type: 'string' },
+                ref: { type: 'string' },
+                path: { type: 'string' },
+                name: { type: 'string' },
+                label: { type: 'string' },
+                mode: { type: 'string' },
+                activity: { type: 'string' },
+                depth: { type: 'integer' },
                 title: { type: 'string' },
                 running: { type: 'boolean' },
                 live: { type: 'boolean' },
@@ -1620,6 +1627,23 @@ export function apply(ctx, config = {}) {
       const listed = await ctx.sessionController.list({}, exec.signal)
       const items = Array.isArray(listed?.items) ? listed.items : []
       const archived = archivedSet()
+      // Catalog rows carry the readable identity DSH uses for a subagent: its
+      // reserved `name` (e.g. `agent-1`), the spawn `label`, its `mode`, and the
+      // slash path from the tree root.
+      const rowsById = new Map()
+      const subagentsService = ctx.get('subagents')
+      if (subagentsService !== undefined && typeof subagentsService.listDescendants === 'function') {
+        try {
+          const rows = await subagentsService.listDescendants(targetId, exec.signal)
+          for (const row of Array.isArray(rows) ? rows : []) {
+            if (row !== null && typeof row === 'object' && row.kind === 'child' && row.parentId === targetId) {
+              rowsById.set(row.id, row)
+            }
+          }
+        } catch {
+          // Readable names are best-effort; summaries still render.
+        }
+      }
       const children = items
         .filter((summary) => summary !== null && typeof summary === 'object' &&
           summary.parentSessionId === targetId &&
@@ -1627,8 +1651,16 @@ export function apply(ctx, config = {}) {
         .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
       const subagents = await Promise.all(children.map(async (summary) => {
         const childTitle = await titleOfSummary(summary, exec.signal)
+        const row = rowsById.get(summary.sessionId)
         return {
           sessionId: summary.sessionId,
+          ref: `${targetId}/${summary.sessionId}`,
+          ...(typeof row?.path === 'string' ? { path: row.path } : {}),
+          ...(typeof row?.name === 'string' ? { name: row.name } : {}),
+          ...(typeof row?.label === 'string' ? { label: row.label } : {}),
+          ...(typeof row?.mode === 'string' ? { mode: row.mode } : {}),
+          ...(typeof row?.activity === 'string' ? { activity: row.activity } : {}),
+          ...(typeof row?.depth === 'number' ? { depth: row.depth } : {}),
           ...(childTitle === undefined ? {} : { title: childTitle }),
           running: summary.running === true,
           live: ctx.sessions.get(summary.sessionId) !== undefined || ctx.agents.get(summary.sessionId) !== undefined,

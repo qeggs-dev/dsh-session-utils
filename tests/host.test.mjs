@@ -68,6 +68,9 @@ function harness(options = {}) {
         sendMessage(sender, targetId, content) {
           state.subagentsSent.push({ senderId: sender?.id, targetId, content })
           return 'message-sub-1'
+        },
+        async listDescendants(rootId) {
+          return (options.subagentRows ?? []).filter((row) => row.parentId === rootId)
         }
       },
       ...(options.sleepControl === undefined ? {} : { sleepControl: options.sleepControl }),
@@ -505,7 +508,22 @@ test('session_search skips archived sessions unless asked', async () => {
 })
 
 test('session_subagent_list lists the direct subagents of a session', async () => {
-  const h = harness()
+  const h = harness({
+    subagentRows: [
+      {
+        kind: 'child',
+        id: 'session-child',
+        parentId: 'session-source',
+        depth: 1,
+        path: 'lead/agent-1',
+        name: 'agent-1',
+        label: 'bus check',
+        mode: 'continuable',
+        activity: 'inactive',
+        hasChildren: false
+      }
+    ]
+  })
   h.addSession('session-child', {
     meta: { parentSession: 'session-source', origin: 'subagent' },
     summary: { parentSessionId: 'session-source', origin: 'subagent', running: true, updatedAt: 2000 }
@@ -516,9 +534,17 @@ test('session_subagent_list lists the direct subagents of a session', async () =
   )
   assert.equal(result.sessionId, 'session-source')
   assert.equal(result.total, 1)
-  assert.equal(result.subagents[0].sessionId, 'session-child')
-  assert.equal(result.subagents[0].running, true)
-  assert.equal(result.subagents[0].live, false)
+  const child = result.subagents[0]
+  assert.equal(child.sessionId, 'session-child')
+  assert.equal(child.ref, 'session-source/session-child')
+  assert.equal(child.path, 'lead/agent-1')
+  assert.equal(child.name, 'agent-1')
+  assert.equal(child.label, 'bus check')
+  assert.equal(child.mode, 'continuable')
+  assert.equal(child.activity, 'inactive')
+  assert.equal(child.depth, 1)
+  assert.equal(child.running, true)
+  assert.equal(child.live, false)
 })
 
 test('a parent/child reference addresses that subagent directly', async () => {

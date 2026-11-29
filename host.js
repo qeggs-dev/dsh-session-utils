@@ -5,7 +5,7 @@
  *
  * - `workspace_list` — registered workspaces and their ids/paths;
  * - `session_exists`  — does this Session id exist, and in what state;
- * - `session_self_id` — the caller's own Session id;
+ * - `session_info`   — metadata and event statistics for one Session (defaults to the caller);
  * - `session_create`  — a new Session with an explicit workspace/permission/preset/model/title, optionally started with a message;
  * - `session_title`   — rename one existing Session (pins the title);
  * - `session_list`    — every non-archived Session, optionally only running ones;
@@ -1390,40 +1390,231 @@ export function apply(ctx, config = {}) {
     }
   })
 
-  // ── session_self_id ─────────────────────────────────────────────────────
+  // ── session_info ────────────────────────────────────────────────────────
 
   registerTool(ctx.tools, {
-    name: 'session_self_id',
+    name: 'session_info',
     description:
-      '返回当前调用方的 Session ID（以及可选的标题）。' +
-      '用于把 id 喂给 `session_send` / `session_wait` / `session_fork` 等工具，或让别的会话通过 `session_send` 找到你。只读，不需要授权。',
+      '返回一个会话的元数据与统计信息：id、标题、工作区、cwd、运行 / 加载 / 空白 / 归档状态、header 元数据、' +
+      '事件统计（总数、turn 数、助手/用户消息、工具调用/结果、文本字符数、首末 seq 与时间）、按类型的事件计数，' +
+      '以及子代理身份（当目标本身是子代理时：父 id、名称路径、name、label、mode、activity、depth、hasChildren）。' +
+      '不填 `session_id` 时返回**调用方自己**——子代理调用得到的是它自己的数据，不是父会话的。' +
+      '子代理也可以用 `<父会话 id>/<子代理 id>` 寻址。只读，不需要授权。',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      properties: {}
+      properties: {
+        session_id: {
+          type: 'string',
+          description: '要查询的会话 id（或 `<父会话 id>/<子代理 id>`）；省略表示调用方自己。'
+        },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
     },
     output: {
       schema: {
         type: 'object',
         additionalProperties: false,
-        required: ['ok', 'sessionId'],
+        required: ['ok', 'sessionId', 'self', 'running', 'live', 'blank', 'archived', 'readable', 'stats'],
         properties: {
           ok: { type: 'boolean' },
           sessionId: { type: 'string' },
-          title: { type: 'string' }
+          title: { type: 'string' },
+          workspace: { type: 'string' },
+          cwd: { type: 'string' },
+          self: { type: 'boolean' },
+          running: { type: 'boolean' },
+          live: { type: 'boolean' },
+          blank: { type: 'boolean' },
+          archived: { type: 'boolean' },
+          readable: { type: 'boolean' },
+          createdAt: { type: 'string' },
+          updatedAt: { type: 'string' },
+          parentSessionId: { type: 'string' },
+          origin: { type: 'string' },
+          delegationDepth: { type: 'number' },
+          agentPreset: { type: 'string' },
+          isSeeded: { type: 'boolean' },
+          workspaceMatches: { type: 'boolean' },
+          stats: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['events', 'turns', 'assistantMessages', 'userMessages', 'toolCalls', 'toolResults', 'textChars'],
+            properties: {
+              events: { type: 'integer' },
+              firstSeq: { type: 'number' },
+              lastSeq: { type: 'number' },
+              firstTime: { type: 'number' },
+              lastTime: { type: 'number' },
+              turns: { type: 'integer' },
+              assistantMessages: { type: 'integer' },
+              userMessages: { type: 'integer' },
+              toolCalls: { type: 'integer' },
+              toolResults: { type: 'integer' },
+              textChars: { type: 'integer' }
+            }
+          },
+          eventTypes: {
+            type: 'object',
+            additionalProperties: true
+          },
+          subagent: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['parentId'],
+            properties: {
+              parentId: { type: 'string' },
+              path: { type: 'string' },
+              name: { type: 'string' },
+              label: { type: 'string' },
+              mode: { type: 'string' },
+              activity: { type: 'string' },
+              depth: { type: 'number' },
+              hasChildren: { type: 'boolean' }
+            }
+          }
         }
       },
       render: (_args, value) => jsonBlock(value),
     },
-    timeoutMs: 15000,
+    timeoutMs: 30000,
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      const caller = callerSession(exec, 'session_self_id')
-      const title = titleFromEvents(Array.isArray(caller.snapshotEvents?.()) ? caller.snapshotEvents() : [])
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_info')
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      const targetRef = rawTarget.length > 0
+        ? await resolveSessionRef(rawTarget, exec.signal, 'session_info')
+        : { id: caller.id, subagent: false }
+      const targetId = targetRef.id
+      const archived = archivedSet().has(targetId)
+      let inspection
+      let summary
+      try {
+        inspection = await inspectTarget(targetId, exec.signal)
+      } catch {
+        inspection = undefined
+      }
+      const listed = await ctx.sessionController.list({}, exec.signal).catch(() => undefined)
+      const items = Array.isArray(listed?.items) ? listed.items : []
+      summary = items.find((item) => item !== null && typeof item === 'object' && item.sessionId === targetId)
+      if (inspection === undefined && summary === undefined) {
+        throw new Error(`Session ${targetId} not found; pass an existing session id.`)
+      }
+      const header = inspection?.meta ?? {}
+      const events = Array.isArray(inspection?.events) ? inspection.events : []
+      const eventTypes = {}
+      let assistantMessages = 0
+      let userMessages = 0
+      let toolCalls = 0
+      let toolResults = 0
+      let turns = 0
+      let textChars = 0
+      let firstSeq
+      let lastSeq
+      let firstTime
+      let lastTime
+      for (const event of events) {
+        if (event === null || typeof event !== 'object') continue
+        const type = typeof event.type === 'string' ? event.type : 'unknown'
+        eventTypes[type] = (eventTypes[type] ?? 0) + 1
+        if (typeof event.seq === 'number') {
+          if (firstSeq === undefined) firstSeq = event.seq
+          lastSeq = event.seq
+        }
+        if (typeof event.time === 'number') {
+          if (firstTime === undefined) firstTime = event.time
+          lastTime = event.time
+        }
+        if (type === 'assistant/message') {
+          assistantMessages += 1
+          textChars += textOf(event.data?.message?.content).length
+        } else if (type === 'user/message') {
+          userMessages += 1
+          textChars += textOf(event.data?.content).length
+        } else if (type === 'tool/call') {
+          toolCalls += 1
+        } else if (type === 'tool/result') {
+          toolResults += 1
+        } else if (type === 'turn/end') {
+          turns += 1
+        }
+      }
+      const title = titleFromEvents(events)
+      const cwd = typeof header.cwd === 'string' ? header.cwd : (typeof summary?.cwd === 'string' ? summary.cwd : undefined)
+      const workspace = cwd === undefined ? undefined : await workspaceOf(cwd)
+      const wantedWorkspace = await resolveWorkspaceArg(input)
+      let workspaceMatches
+      if (wantedWorkspace !== undefined) {
+        const sameRegistered = workspace !== undefined && workspace.id === wantedWorkspace.id
+        const samePath = cwd !== undefined && normalizeDir(cwd) === normalizeDir(wantedWorkspace.path)
+        workspaceMatches = sameRegistered || samePath
+      }
+      // A subagent's own identity lives in its parent's catalog, not its header.
+      const parentSessionId = typeof header.parentSession === 'string'
+        ? header.parentSession
+        : (typeof summary?.parentSessionId === 'string' ? summary.parentSessionId : undefined)
+      let subagent
+      if (parentSessionId !== undefined) {
+        subagent = { parentId: parentSessionId }
+        const subagentsService = ctx.get('subagents')
+        if (subagentsService !== undefined && typeof subagentsService.listDescendants === 'function') {
+          try {
+            const rows = await subagentsService.listDescendants(parentSessionId, exec.signal)
+            const row = (Array.isArray(rows) ? rows : []).find((entry) => entry !== null && typeof entry === 'object' && entry.id === targetId && entry.kind === 'child')
+            if (row !== undefined) {
+              Object.assign(subagent, {
+                ...(typeof row.path === 'string' ? { path: row.path } : {}),
+                ...(typeof row.name === 'string' ? { name: row.name } : {}),
+                ...(typeof row.label === 'string' ? { label: row.label } : {}),
+                ...(typeof row.mode === 'string' ? { mode: row.mode } : {}),
+                ...(typeof row.activity === 'string' ? { activity: row.activity } : {}),
+                ...(typeof row.depth === 'number' ? { depth: row.depth } : {}),
+                ...(typeof row.hasChildren === 'boolean' ? { hasChildren: row.hasChildren } : {})
+              })
+            }
+          } catch {
+            // Identity is best-effort; the header still reports the parent.
+          }
+        }
+      }
       return {
         ok: true,
-        sessionId: caller.id,
-        ...(title === undefined ? {} : { title })
+        sessionId: targetId,
+        ...(title === undefined ? {} : { title }),
+        ...(workspace === undefined ? {} : { workspace: workspace.title ?? workspace.path }),
+        ...(cwd === undefined ? {} : { cwd }),
+        self: targetId === caller.id,
+        running: statusOf(targetId) === 'running',
+        live: ctx.sessions.get(targetId) !== undefined || ctx.agents.get(targetId) !== undefined,
+        blank: summary?.blank === true,
+        archived,
+        readable: inspection !== undefined,
+        ...(typeof summary?.createdAt === 'number'
+          ? { createdAt: new Date(summary.createdAt).toISOString() }
+          : (typeof header.createdAt === 'number' ? { createdAt: new Date(header.createdAt).toISOString() } : {})),
+        ...(typeof summary?.updatedAt === 'number' ? { updatedAt: new Date(summary.updatedAt).toISOString() } : {}),
+        ...(parentSessionId === undefined ? {} : { parentSessionId }),
+        ...(typeof header.origin === 'string' ? { origin: header.origin } : (typeof summary?.origin === 'string' ? { origin: summary.origin } : {})),
+        ...(typeof header.delegationDepth === 'number' ? { delegationDepth: header.delegationDepth } : {}),
+        ...(typeof header.agentPreset === 'string' ? { agentPreset: header.agentPreset } : {}),
+        ...(typeof header.isSeeded === 'boolean' ? { isSeeded: header.isSeeded } : {}),
+        ...(workspaceMatches === undefined ? {} : { workspaceMatches }),
+        stats: {
+          events: events.length,
+          ...(firstSeq === undefined ? {} : { firstSeq }),
+          ...(lastSeq === undefined ? {} : { lastSeq }),
+          ...(firstTime === undefined ? {} : { firstTime }),
+          ...(lastTime === undefined ? {} : { lastTime }),
+          turns,
+          assistantMessages,
+          userMessages,
+          toolCalls,
+          toolResults,
+          textChars
+        },
+        ...(Object.keys(eventTypes).length === 0 ? {} : { eventTypes }),
+        ...(subagent === undefined ? {} : { subagent })
       }
     }
   })
@@ -2238,6 +2429,14 @@ export function apply(ctx, config = {}) {
         if (archivedSet().has(parentId)) {
           throw new Error(`Session ${parentId} is archived; unarchive it before creating a subagent.`)
         }
+        // A subagent parent has no controller resume path, so require it live
+        // before asking for approval.
+        if (parentRef.subagent && ctx.agents.get(parentId) === undefined) {
+          throw new Error(
+            `Subagent ${parentId} is not running; a subagent can only host a child while it is live. ` +
+              'Send it a message first to resume it, then retry.'
+          )
+        }
         const parentTitle = titleFromEvents(Array.isArray(parentInspection.events) ? parentInspection.events : [])
         await authorizeWrite(
           exec,
@@ -2251,6 +2450,12 @@ export function apply(ctx, config = {}) {
         let parentAgent = ctx.agents.get(parentId)
         let parentResumed = false
         if (parentAgent === undefined) {
+          if (parentRef.subagent) {
+            throw new Error(
+              `Subagent ${parentId} is not running; a subagent can only host a child while it is live. ` +
+                'Send it a message first to resume it, then retry.'
+            )
+          }
           const found = await ctx.sessionController.resolveAgent(parentId)
           if (found === undefined || found === null || 'error' in found) {
             throw new Error(

@@ -371,11 +371,68 @@ test('plugin identity', () => {
   }
 })
 
-test('session_self_id returns the caller Session id', async () => {
+test('session_info returns the caller metadata and event statistics by default', async () => {
   const h = harness()
-  const result = await h.tools.get('session_self_id').execute({ description: 'test' }, h.exec)
-  assert.equal(result.ok, true)
+  h.addSession(SELF_ID)
+  const result = await h.tools.get('session_info').execute({ description: 'test' }, h.exec)
   assert.equal(result.sessionId, SELF_ID)
+  assert.equal(result.self, true)
+  assert.equal(result.readable, true)
+  assert.equal(result.stats.events, 5)
+  assert.equal(result.stats.turns, 1)
+  assert.equal(result.stats.assistantMessages, 1)
+  assert.equal(result.stats.userMessages, 1)
+  assert.ok(result.eventTypes['session/title'] === 1)
+})
+
+test('session_info reports a subagent identity when addressed as parent/child', async () => {
+  const h = harness({
+    subagentRows: [
+      {
+        kind: 'child',
+        id: 'session-child',
+        parentId: 'session-source',
+        depth: 1,
+        path: 'agent-1',
+        name: 'agent-1',
+        label: 'bus check',
+        mode: 'continuable',
+        activity: 'inactive',
+        hasChildren: false
+      }
+    ]
+  })
+  h.addSession('session-child', {
+    meta: { parentSession: 'session-source', origin: 'subagent' },
+    summary: { parentSessionId: 'session-source', origin: 'subagent' }
+  })
+  const result = await h.tools.get('session_info').execute(
+    { description: 'test', session_id: 'session-source/session-child' },
+    h.exec
+  )
+  assert.equal(result.sessionId, 'session-child')
+  assert.equal(result.self, false)
+  assert.equal(result.parentSessionId, 'session-source')
+  assert.equal(result.origin, 'subagent')
+  assert.equal(result.subagent.parentId, 'session-source')
+  assert.equal(result.subagent.name, 'agent-1')
+  assert.equal(result.subagent.depth, 1)
+})
+
+test('a subagent calling session_info with no id gets its own data', async () => {
+  const h = harness()
+  h.addSession('session-child', {
+    meta: { parentSession: 'session-source', origin: 'subagent' },
+    summary: { parentSessionId: 'session-source', origin: 'subagent' }
+  })
+  const childExec = {
+    agent: { id: 'session-child', session: { id: 'session-child', header: { cwd: CALLER_CWD, parentSession: 'session-source', origin: 'subagent' } } },
+    signal: new AbortController().signal
+  }
+  const result = await h.tools.get('session_info').execute({ description: 'test' }, childExec)
+  assert.equal(result.sessionId, 'session-child')
+  assert.equal(result.self, true)
+  assert.equal(result.parentSessionId, 'session-source')
 })
 
 test('session_list skips archived and subagent sessions and honours active', async () => {
@@ -989,6 +1046,37 @@ test('session_create with parent_session_id spawns a subagent under that session
   assert.equal(spec.delivery, 'parent')
   assert.equal(spec.parent.id, 'session-source')
   assert.equal(h.state.calls.filter((call) => call.kind === 'create').length, 0, 'no ordinary session is created')
+})
+
+test('session_create under a parent/child address spawns a grandchild under that subagent', async () => {
+  const h = harness()
+  h.addSession('session-child', {
+    meta: { parentSession: 'session-source', origin: 'subagent' },
+    summary: { parentSessionId: 'session-source', origin: 'subagent' }
+  })
+  h.state.agents.set('session-child', h.agentFor('session-child', 'idle'))
+  const result = await h.tools.get('session_create').execute(
+    { description: 'test', parent_session_id: 'session-source/session-child', text: 'grandchild task' },
+    h.exec
+  )
+  assert.equal(result.mode, 'subagent')
+  assert.equal(result.parentSessionId, 'session-child')
+  assert.equal(result.parentResumed, false)
+  assert.equal(h.state.activations.at(-1).spec.parent.id, 'session-child')
+
+  // A cold subagent cannot host a child: there is no live Agent to attach to.
+  const cold = harness()
+  cold.addSession('session-child', {
+    meta: { parentSession: 'session-source', origin: 'subagent' },
+    summary: { parentSessionId: 'session-source', origin: 'subagent' }
+  })
+  await assert.rejects(
+    () => cold.tools.get('session_create').execute(
+      { description: 'test', parent_session_id: 'session-source/session-child', text: 'x' },
+      cold.exec
+    ),
+    /is not running/
+  )
 })
 
 test('session_create subagent mode requires text and rejects permission/callback', async () => {

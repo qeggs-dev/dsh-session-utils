@@ -111,6 +111,17 @@ test('compilePattern validates and honours case sensitivity', () => {
   assert.equal(sensitive.test('hello'), false)
 })
 
+test('compilePattern compiles one global expression reused per chunk', () => {
+  const regex = compilePattern('a', false)
+  assert.equal(regex.global, true, 'the compiled form is global')
+  assert.equal(regex.ignoreCase, true)
+  const first = findAll(regex, 'a-a')
+  const second = findAll(regex, 'a-a')
+  assert.deepEqual(second.map((hit) => hit.index), first.map((hit) => hit.index), 'lastIndex is reset per chunk')
+  assert.equal(second.length, 2)
+  assert.equal(compilePattern('a', true).ignoreCase, false)
+})
+
 test('resolveSlice implements inclusive, python-like windows', () => {
   assert.deepEqual(resolveSlice(2, 5), { start: 0, end: 1 }, 'a number takes the first N')
   assert.deepEqual(resolveSlice(0, 5), { start: 0, end: -1 }, 'zero takes nothing')

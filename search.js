@@ -185,10 +185,12 @@ export function collectChunks(events, mode) {
  */
 export function findAll(regex, text, options = {}) {
   const radius = typeof options.radius === 'number' && options.radius >= 0 ? options.radius : 60
-  const global = new RegExp(regex.source, regex.flags.includes('g') ? regex.flags : `${regex.flags}g`)
+  // Compile once per call at worst; the tool's own path passes the shared
+  // global expression from `compilePattern`, so no chunk is recompiled.
+  const scanner = regex.global === true ? regex : new RegExp(regex.source, `${regex.flags}g`)
   const matches = []
-  global.lastIndex = 0
-  let found = global.exec(text)
+  scanner.lastIndex = 0
+  let found = scanner.exec(text)
   while (found !== null) {
     const index = found.index
     const match = found[0]
@@ -197,8 +199,8 @@ export function findAll(regex, text, options = {}) {
     const head = start > 0 ? '…' : ''
     const tail = end < text.length ? '…' : ''
     matches.push({ index, length: match.length, match, snippet: `${head}${text.slice(start, end)}${tail}` })
-    if (match.length === 0) global.lastIndex = index + 1
-    found = global.exec(text)
+    if (match.length === 0) scanner.lastIndex = index + 1
+    found = scanner.exec(text)
   }
   return matches
 }
@@ -248,7 +250,9 @@ export function compilePattern(pattern, caseSensitive) {
     throw new Error('pattern must be a non-empty regular expression.')
   }
   try {
-    return new RegExp(pattern, caseSensitive === true ? '' : 'i')
+    // The global flag is part of the compiled form: `findAll` reuses this one
+    // object for every chunk and only resets `lastIndex`.
+    return new RegExp(pattern, `${caseSensitive === true ? '' : 'i'}g`)
   } catch (error) {
     throw new Error(`Invalid regular expression: ${error instanceof Error ? error.message : String(error)}`)
   }

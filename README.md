@@ -26,7 +26,7 @@ session_wait  →  session_id: session-xxxx
 plugin_manager → install_bundle → github:qeggs-dev/dsh-session-utils
 ```
 
-首次安装后刷新页面；客户端按钮需要重启 DSH 一次。完整验证清单见 [docs/verification.md](docs/verification.md)。
+首次安装：Host 工具通过 HMR 立即生效；客户端按钮刷新页面后出现，不需要重启 DSH。只有插件管理器提示「请重启 DSH 使更改生效」时才重启（例如 profile 没有 HMR、已安装的包被移到别的目录，或改动涉及 DSH 自身模块）。完整验证清单见 [docs/verification.md](docs/verification.md)。
 
 ## 文档
 

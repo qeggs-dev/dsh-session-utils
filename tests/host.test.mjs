@@ -363,6 +363,13 @@ test('plugin identity', () => {
   }
 })
 
+test('session_self_id returns the caller Session id', async () => {
+  const h = harness()
+  const result = await h.tools.get('session_self_id').execute({ description: 'test' }, h.exec)
+  assert.equal(result.ok, true)
+  assert.equal(result.sessionId, SELF_ID)
+})
+
 test('session_list skips archived and subagent sessions and honours active', async () => {
   const h = harness({ archived: ['session-archived'] })
   h.addSession('session-archived')

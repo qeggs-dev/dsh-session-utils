@@ -5,6 +5,7 @@
  *
  * - `workspace_list` — registered workspaces and their ids/paths;
  * - `session_exists`  — does this Session id exist, and in what state;
+ * - `session_self_id` — the caller's own Session id;
  * - `session_create`  — a new Session with an explicit workspace/permission/preset/model/title, optionally started with a message;
  * - `session_title`   — rename one existing Session (pins the title);
  * - `session_list`    — every non-archived Session, optionally only running ones;
@@ -1386,6 +1387,44 @@ export function apply(ctx, config = {}) {
         }
       }))
       return { ok: true, total: workspaces.length, workspaces }
+    }
+  })
+
+  // ── session_self_id ─────────────────────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_self_id',
+    description:
+      '返回当前调用方的 Session ID（以及可选的标题）。' +
+      '用于把 id 喂给 `session_send` / `session_wait` / `session_fork` 等工具，或让别的会话通过 `session_send` 找到你。只读，不需要授权。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {}
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 15000,
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const caller = callerSession(exec, 'session_self_id')
+      const title = titleFromEvents(Array.isArray(caller.snapshotEvents?.()) ? caller.snapshotEvents() : [])
+      return {
+        ok: true,
+        sessionId: caller.id,
+        ...(title === undefined ? {} : { title })
+      }
     }
   })
 

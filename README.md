@@ -9,6 +9,7 @@
 |---|---|---|
 | `workspace_list` | — | 列出注册工作区的标题 / 路径 / id / 会话数 |
 | `session_exists` | `git cat-file -e` | 检查会话 id 是否存在及其状态（只读） |
+| `session_self_id` | — | 返回当前调用方自己的会话 id（可选带标题，只读） |
 | `session_create` | `git checkout -b` + 首次提交 | 新建会话，可指定工作区 / 权限 / preset / 模型 / 推理强度 / 初始标题，并可带首条消息 |
 | `session_title` | — | 重命名已有会话并固定标题 |
 | `session_list` | `git status` / `git branch -a` | 列出所有**未归档**会话；`active=true` 只列正在运行的 |

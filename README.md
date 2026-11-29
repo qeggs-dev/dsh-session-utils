@@ -26,12 +26,13 @@ session_wait  →  session_id: session-xxxx
 plugin_manager → install_bundle → github:qeggs-dev/dsh-session-utils
 ```
 
-首次安装：Host 工具通过 HMR 立即生效；客户端按钮刷新页面后出现，不需要重启 DSH。只有插件管理器提示「请重启 DSH 使更改生效」时才重启（例如 profile 没有 HMR、已安装的包被移到别的目录，或改动涉及 DSH 自身模块）。完整验证清单见 [docs/verification.md](docs/verification.md)。
+装完**不需要重启 DSH**：Host 工具立即生效，客户端按钮刷新页面后出现；只有插件管理器提示「请重启 DSH 使更改生效」时才重启。完整说明见 [docs/install.md](docs/install.md)。
 
 ## 文档
 
 | 文档 | 内容 |
 |---|---|
+| [docs/install.md](docs/install.md) | 安装步骤、生效方式、何时才需要重启 DSH |
 | [docs/usage.md](docs/usage.md) | 每个工具的参数、通用规则、子代理寻址与示例 |
 | [docs/configuration.md](docs/configuration.md) | 插件配置项 |
 | [docs/boundaries.md](docs/boundaries.md) | 已知边界 |

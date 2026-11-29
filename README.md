@@ -157,9 +157,14 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 读不到下级的 diagnostic 行会单独给出（`diagnostic` = `corrupt` / `unsupported` / `unavailable`，此时只带 `sessionId` / `ref` / `path` / `depth`）。
 可读身份来自 `subagents.listDescendants()`，读不到时省略、只回落 summary 字段。只读，不需要授权。
 
-**子代理寻址**：所有接受 `session_id` 的工具都支持在末尾追加 `/<子代理 id>`（例如
-`session-abc/session-def`）直接访问该子代理。解析时会校验子会话的 `parentSession` 是否就是这个父会话，
-不匹配直接报错；用这种形式寻址时，工具不再拒绝子代理会话（普通 id 仍然按原规则拒绝）。
+**子代理寻址**：所有接受 `session_id` 的工具都支持在末尾追加子代理 id 直接访问：
+
+- **嵌套**：`<根>/<子>/<孙>`，每一段都必须是上一段的直接子代理；
+- **平铺**：`<根>/<后代>`，任意深度的子代理都能直接挂到根会话下寻址（会沿 `parentSession` 链校验它确实在该根的树下）；
+- 两种写法都会校验归属，不匹配直接报错；用这种形式寻址时，工具不再拒绝子代理会话（普通 id 仍然按原规则拒绝）。
+
+**命名空间**：所有会话引用都接受可选的 `local:` 前缀（`local:session-xxx`、`local:root/child`），不带前缀时默认在 `local` 空间查询。
+目前只实现 `local`；其它前缀会明确报错（`SESSION_NAMESPACES` + `stripSessionNamespace` 是后续接远程命名空间的扩展点），`session_info` 的结果里带 `namespace: "local"`。
 
 ## session_search
 

@@ -435,6 +435,35 @@ test('a subagent calling session_info with no id gets its own data', async () =>
   assert.equal(result.parentSessionId, 'session-source')
 })
 
+test('session references accept an optional local: namespace prefix', async () => {
+  const h = harness()
+  h.addSession('session-source')
+  h.addSession('session-child', {
+    meta: { parentSession: 'session-source', origin: 'subagent' },
+    summary: { parentSessionId: 'session-source', origin: 'subagent' }
+  })
+  const bare = await h.tools.get('session_info').execute({ description: 'test', session_id: 'session-source' }, h.exec)
+  const namespaced = await h.tools.get('session_info').execute(
+    { description: 'test', session_id: 'local:session-source' },
+    h.exec
+  )
+  assert.equal(namespaced.sessionId, 'session-source')
+  assert.equal(namespaced.namespace, 'local')
+  assert.equal(namespaced.sessionId, bare.sessionId)
+
+  const nested = await h.tools.get('session_info').execute(
+    { description: 'test', session_id: 'local:session-source/session-child' },
+    h.exec
+  )
+  assert.equal(nested.sessionId, 'session-child')
+  assert.equal(nested.parentSessionId, 'session-source')
+
+  await assert.rejects(
+    () => h.tools.get('session_info').execute({ description: 'test', session_id: 'remote:session-source' }, h.exec),
+    /Unsupported Session namespace "remote"/
+  )
+})
+
 test('session_list skips archived and subagent sessions and honours active', async () => {
   const h = harness({ archived: ['session-archived'] })
   h.addSession('session-archived')
@@ -651,7 +680,47 @@ test('a parent/child reference addresses that subagent directly', async () => {
       { description: 'test', session_id: 'session-other/session-child', text: 'x' },
       h.exec
     ),
-    /is not a subagent of/
+    /is not a valid subagent path/
+  )
+})
+
+test('nested and flattened subagent paths both address a grandchild', async () => {
+  const h = harness()
+  h.addSession('session-child', {
+    meta: { parentSession: 'session-source', origin: 'subagent' },
+    summary: { parentSessionId: 'session-source', origin: 'subagent' }
+  })
+  h.addSession('session-grand', {
+    meta: { parentSession: 'session-child', origin: 'subagent' },
+    summary: { parentSessionId: 'session-child', origin: 'subagent' }
+  })
+
+  const nested = await h.tools.get('session_info').execute(
+    { description: 'test', session_id: 'session-source/session-child/session-grand' },
+    h.exec
+  )
+  assert.equal(nested.sessionId, 'session-grand')
+  assert.equal(nested.parentSessionId, 'session-child')
+
+  const flat = await h.tools.get('session_info').execute(
+    { description: 'test', session_id: 'session-source/session-grand' },
+    h.exec
+  )
+  assert.equal(flat.sessionId, 'session-grand')
+
+  const sent = await h.tools.get('session_send').execute(
+    { description: 'test', session_id: 'session-source/session-grand', text: 'deep ping' },
+    h.exec
+  )
+  assert.equal(sent.sessionId, 'session-grand')
+  assert.equal(h.state.subagentsSent.at(-1).targetId, 'session-grand')
+
+  await assert.rejects(
+    () => h.tools.get('session_info').execute(
+      { description: 'test', session_id: 'session-source/session-child/session-source' },
+      h.exec
+    ),
+    /is not a valid subagent path/
   )
 })
 

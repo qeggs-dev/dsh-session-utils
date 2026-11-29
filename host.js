@@ -477,55 +477,130 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * Split one Session reference.
+   * Namespaces this Host can resolve today.
    *
-   * `id` addresses a normal Session; `parentId/childId` addresses one of its
-   * subagents explicitly (the child must belong to that parent).
+   * Every Session lives in `local`; a future remote store would add its prefix
+   * here and dispatch in `resolveSessionRef` before the local path walk.
+   */
+  const SESSION_NAMESPACES = new Set(['local'])
+
+  /**
+   * Strip the optional namespace prefix from one Session reference.
+   *
+   * An unprefixed id resolves in the `local` namespace; any other prefix is
+   * rejected until a remote namespace is wired in.
    *
    * @param {string} raw - the model-supplied `session_id`.
-   * @returns {{ parentId?: string, id: string } | undefined} the reference.
+   * @returns {string} the id or path without its namespace.
+   * @throws {Error} for an unsupported namespace.
+   */
+  function stripSessionNamespace(raw) {
+    const text = typeof raw === 'string' ? raw.trim() : ''
+    const match = /^([A-Za-z][A-Za-z0-9._-]*):([\s\S]*)$/.exec(text)
+    if (match === null) return text
+    const namespace = match[1].toLowerCase()
+    if (!SESSION_NAMESPACES.has(namespace)) {
+      throw new Error(
+        `Unsupported Session namespace "${match[1]}": only "local" is available on this Host ` +
+          '(remote namespaces are a future extension).'
+      )
+    }
+    return match[2].trim()
+  }
+
+  /**
+   * Split one Session reference into its slash-separated segments.
+   *
+   * `id` addresses a normal Session; a path addresses subagents, either nested
+   * (`root/child/grandchild`) or flattened (`root/grandchild`). An optional
+   * `local:` prefix names the namespace.
+   *
+   * @param {string} raw - the model-supplied `session_id`.
+   * @returns {string[] | undefined} the segments, or undefined when malformed.
    */
   function splitSessionRef(raw) {
-    const text = typeof raw === 'string' ? raw.trim() : ''
+    const text = stripSessionNamespace(raw)
     if (text.length === 0) return undefined
-    const slash = text.indexOf('/')
-    if (slash === -1) return { id: text }
-    const parentId = text.slice(0, slash).trim()
-    const id = text.slice(slash + 1).trim()
-    if (parentId.length === 0 || id.length === 0 || id.includes('/')) return undefined
-    return { parentId, id }
+    const segments = text.split('/').map((segment) => segment.trim())
+    if (segments.some((segment) => segment.length === 0)) return undefined
+    return segments
+  }
+
+  /** The `parentSession` recorded for one Session, or undefined. */
+  async function sessionParentOf(sessionId, signal) {
+    try {
+      const inspection = await inspectTarget(sessionId, signal)
+      return typeof inspection.meta?.parentSession === 'string' ? inspection.meta.parentSession : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Whether `leafId` names a (possibly deeper) subagent of `rootId`. */
+  async function isDescendantOf(leafId, rootId, signal, maxDepth = 16) {
+    let current = leafId
+    const seen = new Set()
+    for (let depth = 0; depth < maxDepth; depth += 1) {
+      if (seen.has(current)) return false
+      seen.add(current)
+      const parent = await sessionParentOf(current, signal)
+      if (parent === undefined) return false
+      if (parent === rootId) return true
+      current = parent
+    }
+    return false
   }
 
   /**
    * Resolve one Session reference to the addressed Session.
    *
+   * Two subagent forms are accepted:
+   * - nested: every segment names the previous segment's direct child
+   *   (`root/child/grandchild`);
+   * - flattened: `<root>/<descendant>` jumps straight to any member below the
+   *   root, so every subagent can be addressed from the root.
+   *
    * @param {string} raw - the model-supplied `session_id`.
    * @param {AbortSignal} signal - tool cancellation.
    * @param {string} tool - tool name for messages.
-   * @returns {Promise<{ id: string, parentId?: string, subagent: boolean }>} the address.
-   * @throws {Error} for a malformed reference or a child that is not that parent's subagent.
+   * @returns {Promise<{ id: string, parentId?: string, path: string[], subagent: boolean, flat?: boolean }>} the address.
+   * @throws {Error} for a malformed reference or a path that names no subagent.
    */
   async function resolveSessionRef(raw, signal, tool) {
-    const ref = splitSessionRef(raw)
-    if (ref === undefined) {
-      throw new Error(`${tool}: session_id must be "<session-id>" or "<parent-session-id>/<subagent-id>".`)
-    }
-    if (ref.parentId === undefined) return { id: ref.id, subagent: false }
-    let inspection
-    try {
-      inspection = await inspectTarget(ref.id, signal)
-    } catch (error) {
-      throw new Error(`Subagent ${ref.id} not found under ${ref.parentId}: ${messageOf(error)}`)
-    }
-    const actual = inspection.meta?.parentSession
-    if (actual !== ref.parentId) {
+    const segments = splitSessionRef(raw)
+    if (segments === undefined) {
       throw new Error(
-        `Session ${ref.id} is not a subagent of ${ref.parentId}` +
-          (typeof actual === 'string' ? ` (its parent is ${actual})` : ' (it has no parent Session)') +
-          '.'
+        `${tool}: session_id must be "<session-id>", "<root-id>/<subagent-id>", "<root-id>/<child>/<grandchild>", ` +
+          'or a flattened "<root-id>/<descendant-id>"; an optional "local:" prefix names the namespace.'
       )
     }
-    return { id: ref.id, parentId: ref.parentId, subagent: true }
+    if (segments.length === 1) return { id: segments[0], path: segments, subagent: false }
+    // Nested path: each segment must be the previous one's direct child.
+    let nested = true
+    for (let index = 1; index < segments.length; index += 1) {
+      const parent = await sessionParentOf(segments[index], signal)
+      if (parent !== segments[index - 1]) {
+        nested = false
+        break
+      }
+    }
+    if (nested) {
+      return {
+        id: segments[segments.length - 1],
+        parentId: segments[segments.length - 2],
+        path: segments,
+        subagent: true
+      }
+    }
+    // Flattened path: `<root>/<descendant>` reaches any depth below the root.
+    if (segments.length === 2 && await isDescendantOf(segments[1], segments[0], signal)) {
+      return { id: segments[1], parentId: segments[0], path: segments, subagent: true, flat: true }
+    }
+    const leaf = segments[segments.length - 1]
+    throw new Error(
+      `Session reference "${raw}" is not a valid subagent path: "${leaf}" is neither a direct/nested child of its ` +
+        `preceding segment nor a descendant of ${segments[0]}.`
+    )
   }
 
   /** The caller Session of a tool run, or a clear failure. */
@@ -1419,6 +1494,7 @@ export function apply(ctx, config = {}) {
         properties: {
           ok: { type: 'boolean' },
           sessionId: { type: 'string' },
+          namespace: { type: 'string' },
           title: { type: 'string' },
           workspace: { type: 'string' },
           cwd: { type: 'string' },
@@ -1584,6 +1660,7 @@ export function apply(ctx, config = {}) {
         ...(title === undefined ? {} : { title }),
         ...(workspace === undefined ? {} : { workspace: workspace.title ?? workspace.path }),
         ...(cwd === undefined ? {} : { cwd }),
+        namespace: 'local',
         self: targetId === caller.id,
         running: statusOf(targetId) === 'running',
         live: ctx.sessions.get(targetId) !== undefined || ctx.agents.get(targetId) !== undefined,

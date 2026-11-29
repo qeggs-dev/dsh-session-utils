@@ -29,6 +29,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { availableParallelism } from 'node:os'
 
 import { SEARCH_MODES, collectChunks, compilePattern, findAll, isSearchMode, resolveSlice } from './search.js'
 
@@ -68,6 +69,17 @@ const MAX_SEARCH_MATCHES = 1000
 const MAX_COLLECTED_MATCHES = 20000
 const DEFAULT_SCAN_SESSIONS = 50
 const MAX_SCAN_SESSIONS = 500
+const MAX_SEARCH_CONCURRENCY = 16
+
+/** Parallel reads for `session_search`, sized to the host's CPU cores. */
+function defaultSearchConcurrency() {
+  try {
+    const cores = availableParallelism()
+    return Math.max(1, Math.min(Number.isInteger(cores) ? cores : 4, MAX_SEARCH_CONCURRENCY))
+  } catch {
+    return 4
+  }
+}
 const DEFAULT_MAX_CHARS = 12000
 const PER_MESSAGE_CHARS = 4000
 /** Upper bound for the audit `description` parameter. */
@@ -1363,7 +1375,8 @@ export function apply(ctx, config = {}) {
       'user_input（人类输入）/ context_inject（注入的上下文）/ non_user_input（其它非人类消息，如别的会话发来的消息）/ ' +
       'session_log（整个 session log：所有事件类型 + 原始 JSON）。' +
       '默认跨工作区、按最近活跃顺序扫描未归档会话；可用 workspace_id 限定工作区。' +
-      '结果按会话分组（树形：先会话标题 + id，再它下面的匹配），`limit` 只限制返回的条目数，`total` 始终是扫描到的全部匹配数。' +
+      '扫描默认按本机 CPU 可用核心数并行读取与匹配（concurrency 可调），结果按会话分组（树形：先会话标题 + id，再它下面的匹配），' +
+      '`limit` 只限制返回的条目数，`total` 始终是扫描到的全部匹配数。' +
       '只读工具，不需要授权。',
     parameters: {
       type: 'object',
@@ -1414,6 +1427,12 @@ export function apply(ctx, config = {}) {
           minimum: 1,
           maximum: MAX_SCAN_SESSIONS,
           description: `最多扫描多少个会话（按最近活跃排序），默认 ${DEFAULT_SCAN_SESSIONS}，上限 ${MAX_SCAN_SESSIONS}。`
+        },
+        concurrency: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_SEARCH_CONCURRENCY,
+          description: `并行读取 / 匹配的并发数，默认取本机 CPU 可用核心数（1–${MAX_SEARCH_CONCURRENCY}）。`
         }
       }
     },
@@ -1421,7 +1440,7 @@ export function apply(ctx, config = {}) {
       schema: {
         type: 'object',
         additionalProperties: false,
-        required: ['ok', 'pattern', 'mode', 'total', 'returned', 'truncated', 'range', 'capped', 'scanned', 'unreadable', 'sessions'],
+        required: ['ok', 'pattern', 'mode', 'total', 'returned', 'truncated', 'range', 'capped', 'scanned', 'unreadable', 'durationMs', 'sessions'],
         properties: {
           ok: { type: 'boolean' },
           pattern: { type: 'string' },
@@ -1429,6 +1448,7 @@ export function apply(ctx, config = {}) {
           total: { type: 'integer' },
           returned: { type: 'integer' },
           truncated: { type: 'boolean' },
+          durationMs: { type: 'integer' },
           range: {
             type: 'object',
             additionalProperties: false,
@@ -1510,54 +1530,87 @@ export function apply(ctx, config = {}) {
       candidates.sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
       const scanned = candidates.slice(0, maxSessions)
 
+      // Read and match several Sessions at once: the pool size follows the
+      // host's CPU cores so independent log reads overlap instead of queueing.
+      const startedAt = Date.now()
+      const concurrency = Math.min(
+        positiveInteger(input.concurrency, defaultSearchConcurrency()),
+        MAX_SEARCH_CONCURRENCY
+      )
+      const perSession = new Array(scanned.length)
+      let cursor = 0
+      const scanOne = async () => {
+        while (true) {
+          const index = cursor
+          cursor += 1
+          if (index >= scanned.length) return
+          const summary = scanned[index]
+          let inspection
+          try {
+            inspection = await inspectTarget(summary.sessionId, exec.signal)
+          } catch {
+            perSession[index] = { unreadable: true }
+            continue
+          }
+          const owned = owner.get(summary.sessionId)
+          const title = await titleOfSummary(summary, exec.signal)
+          const chunks = collectChunks(Array.isArray(inspection.events) ? inspection.events : [], mode)
+          const matches = []
+          let count = 0
+          for (const chunk of chunks) {
+            for (const hit of findAll(regex, chunk.text)) {
+              count += 1
+              if (matches.length >= MAX_COLLECTED_MATCHES) continue
+              matches.push({
+                ...(chunk.seq === undefined ? {} : { seq: chunk.seq }),
+                type: chunk.type,
+                ...(chunk.role === undefined ? {} : { role: chunk.role }),
+                match: hit.match,
+                snippet: hit.snippet
+              })
+            }
+          }
+          perSession[index] = { title, workspace: owned?.title, count, matches }
+        }
+      }
+      await Promise.all(
+        Array.from({ length: Math.max(1, Math.min(concurrency, scanned.length)) }, () => scanOne())
+      )
+
+      // Merge in scan order so the slice stays deterministic.
       const nodes = []
       const collected = []
       let total = 0
       let capped = false
       let unreadable = 0
       let inspected = 0
-      for (const summary of scanned) {
-        let inspection
-        try {
-          inspection = await inspectTarget(summary.sessionId, exec.signal)
-        } catch {
+      for (let index = 0; index < scanned.length; index += 1) {
+        const result = perSession[index]
+        if (result === undefined) continue
+        if (result.unreadable === true) {
           unreadable += 1
           continue
         }
         inspected += 1
-        const owned = owner.get(summary.sessionId)
-        const title = await titleOfSummary(summary, exec.signal)
-        const chunks = collectChunks(Array.isArray(inspection.events) ? inspection.events : [], mode)
-        let count = 0
-        for (const chunk of chunks) {
-          for (const hit of findAll(regex, chunk.text)) {
-            count += 1
-            total += 1
-            if (collected.length >= MAX_COLLECTED_MATCHES) {
-              capped = true
-              continue
-            }
-            collected.push({
-              node: nodes.length,
-              match: {
-                ...(chunk.seq === undefined ? {} : { seq: chunk.seq }),
-                type: chunk.type,
-                ...(chunk.role === undefined ? {} : { role: chunk.role }),
-                match: hit.match,
-                snippet: hit.snippet
-              }
-            })
+        total += result.count
+        if (result.matches.length < result.count) capped = true
+        if (result.count === 0) continue
+        const nodeIndex = nodes.length
+        nodes.push({
+          sessionId: scanned[index].sessionId,
+          ...(result.title === undefined ? {} : { title: result.title }),
+          ...(result.workspace === undefined ? {} : { workspace: result.workspace }),
+          count: result.count
+        })
+        for (const match of result.matches) {
+          if (collected.length >= MAX_COLLECTED_MATCHES) {
+            capped = true
+            break
           }
-        }
-        if (count > 0) {
-          nodes.push({
-            sessionId: summary.sessionId,
-            ...(title === undefined ? {} : { title }),
-            ...(owned === undefined ? {} : { workspace: owned.title }),
-            count
-          })
+          collected.push({ node: nodeIndex, match })
         }
       }
+      const durationMs = Date.now() - startedAt
 
       // `limit` is a slice over the collected matches: a number selects the
       // first N, `{ s, e }` is an inclusive window (negative counts from the
@@ -1594,6 +1647,7 @@ export function apply(ctx, config = {}) {
         capped,
         scanned: inspected,
         unreadable,
+        durationMs,
         sessions
       }
     }

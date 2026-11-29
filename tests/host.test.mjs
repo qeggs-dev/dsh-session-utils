@@ -406,6 +406,16 @@ test('session_search finds matches in the requested bucket', async () => {
   assert.deepEqual(thinking.sessions, [])
 })
 
+test('session_search scans concurrently and reports the duration', async () => {
+  const h = harness()
+  const search = h.tools.get('session_search')
+  const serial = await search.execute({ description: 'test', pattern: 'a', mode: 'session_log', concurrency: 1 }, h.exec)
+  const parallel = await search.execute({ description: 'test', pattern: 'a', mode: 'session_log', concurrency: 4 }, h.exec)
+  assert.equal(parallel.total, serial.total)
+  assert.deepEqual(parallel.sessions.map((node) => node.sessionId), serial.sessions.map((node) => node.sessionId))
+  assert.ok(Number.isInteger(parallel.durationMs) && parallel.durationMs >= 0)
+})
+
 test('session_search separates injected context from peer messages', async () => {
   const h = harness()
   const events = [

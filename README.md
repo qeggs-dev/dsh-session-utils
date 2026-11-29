@@ -12,6 +12,7 @@
 | `session_create` | `git checkout -b` + 首次提交 | 新建会话，可指定工作区 / 权限 / preset / 模型 / 推理强度 / 初始标题，并可带首条消息 |
 | `session_title` | — | 重命名已有会话并固定标题 |
 | `session_list` | `git status` / `git branch -a` | 列出所有**未归档**会话；`active=true` 只列正在运行的 |
+| `session_search` | `git grep` | 用正则搜索会话内容；`mode` 选择范围（标题 / 输出 / 思考 / 工具调用 / 用户输入 / 上下文注入 / 非用户输入 / 整个 log） |
 | `session_send` | — | 给已存在的目标会话投递一条消息 |
 | `session_wait` | — | 等目标会话产出新的助手回复（阻塞） |
 | `session_cancel_sleep` | — | 取消目标会话里正在跑的 `sleep`（不中断 turn）；**仅在 sleepControl 存在时注册** |
@@ -136,6 +137,37 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 扫描日志里的 `session/title` 事件。
 
 按最后活跃时间倒序；每行带 `[你]` 标记当前会话，id 可直接喂给其它工具。
+
+## session_search
+
+用正则表达式搜索会话内容，返回**所有**匹配（不是只返回第一处）。参数：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `pattern` | 必填 | 正则表达式；按全局匹配返回每一处，带上下 60 字符的 `snippet` |
+| `mode` | `session_log` | 搜索范围，见下表 |
+| `workspace_id` | 全部工作区 | 只搜该工作区的会话（id / 标题 / 路径） |
+| `case_sensitive` | false | 区分大小写 |
+| `include_archived` | false | 也搜已归档会话 |
+| `include_subagents` | false | 也搜子智能体会话 |
+| `limit` | 20 | 最多返回多少个匹配（上限 100）；达到上限时 `truncated: true` |
+| `max_sessions` | 50 | 最多扫描多少个会话（按最近活跃排序，上限 500） |
+
+`mode` 与事件/内容块的对应关系：
+
+| mode | 搜什么 |
+|---|---|
+| `title` | `session/title` 事件的标题 |
+| `context` | 助手的 `text` 内容块 **+ 工具结果**（`tool/result` 的文本） |
+| `thinking` | 助手的 `reasoning` 内容块 |
+| `tool_calls` | `tool/call` 事件的「工具名 + 参数」，以及助手消息里的 `tool-call` / `tool_use` 块 |
+| `user_input` | `user/message` 中 `source.kind === 'user'` 的人类输入 |
+| `context_inject` | 注入的上下文消息：`agent-instructions` / `runtime-context` / `skill-catalog` / `time-context` / `system-reminder` / `compaction*` |
+| `non_user_input` | 其余用户角色消息（`agent-message` 等，即别的会话 / 插件发来的消息） |
+| `session_log` | 整个 session log：每个事件都按「事件类型 + `data` 原始 JSON」参与匹配 |
+
+结果按会话最近活跃排序，每条带 `sessionId` / `title?` / `workspace?` / `seq?` / `type` / `role?` / `match` / `snippet`；
+另有 `total` / `truncated` / `scanned` / `unreadable`。只读，不需要授权。
 
 ## session_send
 

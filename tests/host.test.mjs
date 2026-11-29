@@ -381,6 +381,69 @@ test('session_list skips archived and subagent sessions and honours active', asy
   assert.deepEqual(other.sessions, [])
 })
 
+test('session_search finds matches in the requested bucket', async () => {
+  const h = harness()
+  const search = h.tools.get('session_search')
+
+  const context = await search.execute({ pattern: 'hello', mode: 'context' }, h.exec)
+  assert.equal(context.total, 1)
+  assert.equal(context.matches[0].sessionId, 'session-source')
+  assert.equal(context.matches[0].type, 'assistant/message')
+  assert.equal(context.matches[0].role, 'assistant')
+  assert.equal(context.matches[0].match, 'hello')
+
+  const title = await search.execute({ pattern: 'source title', mode: 'title' }, h.exec)
+  assert.equal(title.total, 1)
+  assert.equal(title.matches[0].type, 'session/title')
+
+  const user = await search.execute({ pattern: 'hi', mode: 'user_input' }, h.exec)
+  assert.equal(user.total, 1)
+  const thinking = await search.execute({ pattern: 'hi', mode: 'thinking' }, h.exec)
+  assert.equal(thinking.total, 0)
+})
+
+test('session_search separates injected context from peer messages', async () => {
+  const h = harness()
+  const events = [
+    { type: 'user/message', seq: 1, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'human ping' }] } },
+    { type: 'user/message', seq: 2, data: { source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'injected ping' }] } },
+    { type: 'user/message', seq: 3, data: { source: { kind: 'agent-message' }, content: [{ type: 'text', text: 'peer ping' }] } }
+  ]
+  h.addSession('session-source', { events })
+  const search = h.tools.get('session_search')
+  const user = await search.execute({ pattern: 'ping', mode: 'user_input' }, h.exec)
+  assert.deepEqual(user.matches.map((match) => match.snippet), ['human ping'])
+  const inject = await search.execute({ pattern: 'ping', mode: 'context_inject' }, h.exec)
+  assert.deepEqual(inject.matches.map((match) => match.snippet), ['injected ping'])
+  const peer = await search.execute({ pattern: 'ping', mode: 'non_user_input' }, h.exec)
+  assert.deepEqual(peer.matches.map((match) => match.snippet), ['peer ping'])
+})
+
+test('session_search session_log covers every event type and reports bounds', async () => {
+  const h = harness()
+  const search = h.tools.get('session_search')
+  const log = await search.execute({ pattern: 'turn/start', mode: 'session_log' }, h.exec)
+  assert.equal(log.total, 1)
+
+  const bounded = await search.execute({ pattern: '.', mode: 'session_log', limit: 2 }, h.exec)
+  assert.equal(bounded.total, 2)
+  assert.equal(bounded.truncated, true)
+  assert.equal(bounded.scanned, 1)
+
+  await assert.rejects(() => search.execute({ pattern: '([' }, h.exec), /Invalid regular expression/)
+  await assert.rejects(() => search.execute({ pattern: '' }, h.exec), /non-empty regular expression/)
+})
+
+test('session_search skips archived sessions unless asked', async () => {
+  const h = harness({ archived: ['session-archived'] })
+  h.addSession('session-archived', { events: [{ type: 'session/title', seq: 1, data: { title: 'archived marker' } }] })
+  const search = h.tools.get('session_search')
+  const skipped = await search.execute({ pattern: 'archived marker', mode: 'title' }, h.exec)
+  assert.equal(skipped.total, 0)
+  const included = await search.execute({ pattern: 'archived marker', mode: 'title', include_archived: true }, h.exec)
+  assert.equal(included.total, 1)
+})
+
 test('session_send prefixes the sender and delivers to an idle target', async () => {
   const h = harness()
   const result = await h.tools.get('session_send').execute({ session_id: 'session-source', text: 'ping' }, h.exec)

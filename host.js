@@ -8,6 +8,7 @@
  * - `session_create`  — a new Session with an explicit workspace/permission/preset/model/title, optionally started with a message;
  * - `session_title`   — rename one existing Session (pins the title);
  * - `session_list`    — every non-archived Session, optionally only running ones;
+ * - `session_search`  — regex search across Session content (titles, context, thinking, tool calls, inputs, injections, or the whole log);
  * - `session_send`    — deliver one message to a target Session;
  * - `session_wait`    — block until the target Session produced new output;
  * - `session_cancel_sleep` — end a target's running `sleep` without aborting its turn (only registered while the sleep plugin is mounted);
@@ -28,6 +29,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
+
+import { SEARCH_MODES, collectChunks, compilePattern, findAll, isSearchMode } from './search.js'
 
 /** Cordis plugin name used by Loader diagnostics. */
 export const name = 'session-utils'
@@ -60,6 +63,10 @@ const MAX_WAIT_MS = 600000
 const DEFAULT_WAKE_GRACE_MS = 2000
 const DEFAULT_LIST_LIMIT = 30
 const MAX_LIST_LIMIT = 100
+const DEFAULT_SEARCH_MATCHES = 20
+const MAX_SEARCH_MATCHES = 100
+const DEFAULT_SCAN_SESSIONS = 50
+const MAX_SCAN_SESSIONS = 500
 const DEFAULT_MAX_CHARS = 12000
 const PER_MESSAGE_CHARS = 4000
 
@@ -1239,6 +1246,184 @@ export function apply(ctx, config = {}) {
         }
       }))
       return { ok: true, total: matching.length, sessions }
+    }
+  })
+
+  // ── session_search ──────────────────────────────────────────────────────
+
+  ctx.tools.register({
+    name: 'session_search',
+    description:
+      '用正则表达式搜索会话内容，返回**所有**匹配（不是只返回第一处）。' +
+      'mode 选择搜索范围：title（仅标题）/ context（助手输出与工具结果）/ thinking（思考块）/ tool_calls（工具调用）/ ' +
+      'user_input（人类输入）/ context_inject（注入的上下文）/ non_user_input（其它非人类消息，如别的会话发来的消息）/ ' +
+      'session_log（整个 session log：所有事件类型 + 原始 JSON）。' +
+      '默认跨工作区、按最近活跃顺序扫描未归档会话；可用 workspace_id 限定工作区。' +
+      '只读工具，不需要授权。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['pattern'],
+      properties: {
+        pattern: {
+          type: 'string',
+          description: '正则表达式（搜到的每个匹配都会返回；大小写默认不敏感）。'
+        },
+        mode: {
+          type: 'string',
+          enum: SEARCH_MODES,
+          description: '搜索范围，默认 session_log。'
+        },
+        workspace_id: WORKSPACE_ID_PARAM,
+        case_sensitive: {
+          type: 'boolean',
+          description: 'true 时区分大小写；默认 false。'
+        },
+        include_archived: {
+          type: 'boolean',
+          description: '是否也搜索已归档会话，默认 false。'
+        },
+        include_subagents: {
+          type: 'boolean',
+          description: '是否也搜索子智能体会话，默认 false。'
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_SEARCH_MATCHES,
+          description: `最多返回多少个匹配，默认 ${DEFAULT_SEARCH_MATCHES}，上限 ${MAX_SEARCH_MATCHES}。`
+        },
+        max_sessions: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_SCAN_SESSIONS,
+          description: `最多扫描多少个会话（按最近活跃排序），默认 ${DEFAULT_SCAN_SESSIONS}，上限 ${MAX_SCAN_SESSIONS}。`
+        }
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'pattern', 'mode', 'total', 'truncated', 'scanned', 'unreadable', 'matches'],
+        properties: {
+          ok: { type: 'boolean' },
+          pattern: { type: 'string' },
+          mode: { type: 'string' },
+          total: { type: 'integer' },
+          truncated: { type: 'boolean' },
+          scanned: { type: 'integer' },
+          unreadable: { type: 'integer' },
+          matches: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['sessionId', 'type', 'match', 'snippet'],
+              properties: {
+                sessionId: { type: 'string' },
+                title: { type: 'string' },
+                workspace: { type: 'string' },
+                seq: { type: 'number' },
+                type: { type: 'string' },
+                role: { type: 'string' },
+                match: { type: 'string' },
+                snippet: { type: 'string' }
+              }
+            }
+          }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 180000,
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      callerSession(exec, 'session_search')
+      const regex = compilePattern(typeof input.pattern === 'string' ? input.pattern : '', input.case_sensitive === true)
+      const mode = isSearchMode(input.mode) ? input.mode : 'session_log'
+      const limit = Math.min(positiveInteger(input.limit, DEFAULT_SEARCH_MATCHES), MAX_SEARCH_MATCHES)
+      const maxSessions = Math.min(positiveInteger(input.max_sessions, DEFAULT_SCAN_SESSIONS), MAX_SCAN_SESSIONS)
+      const archived = archivedSet()
+      const owner = new Map()
+      for (const workspace of ctx.workspaceRegistry.list()) {
+        for (const id of workspace.sessionIds) if (!owner.has(id)) owner.set(id, workspace)
+      }
+      const filter = await resolveWorkspaceArg(input)
+
+      const listed = await ctx.sessionController.list({}, exec.signal)
+      const items = Array.isArray(listed?.items) ? listed.items : []
+      const candidates = []
+      for (const summary of items) {
+        if (summary === null || typeof summary !== 'object') continue
+        const id = summary.sessionId
+        if (typeof id !== 'string' || id.length === 0) continue
+        if (input.include_archived !== true && archived.has(id)) continue
+        if (input.include_subagents !== true && summary.origin === 'subagent') continue
+        if (filter !== undefined) {
+          const owned = owner.get(id)
+          const sameRegistered = owned !== undefined && owned.id === filter.id
+          const samePath = normalizeDir(summary.cwd) === normalizeDir(filter.path)
+          if (!sameRegistered && !samePath) continue
+        }
+        candidates.push(summary)
+      }
+      candidates.sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
+      const scanned = candidates.slice(0, maxSessions)
+
+      const matches = []
+      let truncated = false
+      let unreadable = 0
+      let inspected = 0
+      for (const summary of scanned) {
+        if (matches.length >= limit) {
+          truncated = true
+          break
+        }
+        let inspection
+        try {
+          inspection = await inspectTarget(summary.sessionId, exec.signal)
+        } catch {
+          unreadable += 1
+          continue
+        }
+        inspected += 1
+        const owned = owner.get(summary.sessionId)
+        const title = await titleOfSummary(summary, exec.signal)
+        const chunks = collectChunks(Array.isArray(inspection.events) ? inspection.events : [], mode)
+        for (const chunk of chunks) {
+          for (const hit of findAll(regex, chunk.text)) {
+            if (matches.length >= limit) {
+              truncated = true
+              break
+            }
+            matches.push({
+              sessionId: summary.sessionId,
+              ...(title === undefined ? {} : { title }),
+              ...(owned === undefined ? {} : { workspace: owned.title }),
+              ...(chunk.seq === undefined ? {} : { seq: chunk.seq }),
+              type: chunk.type,
+              ...(chunk.role === undefined ? {} : { role: chunk.role }),
+              match: hit.match,
+              snippet: hit.snippet
+            })
+          }
+          if (truncated) break
+        }
+        if (truncated) break
+      }
+
+      return {
+        ok: true,
+        pattern: typeof input.pattern === 'string' ? input.pattern : '',
+        mode,
+        total: matches.length,
+        truncated,
+        scanned: inspected,
+        unreadable,
+        matches
+      }
     }
   })
 

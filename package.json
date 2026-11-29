@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Git-like Session operations for Agents: list, inspect, create, send to, wait for, fork, archive, and move Sessions, address subagents, search Session history, and copy the current Session ID from the composer.",
   "license": "MIT",
-  "author": "qeggs-dev",
+  "author": "Qeggs",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/qeggs-dev/dsh-session-utils.git"

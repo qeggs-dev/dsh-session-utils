@@ -520,7 +520,15 @@ test('session_subagent_list lists the direct subagents of a session', async () =
         label: 'bus check',
         mode: 'continuable',
         activity: 'inactive',
-        hasChildren: false
+        hasChildren: true
+      },
+      {
+        kind: 'diagnostic',
+        id: 'session-broken',
+        parentId: 'session-source',
+        depth: 1,
+        path: 'broken',
+        reason: 'corrupt'
       }
     ]
   })
@@ -533,7 +541,7 @@ test('session_subagent_list lists the direct subagents of a session', async () =
     h.exec
   )
   assert.equal(result.sessionId, 'session-source')
-  assert.equal(result.total, 1)
+  assert.equal(result.total, 2)
   const child = result.subagents[0]
   assert.equal(child.sessionId, 'session-child')
   assert.equal(child.ref, 'session-source/session-child')
@@ -543,8 +551,15 @@ test('session_subagent_list lists the direct subagents of a session', async () =
   assert.equal(child.mode, 'continuable')
   assert.equal(child.activity, 'inactive')
   assert.equal(child.depth, 1)
+  assert.equal(child.hasChildren, true)
   assert.equal(child.running, true)
   assert.equal(child.live, false)
+
+  const broken = result.subagents[1]
+  assert.equal(broken.sessionId, 'session-broken')
+  assert.equal(broken.ref, 'session-source/session-broken')
+  assert.equal(broken.path, 'broken')
+  assert.equal(broken.diagnostic, 'corrupt')
 })
 
 test('a parent/child reference addresses that subagent directly', async () => {

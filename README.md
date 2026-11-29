@@ -151,8 +151,9 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 
 列出 `sessionController.list()` 中 `parentSessionId === 目标会话` 的子会话，按最近活跃排序；
 每行带子会话 `sessionId`、可直接寻址的 `ref`（`<父 id>/<子 id>`）、DSH 的可读身份
-（`path` 名称路径 / `name` 预留名 / `label` 派生标签 / `mode` / `activity` / `depth`），
-以及 `title` / `running` / `live` / `blank` / `archived` / `updatedAt`。
+（`path` 名称路径 / `name` 预留名 / `label` 派生标签 / `mode` / `activity` / `depth` / `hasChildren`），
+以及 `title` / `running` / `live` / `blank` / `archived` / `updatedAt`；
+读不到下级的 diagnostic 行会单独给出（`diagnostic` = `corrupt` / `unsupported` / `unavailable`，此时只带 `sessionId` / `ref` / `path` / `depth`）。
 可读身份来自 `subagents.listDescendants()`，读不到时省略、只回落 summary 字段。只读，不需要授权。
 
 **子代理寻址**：所有接受 `session_id` 的工具都支持在末尾追加 `/<子代理 id>`（例如

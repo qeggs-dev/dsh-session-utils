@@ -1555,7 +1555,8 @@ export function apply(ctx, config = {}) {
     description:
       '列出一个会话的所有子代理会话（DSH subagent），按最近活跃排序。' +
       '子代理可以直接用 `<父会话 id>/<子会话 id>` 的形式传给其它工具的 `session_id`（本工具同样接受这种写法，这时列出该子代理自己的子代理）。' +
-      '每行带子会话 id、可直接寻址的 `ref`（`<父会话 id>/<子代理 id>`）、可读身份（`path` / `name` / `label` / `mode` / `activity` / `depth`）、标题、运行 / 加载状态与更新时间；默认不列已归档的子代理（include_archived=true 可包含）。' +
+      '每行带子会话 id、可直接寻址的 `ref`（`<父会话 id>/<子代理 id>`）、可读身份（`path` / `name` / `label` / `mode` / `activity` / `depth` / `hasChildren`）、标题、运行 / 加载状态与更新时间；' +
+      '读不到下级的 diagnostic 行单独给出（`diagnostic` = corrupt / unsupported / unavailable），默认不列已归档的子代理（include_archived=true 可包含）。' +
       '只读工具，不需要授权。',
     parameters: {
       type: 'object',
@@ -1588,7 +1589,7 @@ export function apply(ctx, config = {}) {
             items: {
               type: 'object',
               additionalProperties: false,
-              required: ['sessionId', 'ref', 'running', 'live', 'blank'],
+              required: ['sessionId', 'ref'],
               properties: {
                 sessionId: { type: 'string' },
                 ref: { type: 'string' },
@@ -1598,6 +1599,8 @@ export function apply(ctx, config = {}) {
                 mode: { type: 'string' },
                 activity: { type: 'string' },
                 depth: { type: 'integer' },
+                hasChildren: { type: 'boolean' },
+                diagnostic: { type: 'string' },
                 title: { type: 'string' },
                 running: { type: 'boolean' },
                 live: { type: 'boolean' },
@@ -1628,17 +1631,18 @@ export function apply(ctx, config = {}) {
       const items = Array.isArray(listed?.items) ? listed.items : []
       const archived = archivedSet()
       // Catalog rows carry the readable identity DSH uses for a subagent: its
-      // reserved `name` (e.g. `agent-1`), the spawn `label`, its `mode`, and the
-      // slash path from the tree root.
+      // reserved `name` (e.g. `agent-1`), the spawn `label`, its `mode`, the
+      // slash path from the tree root, and whether it has its own children.
       const rowsById = new Map()
+      const diagnostics = []
       const subagentsService = ctx.get('subagents')
       if (subagentsService !== undefined && typeof subagentsService.listDescendants === 'function') {
         try {
           const rows = await subagentsService.listDescendants(targetId, exec.signal)
           for (const row of Array.isArray(rows) ? rows : []) {
-            if (row !== null && typeof row === 'object' && row.kind === 'child' && row.parentId === targetId) {
-              rowsById.set(row.id, row)
-            }
+            if (row === null || typeof row !== 'object' || row.parentId !== targetId) continue
+            if (row.kind === 'child') rowsById.set(row.id, row)
+            else if (row.kind === 'diagnostic') diagnostics.push(row)
           }
         } catch {
           // Readable names are best-effort; summaries still render.
@@ -1661,6 +1665,7 @@ export function apply(ctx, config = {}) {
           ...(typeof row?.mode === 'string' ? { mode: row.mode } : {}),
           ...(typeof row?.activity === 'string' ? { activity: row.activity } : {}),
           ...(typeof row?.depth === 'number' ? { depth: row.depth } : {}),
+          ...(typeof row?.hasChildren === 'boolean' ? { hasChildren: row.hasChildren } : {}),
           ...(childTitle === undefined ? {} : { title: childTitle }),
           running: summary.running === true,
           live: ctx.sessions.get(summary.sessionId) !== undefined || ctx.agents.get(summary.sessionId) !== undefined,
@@ -1669,6 +1674,17 @@ export function apply(ctx, config = {}) {
           ...(typeof summary.updatedAt === 'number' ? { updatedAt: new Date(summary.updatedAt).toISOString() } : {})
         }
       }))
+      // A branch whose own catalog cannot be read is still a member the caller
+      // can address; report it like the official list does (status = reason).
+      for (const row of diagnostics) {
+        subagents.push({
+          sessionId: row.id,
+          ref: `${targetId}/${row.id}`,
+          ...(typeof row.path === 'string' ? { path: row.path } : { name: row.id }),
+          ...(typeof row.depth === 'number' ? { depth: row.depth } : {}),
+          diagnostic: row.reason
+        })
+      }
       return {
         ok: true,
         sessionId: targetId,

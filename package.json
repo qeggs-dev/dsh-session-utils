@@ -24,11 +24,13 @@
   "exports": {
     ".": "./host.js",
     "./client": "./client.js",
+    "./providers": "./providers.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
     "host.js",
+    "providers.js",
     "search.js",
     "search-worker.js",
     "client.js",

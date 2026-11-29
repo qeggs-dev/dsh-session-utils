@@ -35,6 +35,7 @@ import { availableParallelism } from 'node:os'
 import { Worker } from 'node:worker_threads'
 
 import { SEARCH_MODES, collectChunks, compilePattern, findAll, isSearchMode, resolveSlice } from './search.js'
+import { LOCAL_NAMESPACE, PROVIDER_OPERATIONS, createSessionProviderRegistry, splitNamespacedRef } from './providers.js'
 
 /** Cordis plugin name used by Loader diagnostics. */
 export const name = 'session-utils'
@@ -283,6 +284,17 @@ export function apply(ctx, config = {}) {
   const maxChars = positiveInteger(config.maxChars, DEFAULT_MAX_CHARS)
 
   /**
+   * Namespace registry exposed to other plugins as the `sessionProviders`
+   * service. Every Session tool dispatches a namespaced reference here; the
+   * built-in `local` provider is registered at the end of `apply`.
+   */
+  const providerRegistry = createSessionProviderRegistry()
+  ctx.provide('sessionProviders', providerRegistry)
+
+  /** Tool definitions by name, so the local provider can delegate to them. */
+  const definitions = new Map()
+
+  /**
    * Purpose of the currently executing call, keyed by its run context.
    *
    * `registerTool` records it before `execute` runs so `authorizeWrite` can put
@@ -320,7 +332,7 @@ export function apply(ctx, config = {}) {
       required: Array.from(new Set([...(Array.isArray(definition.output.schema.required) ? definition.output.schema.required : []), 'purpose']))
     }
     const execute = definition.execute
-    return registry.register({
+    const registered = {
       ...definition,
       parameters: { ...parameters, properties, required },
       ...(definition.output === undefined ? {} : { output: { ...definition.output, schema } }),
@@ -337,7 +349,10 @@ export function apply(ctx, config = {}) {
           callPurposes.delete(exec)
         }
       }
-    })
+    }
+    const unregister = registry.register(registered)
+    definitions.set(definition.name, registered)
+    return unregister
   }
 
   /**
@@ -477,51 +492,17 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * Namespaces this Host can resolve today.
-   *
-   * Every Session lives in `local`; a future remote store would add its prefix
-   * here and dispatch in `resolveSessionRef` before the local path walk.
-   */
-  const SESSION_NAMESPACES = new Set(['local'])
-
-  /**
-   * Strip the optional namespace prefix from one Session reference.
-   *
-   * An unprefixed id resolves in the `local` namespace; any other prefix is
-   * rejected until a remote namespace is wired in.
-   *
-   * @param {string} raw - the model-supplied `session_id`.
-   * @returns {string} the id or path without its namespace.
-   * @throws {Error} for an unsupported namespace.
-   */
-  function stripSessionNamespace(raw) {
-    const text = typeof raw === 'string' ? raw.trim() : ''
-    const match = /^([A-Za-z][A-Za-z0-9._-]*):([\s\S]*)$/.exec(text)
-    if (match === null) return text
-    const namespace = match[1].toLowerCase()
-    if (!SESSION_NAMESPACES.has(namespace)) {
-      throw new Error(
-        `Unsupported Session namespace "${match[1]}": only "local" is available on this Host ` +
-          '(remote namespaces are a future extension).'
-      )
-    }
-    return match[2].trim()
-  }
-
-  /**
-   * Split one Session reference into its slash-separated segments.
+   * Split one local Session reference into its slash-separated segments.
    *
    * `id` addresses a normal Session; a path addresses subagents, either nested
-   * (`root/child/grandchild`) or flattened (`root/grandchild`). An optional
-   * `local:` prefix names the namespace.
+   * (`root/child/grandchild`) or flattened (`root/grandchild`).
    *
-   * @param {string} raw - the model-supplied `session_id`.
+   * @param {string} ref - the reference without its namespace.
    * @returns {string[] | undefined} the segments, or undefined when malformed.
    */
-  function splitSessionRef(raw) {
-    const text = stripSessionNamespace(raw)
-    if (text.length === 0) return undefined
-    const segments = text.split('/').map((segment) => segment.trim())
+  function splitSessionRef(ref) {
+    if (typeof ref !== 'string' || ref.length === 0) return undefined
+    const segments = ref.split('/').map((segment) => segment.trim())
     if (segments.some((segment) => segment.length === 0)) return undefined
     return segments
   }
@@ -552,7 +533,7 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * Resolve one Session reference to the addressed Session.
+   * Resolve one reference inside the built-in `local` namespace.
    *
    * Two subagent forms are accepted:
    * - nested: every segment names the previous segment's direct child
@@ -560,18 +541,18 @@ export function apply(ctx, config = {}) {
    * - flattened: `<root>/<descendant>` jumps straight to any member below the
    *   root, so every subagent can be addressed from the root.
    *
-   * @param {string} raw - the model-supplied `session_id`.
+   * @param {string} ref - the reference without its namespace.
    * @param {AbortSignal} signal - tool cancellation.
    * @param {string} tool - tool name for messages.
    * @returns {Promise<{ id: string, parentId?: string, path: string[], subagent: boolean, flat?: boolean }>} the address.
    * @throws {Error} for a malformed reference or a path that names no subagent.
    */
-  async function resolveSessionRef(raw, signal, tool) {
-    const segments = splitSessionRef(raw)
+  async function resolveLocalSessionRef(ref, signal, tool) {
+    const segments = splitSessionRef(ref)
     if (segments === undefined) {
       throw new Error(
         `${tool}: session_id must be "<session-id>", "<root-id>/<subagent-id>", "<root-id>/<child>/<grandchild>", ` +
-          'or a flattened "<root-id>/<descendant-id>"; an optional "local:" prefix names the namespace.'
+          'or a flattened "<root-id>/<descendant-id>"; an optional "<namespace>:" prefix selects a provider.'
       )
     }
     if (segments.length === 1) return { id: segments[0], path: segments, subagent: false }
@@ -598,9 +579,96 @@ export function apply(ctx, config = {}) {
     }
     const leaf = segments[segments.length - 1]
     throw new Error(
-      `Session reference "${raw}" is not a valid subagent path: "${leaf}" is neither a direct/nested child of its ` +
+      `Session reference "${ref}" is not a valid subagent path: "${leaf}" is neither a direct/nested child of its ` +
         `preceding segment nor a descendant of ${segments[0]}.`
     )
+  }
+
+  /**
+   * Resolve one Session reference to the addressed Session.
+   *
+   * The optional `<namespace>:` prefix selects a registered provider; without
+   * it the built-in local provider is used. A provider's `resolve()` returns
+   * the parsed target (`{ sessionId, kind?, parentId?, path? }`).
+   *
+   * @param {string} raw - the model-supplied `session_id`.
+   * @param {AbortSignal} signal - tool cancellation.
+   * @param {string} tool - tool name for messages.
+   * @returns {Promise<{ id: string, parentId?: string, path: string[], subagent: boolean, flat?: boolean, namespace: string }>} the address.
+   * @throws {Error} for an unknown namespace, a malformed reference, or a failed provider resolve.
+   */
+  async function resolveSessionRef(raw, signal, tool) {
+    const { namespace, ref } = splitNamespacedRef(raw)
+    if (namespace === LOCAL_NAMESPACE) {
+      return { ...(await resolveLocalSessionRef(ref, signal, tool)), namespace }
+    }
+    const entry = providerRegistry.get(namespace)
+    if (entry === undefined) {
+      const namespaces = ['local', ...providerRegistry.namespaces().filter((id) => id !== 'local')]
+      throw new Error(`Unsupported Session namespace "${namespace}": registered namespaces are ${namespaces.join(', ')}.`)
+    }
+    let resolved
+    try {
+      resolved = await entry.provider.resolve(ref, { signal, tool, namespace })
+    } catch (error) {
+      throw new Error(`Provider "${namespace}" could not resolve "${ref}": ${messageOf(error)}`)
+    }
+    if (resolved === null || typeof resolved !== 'object' || typeof resolved.sessionId !== 'string' || resolved.sessionId.length === 0) {
+      throw new Error(`Provider "${namespace}" resolve() must return an object with a non-empty sessionId.`)
+    }
+    return {
+      id: resolved.sessionId,
+      ...(typeof resolved.parentId === 'string' ? { parentId: resolved.parentId } : {}),
+      path: Array.isArray(resolved.path) ? resolved.path : [ref],
+      subagent: resolved.kind === 'subagent',
+      namespace
+    }
+  }
+
+  /**
+   * Resolve a reference to the provider method that handles one operation.
+   *
+   * Returns `undefined` for a local (or absent) reference so the tool runs its
+   * built-in body; a non-local reference must name a registered provider that
+   * implements the operation, otherwise this throws before anything runs.
+   *
+   * @param {unknown} raw - the model-supplied reference.
+   * @param {string} operation - provider operation (`info`, `send`, …).
+   * @returns {{ namespace: string, ref: string, method: Function, title: string } | undefined} the dispatch target.
+   */
+  function remoteTarget(raw, operation) {
+    const { namespace, ref } = splitNamespacedRef(raw)
+    if (namespace === LOCAL_NAMESPACE) return undefined
+    const entry = providerRegistry.get(namespace)
+    if (entry === undefined) {
+      const namespaces = ['local', ...providerRegistry.namespaces().filter((id) => id !== 'local')]
+      throw new Error(`Unsupported Session namespace "${namespace}": registered namespaces are ${namespaces.join(', ')}.`)
+    }
+    const method = entry.provider[operation]
+    if (typeof method !== 'function') {
+      throw new Error(`Provider "${namespace}" does not implement ${operation}.`)
+    }
+    return { namespace, ref, method, title: entry.title }
+  }
+
+  /**
+   * Run one of this plugin's own tools through the built-in local provider.
+   *
+   * The local provider is registered like any other provider; its operations
+   * delegate to the tool bodies so `sessionProviders.get('local')` is a usable
+   * backend for external consumers without duplicating logic.
+   *
+   * @param {string} toolName - registered tool name.
+   * @param {object} args - tool arguments (including `description`).
+   * @param {object} exec - the run context.
+   * @returns {Promise<object>} the tool result.
+   */
+  function runLocalTool(toolName, args, exec) {
+    const definition = definitions.get(toolName)
+    if (definition === undefined) {
+      throw new Error(`The built-in local provider does not implement "${toolName}".`)
+    }
+    return definition.execute(args, exec)
   }
 
   /** The caller Session of a tool run, or a clear failure. */
@@ -1558,6 +1626,8 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_info')
+      const remote = remoteTarget(input.session_id, 'info')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       const targetRef = rawTarget.length > 0
         ? await resolveSessionRef(rawTarget, exec.signal, 'session_info')
@@ -1887,6 +1957,8 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_subagent_list')
+      const remote = remoteTarget(input.session_id, 'subagents')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the parent session id.')
       const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_subagent_list')
@@ -2327,6 +2399,8 @@ export function apply(ctx, config = {}) {
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
+      const remote = remoteTarget(input.session_id, 'exists')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session id to check.')
       const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_exists')
@@ -2481,6 +2555,8 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_create')
+      const remoteParent = remoteTarget(input.parent_session_id, 'create')
+      if (remoteParent !== undefined) return remoteParent.method({ ...input, parentSessionId: remoteParent.ref }, exec)
       const text = typeof input.text === 'string' ? input.text.trim() : ''
       const callback = input.callback === true
       if (callback && text.length === 0) {
@@ -2772,6 +2848,8 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_title')
+      const remote = remoteTarget(input.session_id, 'rename')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session id to rename.')
       const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_title')
@@ -2871,6 +2949,8 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_send')
+      const remote = remoteTarget(input.session_id, 'send')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the target session id.')
       const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_send')
@@ -3012,6 +3092,8 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_wait')
+      const remote = remoteTarget(input.session_id, 'wait')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session id to wait for.')
       const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_wait')
@@ -3227,6 +3309,8 @@ export function apply(ctx, config = {}) {
       async execute(args, exec) {
         const input = args !== null && typeof args === 'object' ? args : {}
         const caller = callerSession(exec, 'session_cancel_sleep')
+        const remote = remoteTarget(input.session_id, 'cancelSleep')
+        if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
         const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
         if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the sleeping session id.')
         const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_cancel_sleep')
@@ -3358,6 +3442,8 @@ export function apply(ctx, config = {}) {
       async execute(args, exec) {
         const input = args !== null && typeof args === 'object' ? args : {}
         const caller = callerSession(exec, 'session_cancel_wait')
+        const remote = remoteTarget(input.session_id, 'cancelWait')
+        if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
         const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
         if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the blocked session id.')
         const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_cancel_wait')
@@ -3462,6 +3548,8 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_archive')
+      const remote = remoteTarget(input.session_id, 'archive')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session id to archive.')
       const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_archive')
@@ -3548,6 +3636,8 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_fork')
+      const remote = remoteTarget(input.session_id, 'fork')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawSource = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       const sourceRef = rawSource.length > 0
         ? await resolveSessionRef(rawSource, exec.signal, 'session_fork')
@@ -3639,6 +3729,8 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_move')
+      const remote = remoteTarget(input.session_id, 'move')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawSource = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawSource.length === 0) throw new Error('session_id must not be empty: pass the session id to move.')
       const sourceRef = await resolveSessionRef(rawSource, exec.signal, 'session_move')
@@ -3734,4 +3826,42 @@ export function apply(ctx, config = {}) {
       }
     }
   })
+
+  // ── built-in provider ───────────────────────────────────────────────────
+
+  /**
+   * The `local` provider: this Host's own Session store.
+   *
+   * `resolve` applies the same nested/flattened path rules as the tools, and
+   * every operation delegates to the tool body registered above, so external
+   * consumers can use `sessionProviders.get('local')` without duplicating
+   * logic. Tools keep their direct local path to avoid an extra hop.
+   */
+  const localProvider = {
+    resolve: async (ref, context) => {
+      const resolved = await resolveLocalSessionRef(ref, context?.signal, context?.tool ?? 'session')
+      return {
+        sessionId: resolved.id,
+        ...(resolved.parentId === undefined ? {} : { parentId: resolved.parentId }),
+        path: resolved.path,
+        kind: resolved.subagent ? 'subagent' : 'session',
+        ...(resolved.flat === true ? { flat: true } : {})
+      }
+    },
+    exists: (args, exec) => runLocalTool('session_exists', args, exec),
+    info: (args, exec) => runLocalTool('session_info', args, exec),
+    list: (args, exec) => runLocalTool('session_list', args, exec),
+    subagents: (args, exec) => runLocalTool('session_subagent_list', args, exec),
+    search: (args, exec) => runLocalTool('session_search', args, exec),
+    create: (args, exec) => runLocalTool('session_create', args, exec),
+    rename: (args, exec) => runLocalTool('session_title', args, exec),
+    send: (args, exec) => runLocalTool('session_send', args, exec),
+    wait: (args, exec) => runLocalTool('session_wait', args, exec),
+    fork: (args, exec) => runLocalTool('session_fork', args, exec),
+    archive: (args, exec) => runLocalTool('session_archive', args, exec),
+    move: (args, exec) => runLocalTool('session_move', args, exec),
+    cancelSleep: (args, exec) => runLocalTool('session_cancel_sleep', args, exec),
+    cancelWait: (args, exec) => runLocalTool('session_cancel_wait', args, exec)
+  }
+  providerRegistry.register(LOCAL_NAMESPACE, localProvider, { title: 'This machine' })
 }

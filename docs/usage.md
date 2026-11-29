@@ -133,8 +133,8 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 - **平铺**：`<根>/<后代>`，任意深度的子代理都能直接挂到根会话下寻址（会沿 `parentSession` 链校验它确实在该根的树下）；
 - 两种写法都会校验归属，不匹配直接报错；用这种形式寻址时，工具不再拒绝子代理会话（普通 id 仍然按原规则拒绝）。
 
-**命名空间**：所有会话引用都接受可选的 `local:` 前缀（`local:session-xxx`、`local:root/child`），不带前缀时默认在 `local` 空间查询。
-目前只实现 `local`；其它前缀会明确报错（`SESSION_NAMESPACES` + `stripSessionNamespace` 是后续接远程命名空间的扩展点），`session_info` 的结果里带 `namespace: "local"`。
+**命名空间**：所有会话引用都接受可选的 `<namespace>:` 前缀（`local:session-xxx`、`remote:abc`），不带前缀时默认在 `local` 空间查询。
+`local` 是内置提供方；其它命名空间由插件通过 `sessionProviders` 服务注册（见 [providers.md](providers.md)），未注册的前缀会报 `Unsupported Session namespace`。`session_info` 的结果里带 `namespace`。
 
 ## session_search
 

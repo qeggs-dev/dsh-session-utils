@@ -1,0 +1,108 @@
+# 提供方（@qeggs-dev/dsh-session-utils）
+
+默认的 `local` 命名空间由本插件内置；其它插件可以注册自己的命名空间，把同一组 `session_*` 工具接到远程主机、中继或数据库。
+
+## 注册
+
+插件启动后由本插件提供 `sessionProviders` 服务：
+
+```js
+export const inject = ['sessionProviders']
+
+export function apply(ctx) {
+  const report = ctx.sessionProviders.register('ssh', provider, { title: 'SSH host' })
+  // report = { namespace: 'ssh', title: 'SSH host', capabilities: ['info', 'send', ...] }
+}
+```
+
+- `namespace`：小写字母开头，可含数字 / `.` / `_` / `-`；传入大写会被归一化为小写；
+- 同一个命名空间只能注册一次，重复注册会报错；
+- 返回的 `capabilities` 是 provider 上实际实现了的操作列表。
+
+## Provider 接口
+
+`resolve(ref, context)` 是唯一必填的方法，负责把**去掉命名空间后的引用**解析成目标：
+
+```js
+async resolve(ref, { signal, tool, namespace }) {
+  // ref 例如 "host-a/session-1"；返回解析后的目标
+  return { sessionId: 'remote-1', kind: 'session', parentId: 'remote-0', path: ['host-a', 'session-1'] }
+}
+```
+
+之后框架对每个操作调用**独立的方法**，参数是框架解析后的结果（`sessionId` 已由 `resolve()` 得到，原始 `session_id` 仍在 `args` 里），第二个参数是本次工具运行的上下文：
+
+| 方法 | 对应工具 | 额外参数 | 返回 |
+|---|---|---|---|
+| `exists(args, exec)` | `session_exists` | — | 该工具的 `output.schema` |
+| `info(args, exec)` | `session_info` | — | 同上 |
+| `list(args, exec)` | `session_list` | 工具输入 | 同上 |
+| `subagents(args, exec)` | `session_subagent_list` | — | 同上 |
+| `search(args, exec)` | `session_search` | 工具输入 | 同上 |
+| `create(args, exec)` | `session_create`（`parent_session_id` 带命名空间时） | `parentSessionId` | 同上 |
+| `rename(args, exec)` | `session_title` | `title` | 同上 |
+| `send(args, exec)` | `session_send` | `text` / `delivery` 等 | 同上 |
+| `wait(args, exec)` | `session_wait` | `timeout_ms` | 同上 |
+| `fork(args, exec)` | `session_fork` | `at_seq` | 同上 |
+| `archive(args, exec)` | `session_archive` | — | 同上 |
+| `move(args, exec)` | `session_move` | `workspace*` | 同上 |
+| `cancelSleep(args, exec)` | `session_cancel_sleep` | — | 同上 |
+| `cancelWait(args, exec)` | `session_cancel_wait` | `kind` | 同上 |
+
+规则：
+
+- 每个操作独立；没实现的操作为缺失能力，调用时报 `Provider "<ns>" does not implement <op>`，不会退回到本地实现；
+- 参数是**框架解析后**的：`sessionId` 来自 `resolve()`，`session_id` 原样保留；
+- 返回对象按对应工具的 `output.schema` 组织，`purpose` 由框架补；
+- provider 内部可以组合（例如 `send` 里调用自己的 `wait`），框架只调用一次；
+- `session_list` / `session_search` 没有 `session_id`，目前仍只在本地执行；provider 的 `list` / `search` 供外部调用。
+
+## 内置 `local`
+
+插件启动时注册：
+
+```js
+{ namespace: 'local', title: 'This machine', capabilities: [全部 14 个操作] }
+```
+
+它的每个操作都委托给本插件自己的工具实现；外部可以直接通过 `ctx.sessionProviders.get('local').provider` 调用。工具处理本地引用时仍走直接路径，不经过 provider 这一跳。
+
+## 示例
+
+```js
+const provider = {
+  async resolve(ref) {
+    return { sessionId: ref, kind: 'session' }
+  },
+  async info(args) {
+    return {
+      ok: true,
+      sessionId: args.sessionId,
+      namespace: 'demo',
+      self: false,
+      running: true,
+      live: true,
+      blank: false,
+      archived: false,
+      readable: true,
+      stats: { events: 0, turns: 0, assistantMessages: 0, userMessages: 0, toolCalls: 0, toolResults: 0, textChars: 0 }
+    }
+  },
+  async send(args) {
+    return {
+      ok: true,
+      sessionId: args.sessionId,
+      delivery: 'queue',
+      messageId: 'demo-1',
+      resumed: false,
+      self: false,
+      callback: false,
+      interrupt: false
+    }
+  }
+}
+
+ctx.sessionProviders.register('demo', provider, { title: 'Demo backend' })
+```
+
+之后 `session_info` 的 `session_id: "demo:abc"` 会调用 `provider.resolve('abc')` 再调用 `provider.info({ sessionId: 'abc', ... })`。

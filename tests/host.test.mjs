@@ -144,6 +144,10 @@ function harness(options = {}) {
     get(name) {
       return state.services[name]
     },
+    provide(name, value) {
+      state.services[name] = value
+      return value
+    },
     inject(deps, callback) {
       if (!deps.every((dep) => state.services[dep] !== undefined)) return () => {}
       const child = Object.create(ctx)
@@ -1837,4 +1841,91 @@ test('session_wait rejects a wait that would close a wait cycle through the chai
   h.state.agents.set('session-c', h.agentFor('session-c', 'idle'))
   await pendingA
   await pendingB
+})
+
+test('the built-in local provider is registered with every operation', async () => {
+  const h = harness()
+  const registry = h.state.services.sessionProviders
+  assert.ok(registry !== undefined)
+  const local = registry.get('local')
+  assert.equal(local.title, 'This machine')
+  assert.equal(typeof local.provider.resolve, 'function')
+  for (const operation of ['exists', 'info', 'list', 'subagents', 'search', 'create', 'rename', 'send', 'wait', 'fork', 'archive', 'move', 'cancelSleep', 'cancelWait']) {
+    assert.equal(typeof local.provider[operation], 'function', operation)
+  }
+})
+
+test('a namespaced reference dispatches the whole tool to a registered provider', async () => {
+  const h = harness()
+  const calls = []
+  const provider = {
+    async resolve(ref) {
+      calls.push({ op: 'resolve', ref })
+      return { sessionId: 'demo-1', kind: 'session' }
+    },
+    async info(args) {
+      calls.push({ op: 'info', args })
+      return {
+        ok: true,
+        sessionId: 'demo-1',
+        namespace: 'demo',
+        self: false,
+        running: true,
+        live: true,
+        blank: false,
+        archived: false,
+        readable: true,
+        stats: { events: 0, turns: 0, assistantMessages: 0, userMessages: 0, toolCalls: 0, toolResults: 0, textChars: 0 }
+      }
+    },
+    async send(args) {
+      calls.push({ op: 'send', args })
+      return { ok: true, sessionId: 'demo-1', delivery: 'queue', messageId: 'message-demo-1', resumed: false, self: false, callback: false, interrupt: false }
+    }
+  }
+  h.state.services.sessionProviders.register('demo', provider, { title: 'Demo' })
+  const info = await h.tools.get('session_info').execute({ description: 'test', session_id: 'demo:abc' }, h.exec)
+  assert.equal(info.sessionId, 'demo-1')
+  assert.equal(info.purpose, 'test')
+  assert.deepEqual(calls.map((call) => call.op), ['info'])
+  assert.equal(calls[0].args.sessionId, 'abc')
+
+  const sent = await h.tools.get('session_send').execute({ description: 'test', session_id: 'demo:abc', text: 'hello' }, h.exec)
+  assert.equal(sent.messageId, 'message-demo-1')
+  assert.equal(calls.at(-1).op, 'send')
+  assert.equal(calls.at(-1).args.sessionId, 'abc')
+})
+
+test('a provider without the operation fails before doing anything', async () => {
+  const h = harness()
+  h.state.services.sessionProviders.register('mini', { async resolve(ref) { return { sessionId: ref } } })
+  await assert.rejects(
+    () => h.tools.get('session_info').execute({ description: 'test', session_id: 'mini:abc' }, h.exec),
+    /Provider "mini" does not implement info/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_info').execute({ description: 'test', session_id: 'nope:abc' }, h.exec),
+    /Unsupported Session namespace "nope".*registered namespaces are local/
+  )
+})
+
+test('session_create delegates to a provider create when the parent is namespaced', async () => {
+  const h = harness()
+  const calls = []
+  h.state.services.sessionProviders.register('demo', {
+    async resolve(ref) { return { sessionId: ref } },
+    async create(args) {
+      calls.push(args)
+      return { ok: true, sessionId: 'demo-child', mode: 'subagent', parentSessionId: args.parentSessionId }
+    }
+  })
+  const created = await h.tools.get('session_create').execute(
+    { description: 'test', parent_session_id: 'demo:p1', text: 'go' },
+    h.exec
+  )
+  assert.equal(created.sessionId, 'demo-child')
+  assert.equal(created.mode, 'subagent')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].parentSessionId, 'p1')
+  assert.equal(calls[0].text, 'go')
 })

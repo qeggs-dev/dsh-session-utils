@@ -1,9 +1,26 @@
 {
-  "name": "@local/dsh-session-utils",
+  "name": "@qeggs-dev/dsh-session-utils",
   "version": "0.2.0",
-  "private": true,
   "type": "module",
-  "description": "Git-like Session operations for Agents: list, send, wait, fork, archive, and move Sessions, plus a composer button that copies the current Session ID.",
+  "description": "Git-like Session operations for Agents: list, inspect, create, send to, wait for, fork, archive, and move Sessions, address subagents, search Session history, and copy the current Session ID from the composer.",
+  "license": "MIT",
+  "author": "qeggs-dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/qeggs-dev/dsh-session-utils.git"
+  },
+  "bugs": {
+    "url": "https://github.com/qeggs-dev/dsh-session-utils/issues"
+  },
+  "homepage": "https://github.com/qeggs-dev/dsh-session-utils#readme",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "plugin",
+    "session",
+    "subagent",
+    "agent"
+  ],
   "exports": {
     ".": "./host.js",
     "./client": "./client.js",
@@ -19,7 +36,8 @@
     "locale/*.json",
     "docs",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {

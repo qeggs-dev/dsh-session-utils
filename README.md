@@ -1,9 +1,11 @@
-# 会话工具（@local/dsh-session-utils）
+# 会话工具（@qeggs-dev/dsh-session-utils）
+
+> English: a git-like Session control toolkit for DeepSeek Harness agents — list, inspect, create, send to, wait for, fork, archive, and move Sessions; address subagents with nested or flattened paths; regex-search Session history; and copy the current Session ID from the composer.
 
 以 git 方式操作 Session 的一组 Agent 工具，外加输入框左侧的「会话 ID」复制按钮。
-设计上用来替代 `@local/dsh-session-bridge`。
 
-## 十个工具
+
+## 十四个工具
 
 | 工具 | 类比 | 作用 |
 |---|---|---|
@@ -285,7 +287,7 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 ## session_cancel_sleep
 
 只在 `sleepControl` 服务存在时注册（`ctx.inject(['sleepControl'], …)`）：环境里没装
-`@local/dsh-tool-sleep`，或它被禁用时，这个工具**根本不会出现在工具列表里**；服务上线/下线时
+发布 `sleepControl` 服务的插件，或它被禁用时，这个工具**根本不会出现在工具列表里**；服务上线/下线时
 自动注册与注销，不需要重启。
 
 参数：`session_id`（必需）、`reason`（可选，写进 sleep 的结果）。
@@ -300,7 +302,7 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 ## session_cancel_wait
 
 只在 `waitControl` 服务存在时注册（`ctx.inject(['waitControl'], …)`）——也就是
-`@local/dsh-job-wait` 挂载时。它是那个插件的**统一取消注册表**，所以这一个工具覆盖所有可打断的等待：
+`waitControl` 服务上线时。它是那个服务的**统一取消注册表**，所以这一个工具覆盖所有可打断的等待：
 
 | kind | 来源 | 取消后的结果 |
 |---|---|---|
@@ -372,7 +374,7 @@ names the wrong Session`）。只改这一个字段，不动对话内容。
 ```yaml
 - insert:
     - id: session-utils
-      name: '@local/dsh-session-utils'
+      name: '@qeggs-dev/dsh-session-utils'
       config:
         allowCrossWorkspace: false      # 允许操作别的工作区的会话
         markSender: true                # 发送时加 [来自会话 <id>] 前缀
@@ -384,7 +386,7 @@ names the wrong Session`）。只改这一个字段，不动对话内容。
 
 ## 安装与验证
 
-`plugin_manager` → `install_bundle`，指向 `D:\Projects\Deepseek_Harness_Workspace\dsh-session-utils`。
+`plugin_manager` → `install_bundle`，填 `github:qeggs-dev/dsh-session-utils`（本地开发时指向插件目录）。
 
 - Host：装好后 `workspace_list` 能列出工作区（标题 / 路径 / id）、`session_exists` 能判定 id 是否存在、
   `session_create` 能按参数建出会话（带 `text` 时会开始一轮）、`session_list` 能列出本工作区会话、
@@ -401,3 +403,7 @@ names the wrong Session`）。只改这一个字段，不动对话内容。
 - `session_move` 的跨路径迁移一定换 id——这是 DSH 的 header.cwd 约束，不是本插件的选择。
 - `session_archive` 归档后，目标会话的排队消息不会被执行（其 turn 以 `blocked` 结束）。
 - 工作区边界是进程级配置，不按会话记忆。
+
+## 许可证
+
+MIT

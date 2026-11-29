@@ -1,5 +1,5 @@
 /**
- * `@local/dsh-session-utils` — Client half.
+ * `@qeggs-dev/dsh-session-utils` — Client half.
  *
  * One compact control at the left of the composer tool row: shows the current
  * Session ID on hover, copies it on click, and reports the outcome in place.
@@ -8,7 +8,7 @@
  */
 
 window.__ModuleLoader__.load({
-  id: '@local/dsh-session-utils',
+  id: '@qeggs-dev/dsh-session-utils',
   factory(require) {
     const React = require('react')
     const h = React.createElement

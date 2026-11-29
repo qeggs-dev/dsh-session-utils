@@ -1,5 +1,5 @@
 /**
- * `@local/dsh-session-utils` — git-like Session operations for Agents.
+ * `@qeggs-dev/dsh-session-utils` — git-like Session operations for Agents.
  *
  * Model-facing tools, all addressed by Session id:
  *
@@ -27,7 +27,7 @@
  * cannot steer, hide, copy, or re-home Sessions without one approval per
  * operation, requested through DSH's own approval path.
  *
- * @module @local/dsh-session-utils
+ * @module @qeggs-dev/dsh-session-utils
  */
 
 import { randomUUID } from 'node:crypto'
@@ -3191,7 +3191,7 @@ export function apply(ctx, config = {}) {
       name: 'session_cancel_sleep',
       description:
         '取消目标会话里正在跑的 sleep，但不中断它的 turn：被取消的 sleep 正常返回 cancelled=true（带实测等待时长），会话继续这一轮。' +
-        '只在检测到 sleepControl 服务（@local/dsh-tool-sleep 已启用）时才注册本工具。' +
+        '只在检测到 sleepControl 服务（任何发布该服务的插件）时才注册本工具。' +
         '目标当前没有在 sleep 时返回 cancelled=false，不改动任何东西。' +
         '发起方不是完全权限时需要一次用户授权。默认只允许同一工作区。',
       parameters: {
@@ -3278,7 +3278,7 @@ export function apply(ctx, config = {}) {
 
   // ── session_cancel_wait ─────────────────────────────────────────────────
 
-  // Registered only while `@local/dsh-job-wait` publishes `waitControl`: that
+  // Registered only while a plugin publishes `waitControl`: that
   // hub is the unified registry over every cancellable blocking wait, so this
   // tool covers `job_output` waits, foreground `pwsh`/`bash` commands,
   // `wait_agent`, `sleep`, and any provider another plugin registers.
@@ -3310,7 +3310,7 @@ export function apply(ctx, config = {}) {
         '取消目标会话里正在阻塞的等待，但不中断它的 turn：被取消的等待按各自语义正常返回' +
         '（后台 job 等待返回当前输出、前台命令提升为后台任务、wait_agent 收到一条备注、sleep 返回 cancelled=true），会话继续这一轮。' +
         '覆盖 dsh-job-wait 统一注册表里的全部 provider（job / agent-wait / sleep …），可用 kind 只取消某一类。' +
-        '只在检测到 waitControl 服务（@local/dsh-job-wait 已启用）时才注册本工具。' +
+        '只在检测到 waitControl 服务（任何发布该服务的插件）时才注册本工具。' +
         '目标当前没有在等待时返回 cancelled=false，不改动任何东西。' +
         '发起方不是完全权限时需要一次用户授权。默认只允许同一工作区。',
       parameters: {

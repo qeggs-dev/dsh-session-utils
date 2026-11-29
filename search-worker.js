@@ -8,7 +8,7 @@
  * failure is reported as `{ index, error: true }` so the caller can fall back
  * to the persistence-backed read on the main thread.
  *
- * @module @local/dsh-session-utils/search-worker
+ * @module @qeggs-dev/dsh-session-utils/search-worker
  */
 
 import { readFileSync } from 'node:fs'

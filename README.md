@@ -97,6 +97,7 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 | `reasoning_effort` | 当前会话当前使用的强度 | 模型参数 |
 | `text` | 无 | 首条消息；给出时创建后立即投递并开始这一轮（这就是「发起」），省略只建空会话 |
 | `callback` | false | `true` 时这一轮结束后把输出自动推回本会话；需要同时给 `text` |
+| `parent_session_id` | 无 | 给出时**不建新会话**，而是在该会话下派生一个子代理（`subagents.startActivation`，`delivery: 'parent'`）；此时 `text` 必填（子代理的初始任务）、`title` 作为 label，`permission` / `callback` 会被拒绝；结果带 `mode: "subagent"`、`parentSessionId`、`name` |
 
 实现细节：
 

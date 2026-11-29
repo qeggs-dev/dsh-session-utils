@@ -2128,6 +2128,8 @@ export function apply(ctx, config = {}) {
       'Agent Preset（省略=当前会话的 preset）、模型与推理强度（省略=当前会话当前使用的模型与参数）、初始标题（title，创建后立即设置并固定）。' +
       '给出 text 时，创建后立即把这条消息推送给新会话（走与 session_send 相同的 agent-message 入口）——这就是「发起」，新会话会开始跑这一轮；' +
       'callback=true 时，这一轮结束后它的输出会作为消息自动推回本会话（需要同时给 text）。' +
+      '给出 parent_session_id 时不建新会话，而是在该会话下派生一个**子代理**：text 作为它的初始任务，title 作为它的 label，' +
+      '结果按 DSH 的 subagent 语义投递给它的父会话（此时不允许 permission / callback）。' +
       '发起方不是完全权限时，创建会话（无论是否带消息）都需要一次用户授权。' +
       'text 省略时只建一个空会话，之后用 session_send 让它开始。' +
       '注意：显式指定与部署默认不同的模型时，走的是 DSH 的选模型路径，它会把该模型同时记为默认偏好（与 GUI 里选模型一致）。',
@@ -2142,6 +2144,12 @@ export function apply(ctx, config = {}) {
         workspace_id: {
           type: 'string',
           description: '目标工作区 id（也接受标题 / 路径）；省略表示当前会话所在工作区。与 workspace 等价。'
+        },
+        parent_session_id: {
+          type: 'string',
+          description:
+            '可选：父会话 id。给出时创建的是它的**子代理**（subagent），而不是一个新会话；' +
+            '此时必须有 text（子代理的初始任务），且不能指定 permission / callback。'
         },
         permission: {
           type: 'string',
@@ -2178,10 +2186,14 @@ export function apply(ctx, config = {}) {
       schema: {
         type: 'object',
         additionalProperties: false,
-        required: ['ok', 'sessionId', 'workspace', 'permission', 'provider', 'model', 'started', 'callback', 'titleApplied'],
+        required: ['ok', 'sessionId', 'workspace', 'permission', 'provider', 'model', 'started', 'callback', 'titleApplied', 'mode'],
         properties: {
           ok: { type: 'boolean' },
           sessionId: { type: 'string' },
+          mode: { type: 'string', enum: ['session', 'subagent'] },
+          parentSessionId: { type: 'string' },
+          name: { type: 'string' },
+          parentResumed: { type: 'boolean' },
           workspace: { type: 'string' },
           permission: { type: 'string' },
           agentPreset: { type: 'string' },
@@ -2205,6 +2217,101 @@ export function apply(ctx, config = {}) {
       const callback = input.callback === true
       if (callback && text.length === 0) {
         throw new Error('callback requires text: without a first message there is nothing to call back.')
+      }
+
+      // A parent turns "create" into "spawn a subagent under that Session".
+      const parentRaw = typeof input.parent_session_id === 'string' ? input.parent_session_id.trim() : ''
+      if (parentRaw.length > 0) {
+        if (text.length === 0) {
+          throw new Error('Creating a subagent requires text: it is the child\'s initial task.')
+        }
+        if (typeof input.permission === 'string' && input.permission.trim().length > 0) {
+          throw new Error("permission cannot be set when creating a subagent; it inherits the parent Session's mode.")
+        }
+        if (callback) {
+          throw new Error('callback is not supported when creating a subagent; its result is delivered to the parent Session.')
+        }
+        const parentRef = await resolveSessionRef(parentRaw, exec.signal, 'session_create')
+        const parentId = parentRef.id
+        const parentInspection = await inspectTarget(parentId, exec.signal)
+        await assertScopeIn(caller, parentId, parentInspection.meta.cwd, await resolveWorkspaceArg(input))
+        if (archivedSet().has(parentId)) {
+          throw new Error(`Session ${parentId} is archived; unarchive it before creating a subagent.`)
+        }
+        const parentTitle = titleFromEvents(Array.isArray(parentInspection.events) ? parentInspection.events : [])
+        await authorizeWrite(
+          exec,
+          'session_create',
+          `create a subagent under ${parentId}`,
+          {
+            en: `Create a subagent under Session ${parentId}${parentTitle === undefined ? '' : ` "${parentTitle}"`} and start it with "${preview(text)}"?`,
+            zh: `在会话 ${parentId}${parentTitle === undefined ? '' : `「${parentTitle}」`}下派生子代理，并用「${preview(text)}」启动它？`
+          }
+        )
+        let parentAgent = ctx.agents.get(parentId)
+        let parentResumed = false
+        if (parentAgent === undefined) {
+          const found = await ctx.sessionController.resolveAgent(parentId)
+          if (found === undefined || found === null || 'error' in found) {
+            throw new Error(
+              `Session ${parentId} cannot host a subagent: ${found?.error?.message ?? 'its Agent could not be resumed'}`
+            )
+          }
+          parentAgent = found.agent
+          parentResumed = true
+        }
+        const subagents = ctx.get('subagents')
+        if (subagents === undefined || typeof subagents.startActivation !== 'function') {
+          throw new Error('Creating a subagent requires the subagents service, which this Host does not expose.')
+        }
+        const selection = await resolveModelChoice(input.model, input.reasoning_effort, callerSelection(caller))
+        const requestedPreset = typeof input.agent_preset === 'string' ? input.agent_preset.trim() : ''
+        const basePreset = ctx.sessionProjections.stateOf(caller, 'agentPreset') ?? caller.header?.agentPreset
+        const agentPreset = requestedPreset.length > 0
+          ? requestedPreset
+          : (typeof basePreset === 'string' && basePreset.length > 0 ? basePreset : undefined)
+        const label = (typeof input.title === 'string' && input.title.trim().length > 0
+          ? input.title.trim()
+          : preview(text)).slice(0, 120)
+        let activation
+        try {
+          activation = await subagents.startActivation({
+            provider: 'spawn',
+            label,
+            prompt: [{ type: 'text', text }],
+            parent: parentAgent,
+            signal: exec.signal,
+            delivery: 'parent',
+            ...(agentPreset === undefined ? {} : { agentPreset }),
+            agentOptions: {
+              provider: selection.provider,
+              model: selection.model,
+              ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort })
+            }
+          })
+        } catch (error) {
+          throw new Error(`Creating the subagent failed: ${messageOf(error)}`)
+        }
+        const childId = typeof activation?.childId === 'string' ? activation.childId : String(activation?.childId ?? '')
+        if (childId.length === 0) throw new Error('subagents.startActivation returned no child id.')
+        const parentWorkspace = await workspaceOf(parentInspection.meta.cwd)
+        return {
+          ok: true,
+          sessionId: childId,
+          mode: 'subagent',
+          parentSessionId: parentId,
+          ...(typeof activation?.name === 'string' ? { name: activation.name } : {}),
+          parentResumed,
+          workspace: parentWorkspace?.title ?? parentInspection.meta.cwd,
+          permission: callerMode(parentAgent.session),
+          ...(agentPreset === undefined ? {} : { agentPreset }),
+          provider: selection.provider,
+          model: selection.model,
+          ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
+          started: true,
+          callback: false,
+          titleApplied: false
+        }
       }
 
       const ownMode = callerMode(caller)
@@ -2339,7 +2446,8 @@ export function apply(ctx, config = {}) {
         model: applied.model,
         ...(applied.reasoningEffort === undefined ? {} : { reasoningEffort: applied.reasoningEffort }),
         started: text.length > 0,
-        callback
+        callback,
+        mode: 'session'
       }
     }
   })

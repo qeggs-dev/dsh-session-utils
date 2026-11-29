@@ -56,6 +56,7 @@ function harness(options = {}) {
     pushed: [],
     delivered: [],
     subagentsSent: [],
+    activations: [],
     mode: options.mode,
     approvalOutcome: 'allowed-once',
     approvalOverride: undefined,
@@ -71,6 +72,10 @@ function harness(options = {}) {
         },
         async listDescendants(rootId) {
           return (options.subagentRows ?? []).filter((row) => row.parentId === rootId)
+        },
+        async startActivation(spec) {
+          state.activations.push({ spec })
+          return { childId: 'session-sub-new', name: 'agent-1', messageId: 'message-sub-1' }
         }
       },
       ...(options.sleepControl === undefined ? {} : { sleepControl: options.sleepControl }),
@@ -961,6 +966,53 @@ test('the audit description is mirrored into the result and the approval card', 
   assert.match(approval.request.reason, /retire the stale copy/)
   assert.match(approval.request.displayReason.en, /Purpose: retire the stale copy/)
   assert.match(approval.request.displayReason.zh, /目的：retire the stale copy/)
+})
+
+test('session_create with parent_session_id spawns a subagent under that session', async () => {
+  const h = harness()
+  h.addSession('session-source')
+  const result = await h.tools.get('session_create').execute(
+    { description: 'test', parent_session_id: 'session-source', text: 'do the thing', title: 'worker' },
+    h.exec
+  )
+  assert.equal(result.ok, true)
+  assert.equal(result.mode, 'subagent')
+  assert.equal(result.sessionId, 'session-sub-new')
+  assert.equal(result.parentSessionId, 'session-source')
+  assert.equal(result.name, 'agent-1')
+  assert.equal(result.started, true)
+  assert.equal(result.parentResumed, true)
+  const spec = h.state.activations.at(-1).spec
+  assert.equal(spec.provider, 'spawn')
+  assert.equal(spec.label, 'worker')
+  assert.deepEqual(spec.prompt, [{ type: 'text', text: 'do the thing' }])
+  assert.equal(spec.delivery, 'parent')
+  assert.equal(spec.parent.id, 'session-source')
+  assert.equal(h.state.calls.filter((call) => call.kind === 'create').length, 0, 'no ordinary session is created')
+})
+
+test('session_create subagent mode requires text and rejects permission/callback', async () => {
+  const h = harness()
+  h.addSession('session-source')
+  await assert.rejects(
+    () => h.tools.get('session_create').execute({ description: 'test', parent_session_id: 'session-source' }, h.exec),
+    /requires text/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_create').execute(
+      { description: 'test', parent_session_id: 'session-source', text: 'x', permission: 'read-only' },
+      h.exec
+    ),
+    /permission cannot be set/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_create').execute(
+      { description: 'test', parent_session_id: 'session-source', text: 'x', callback: true },
+      h.exec
+    ),
+    /callback is not supported/
+  )
+  assert.equal(h.state.activations.length, 0)
 })
 
 test('session_create inherits workspace, preset, permission, and model', async () => {

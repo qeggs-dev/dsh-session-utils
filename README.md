@@ -12,6 +12,7 @@
 | `session_create` | `git checkout -b` + 首次提交 | 新建会话，可指定工作区 / 权限 / preset / 模型 / 推理强度 / 初始标题，并可带首条消息 |
 | `session_title` | — | 重命名已有会话并固定标题 |
 | `session_list` | `git status` / `git branch -a` | 列出所有**未归档**会话；`active=true` 只列正在运行的 |
+| `session_subagent_list` | `git submodule` | 列出目标会话的子代理会话；子代理可用 `<父 id>/<子 id>` 直接寻址 |
 | `session_search` | `git grep` | 用正则搜索会话内容；`mode` 选择范围（标题 / 输出 / 思考 / 工具调用 / 用户输入 / 上下文注入 / 非用户输入 / 整个 log） |
 | `session_send` | — | 给已存在的目标会话投递一条消息 |
 | `session_wait` | — | 等目标会话产出新的助手回复（阻塞） |
@@ -141,6 +142,19 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 扫描日志里的 `session/title` 事件。
 
 按最后活跃时间倒序；每行带 `[你]` 标记当前会话，id 可直接喂给其它工具。
+
+## session_subagent_list
+
+参数：`session_id`（父会话；也接受 `<父>/<子>` 形式，这时列出该子代理自己的下级）、
+`workspace_id`（可选）、`include_archived`（默认 false）。
+
+列出 `sessionController.list()` 中 `parentSessionId === 目标会话` 的子会话，按最近活跃排序；
+每行带子会话 `sessionId` / `title` / `running` / `live` / `blank` / `archived` / `updatedAt`。
+只读，不需要授权。
+
+**子代理寻址**：所有接受 `session_id` 的工具都支持在末尾追加 `/<子代理 id>`（例如
+`session-abc/session-def`）直接访问该子代理。解析时会校验子会话的 `parentSession` 是否就是这个父会话，
+不匹配直接报错；用这种形式寻址时，工具不再拒绝子代理会话（普通 id 仍然按原规则拒绝）。
 
 ## session_search
 

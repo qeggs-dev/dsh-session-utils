@@ -55,6 +55,7 @@ function harness(options = {}) {
     effects: [],
     pushed: [],
     delivered: [],
+    subagentsSent: [],
     mode: options.mode,
     approvalOutcome: 'allowed-once',
     approvalOverride: undefined,
@@ -63,6 +64,12 @@ function harness(options = {}) {
     defaultSelection: { provider: 'deepseek-official', model: 'deepseek-flash' },
     providers: [{ id: 'deepseek-official' }, { id: 'other-provider' }],
     services: {
+      subagents: {
+        sendMessage(sender, targetId, content) {
+          state.subagentsSent.push({ senderId: sender?.id, targetId, content })
+          return 'message-sub-1'
+        }
+      },
       ...(options.sleepControl === undefined ? {} : { sleepControl: options.sleepControl }),
       ...(waitControl === undefined ? {} : { waitControl })
     }
@@ -488,6 +495,74 @@ test('session_search skips archived sessions unless asked', async () => {
   assert.equal(skipped.total, 0)
   const included = await search.execute({ description: 'test', pattern: 'archived marker', mode: 'title', include_archived: true }, h.exec)
   assert.equal(included.total, 1)
+})
+
+test('session_subagent_list lists the direct subagents of a session', async () => {
+  const h = harness()
+  h.addSession('session-child', {
+    meta: { parentSession: 'session-source', origin: 'subagent' },
+    summary: { parentSessionId: 'session-source', origin: 'subagent', running: true, updatedAt: 2000 }
+  })
+  const result = await h.tools.get('session_subagent_list').execute(
+    { description: 'test', session_id: 'session-source' },
+    h.exec
+  )
+  assert.equal(result.sessionId, 'session-source')
+  assert.equal(result.total, 1)
+  assert.equal(result.subagents[0].sessionId, 'session-child')
+  assert.equal(result.subagents[0].running, true)
+  assert.equal(result.subagents[0].live, false)
+})
+
+test('a parent/child reference addresses that subagent directly', async () => {
+  const h = harness()
+  h.addSession('session-child', {
+    meta: { parentSession: 'session-source', origin: 'subagent' },
+    summary: { parentSessionId: 'session-source', origin: 'subagent' }
+  })
+  const exists = await h.tools.get('session_exists').execute(
+    { description: 'test', session_id: 'session-source/session-child' },
+    h.exec
+  )
+  assert.equal(exists.exists, true)
+  assert.equal(exists.sessionId, 'session-child')
+
+  const sent = await h.tools.get('session_send').execute(
+    { description: 'test', session_id: 'session-source/session-child', text: 'ping' },
+    h.exec
+  )
+  assert.equal(sent.ok, true)
+  assert.equal(sent.delivery, 'steer', 'subagent delivery always steers')
+  assert.equal(sent.messageId, 'message-sub-1')
+  assert.equal(h.state.subagentsSent.at(-1).targetId, 'session-child')
+
+  await assert.rejects(
+    () => h.tools.get('session_send').execute(
+      { description: 'test', session_id: 'session-other/session-child', text: 'x' },
+      h.exec
+    ),
+    /is not a subagent of/
+  )
+})
+
+test('session_subagent_list includes archived children only when asked', async () => {
+  const h = harness()
+  h.addSession('session-child', {
+    meta: { parentSession: 'session-source', origin: 'subagent' },
+    summary: { parentSessionId: 'session-source', origin: 'subagent' }
+  })
+  h.state.archived.add('session-child')
+  const defaults = await h.tools.get('session_subagent_list').execute(
+    { description: 'test', session_id: 'session-source' },
+    h.exec
+  )
+  assert.equal(defaults.total, 0)
+  const all = await h.tools.get('session_subagent_list').execute(
+    { description: 'test', session_id: 'session-source', include_archived: true },
+    h.exec
+  )
+  assert.equal(all.total, 1)
+  assert.equal(all.subagents[0].archived, true)
 })
 
 test('session_send prefixes the sender and delivers to an idle target', async () => {

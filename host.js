@@ -8,6 +8,7 @@
  * - `session_create`  — a new Session with an explicit workspace/permission/preset/model/title, optionally started with a message;
  * - `session_title`   — rename one existing Session (pins the title);
  * - `session_list`    — every non-archived Session, optionally only running ones;
+ * - `session_subagent_list` — the subagent Sessions one Session spawned (address them as `parent/child`);
  * - `session_search`  — regex search across Session content (titles, context, thinking, tool calls, inputs, injections, or the whole log);
  * - `session_send`    — deliver one message to a target Session;
  * - `session_wait`    — block until the target Session produced new output;
@@ -472,6 +473,58 @@ export function apply(ctx, config = {}) {
     if (header?.origin === 'subagent') {
       throw new Error(`Session ${sessionId} is a subagent session; use the subagent tools (spawn_subagent / list_agents) instead.`)
     }
+  }
+
+  /**
+   * Split one Session reference.
+   *
+   * `id` addresses a normal Session; `parentId/childId` addresses one of its
+   * subagents explicitly (the child must belong to that parent).
+   *
+   * @param {string} raw - the model-supplied `session_id`.
+   * @returns {{ parentId?: string, id: string } | undefined} the reference.
+   */
+  function splitSessionRef(raw) {
+    const text = typeof raw === 'string' ? raw.trim() : ''
+    if (text.length === 0) return undefined
+    const slash = text.indexOf('/')
+    if (slash === -1) return { id: text }
+    const parentId = text.slice(0, slash).trim()
+    const id = text.slice(slash + 1).trim()
+    if (parentId.length === 0 || id.length === 0 || id.includes('/')) return undefined
+    return { parentId, id }
+  }
+
+  /**
+   * Resolve one Session reference to the addressed Session.
+   *
+   * @param {string} raw - the model-supplied `session_id`.
+   * @param {AbortSignal} signal - tool cancellation.
+   * @param {string} tool - tool name for messages.
+   * @returns {Promise<{ id: string, parentId?: string, subagent: boolean }>} the address.
+   * @throws {Error} for a malformed reference or a child that is not that parent's subagent.
+   */
+  async function resolveSessionRef(raw, signal, tool) {
+    const ref = splitSessionRef(raw)
+    if (ref === undefined) {
+      throw new Error(`${tool}: session_id must be "<session-id>" or "<parent-session-id>/<subagent-id>".`)
+    }
+    if (ref.parentId === undefined) return { id: ref.id, subagent: false }
+    let inspection
+    try {
+      inspection = await inspectTarget(ref.id, signal)
+    } catch (error) {
+      throw new Error(`Subagent ${ref.id} not found under ${ref.parentId}: ${messageOf(error)}`)
+    }
+    const actual = inspection.meta?.parentSession
+    if (actual !== ref.parentId) {
+      throw new Error(
+        `Session ${ref.id} is not a subagent of ${ref.parentId}` +
+          (typeof actual === 'string' ? ` (its parent is ${actual})` : ' (it has no parent Session)') +
+          '.'
+      )
+    }
+    return { id: ref.id, parentId: ref.parentId, subagent: true }
   }
 
   /** The caller Session of a tool run, or a clear failure. */
@@ -1456,6 +1509,105 @@ export function apply(ctx, config = {}) {
     }
   })
 
+  // ── session_subagent_list ───────────────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_subagent_list',
+    description:
+      '列出一个会话的所有子代理会话（DSH subagent），按最近活跃排序。' +
+      '子代理可以直接用 `<父会话 id>/<子会话 id>` 的形式传给其它工具的 `session_id`（本工具同样接受这种写法，这时列出该子代理自己的子代理）。' +
+      '每行带子会话 id、标题、运行 / 加载状态与更新时间；默认不列已归档的子代理（include_archived=true 可包含）。' +
+      '只读工具，不需要授权。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id'],
+      properties: {
+        session_id: {
+          type: 'string',
+          description: '父会话 id；也接受 `<父会话 id>/<子代理 id>` 来列出子代理自己的下级。'
+        },
+        workspace_id: WORKSPACE_ID_PARAM,
+        include_archived: {
+          type: 'boolean',
+          description: '是否包含已归档的子代理会话，默认 false。'
+        }
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'total', 'subagents'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          total: { type: 'integer' },
+          subagents: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['sessionId', 'running', 'live', 'blank'],
+              properties: {
+                sessionId: { type: 'string' },
+                title: { type: 'string' },
+                running: { type: 'boolean' },
+                live: { type: 'boolean' },
+                blank: { type: 'boolean' },
+                archived: { type: 'boolean' },
+                updatedAt: { type: 'string' }
+              }
+            }
+          }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 60000,
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_subagent_list')
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the parent session id.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_subagent_list')
+      const targetId = targetRef.id
+      const inspection = await inspectTarget(targetId, exec.signal)
+      await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
+      const title = titleFromEvents(Array.isArray(inspection.events) ? inspection.events : [])
+
+      const listed = await ctx.sessionController.list({}, exec.signal)
+      const items = Array.isArray(listed?.items) ? listed.items : []
+      const archived = archivedSet()
+      const children = items
+        .filter((summary) => summary !== null && typeof summary === 'object' &&
+          summary.parentSessionId === targetId &&
+          (input.include_archived === true || !archived.has(summary.sessionId)))
+        .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
+      const subagents = await Promise.all(children.map(async (summary) => {
+        const childTitle = await titleOfSummary(summary, exec.signal)
+        return {
+          sessionId: summary.sessionId,
+          ...(childTitle === undefined ? {} : { title: childTitle }),
+          running: summary.running === true,
+          live: ctx.sessions.get(summary.sessionId) !== undefined || ctx.agents.get(summary.sessionId) !== undefined,
+          blank: summary.blank === true,
+          ...(archived.has(summary.sessionId) ? { archived: true } : {}),
+          ...(typeof summary.updatedAt === 'number' ? { updatedAt: new Date(summary.updatedAt).toISOString() } : {})
+        }
+      }))
+      return {
+        ok: true,
+        sessionId: targetId,
+        ...(title === undefined ? {} : { title }),
+        total: subagents.length,
+        subagents
+      }
+    }
+  })
+
   // ── session_search ──────────────────────────────────────────────────────
 
   registerTool(ctx.tools, {
@@ -1820,8 +1972,10 @@ export function apply(ctx, config = {}) {
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
-      const targetId = typeof input.session_id === 'string' ? input.session_id.trim() : ''
-      if (targetId.length === 0) throw new Error('session_id must not be empty: pass the session id to check.')
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session id to check.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_exists')
+      const targetId = targetRef.id
       const wantedWorkspace = await resolveWorkspaceArg(input)
       const archived = archivedSet().has(targetId)
       let inspection
@@ -2141,13 +2295,15 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_title')
-      const targetId = typeof input.session_id === 'string' ? input.session_id.trim() : ''
-      if (targetId.length === 0) throw new Error('session_id must not be empty: pass the session id to rename.')
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session id to rename.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_title')
+      const targetId = targetRef.id
       const title = typeof input.title === 'string' ? input.title.trim() : ''
       if (title.length === 0) throw new Error('title must not be empty: pass the new Session title.')
 
       const inspection = await inspectTarget(targetId, exec.signal)
-      assertNotSubagent(inspection.meta, targetId)
+      if (!targetRef.subagent) assertNotSubagent(inspection.meta, targetId)
       await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
       const previousTitle = titleFromEvents(Array.isArray(inspection.events) ? inspection.events : []) ??
         await sessionTitleOf(targetId, ctx.sessions.get(targetId))
@@ -2190,6 +2346,7 @@ export function apply(ctx, config = {}) {
       'callback=true 时，目标这一轮结束后会把输出作为一条消息自动推回本会话（不用再 session_wait）；默认 false。' +
       'interrupt=true 是 delivery=steer 的快捷写法（立即插话，插到目标下一个步骤边界）。' +
       '默认在正文前加一行「[来自会话 <你的 id>]」，可用插件配置 markSender=false 关闭。默认只允许同一工作区。' +
+      '子代理用 `<父会话 id>/<子代理 id>` 寻址；对子代理固定走 subagent 运行时的 steer 投递（delivery 被忽略）。' +
       '发送后对方的回复不会自动回来：接着用 session_wait 等它输出。给自己发消息也可以（排进下一轮）。',
     parameters: {
       type: 'object',
@@ -2237,8 +2394,10 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_send')
-      const targetId = typeof input.session_id === 'string' ? input.session_id.trim() : ''
-      if (targetId.length === 0) throw new Error('session_id must not be empty: pass the target session id.')
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the target session id.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_send')
+      const targetId = targetRef.id
       const text = typeof input.text === 'string' ? input.text.trim() : ''
       if (text.length === 0) throw new Error('text must not be empty.')
       const delivery = input.interrupt === true
@@ -2253,7 +2412,7 @@ export function apply(ctx, config = {}) {
       let title
       if (targetId !== caller.id) {
         const inspection = await inspectTarget(targetId, exec.signal)
-        assertNotSubagent(inspection.meta, targetId)
+        if (!targetRef.subagent) assertNotSubagent(inspection.meta, targetId)
         await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
         if (archivedSet().has(targetId)) throw new Error(`Session ${targetId} is archived and will not respond; unarchive it first.`)
         title = titleFromEvents(Array.isArray(inspection.events) ? inspection.events : [])
@@ -2271,20 +2430,40 @@ export function apply(ctx, config = {}) {
       }
 
       const body = markSender && targetId !== caller.id ? `[来自会话 ${caller.id}]\n${text}` : text
-      const message = createAgentMessage(caller.id, body)
-      if (callback) startCallback({ callerId: caller.id, targetId, messageId: message.id })
       let delivered
-      try {
-        delivered = await deliverAgentMessage(targetId, message, delivery)
-      } catch (error) {
-        if (callback) cancelCallback(targetId, message.id)
-        throw error
+      let appliedDelivery = delivery
+      if (targetRef.subagent) {
+        // DSH routes a subagent through its parent's subagent runtime; the
+        // ordinary controller refuses it. `sendMessage` steers at the next step
+        // boundary and restores a cold child.
+        const subagents = ctx.get('subagents')
+        if (subagents === undefined || typeof subagents.sendMessage !== 'function') {
+          throw new Error('Sending to a subagent requires the subagents service, which this Host does not expose.')
+        }
+        let messageId
+        try {
+          messageId = await subagents.sendMessage(exec.agent, targetId, [{ type: 'text', text: body }], { signal: exec.signal })
+        } catch (error) {
+          throw new Error(`Delivery to subagent ${targetId} failed: ${messageOf(error)}`)
+        }
+        appliedDelivery = 'steer'
+        if (callback) startCallback({ callerId: caller.id, targetId, messageId })
+        delivered = { messageId, resumed: false }
+      } else {
+        const message = createAgentMessage(caller.id, body)
+        if (callback) startCallback({ callerId: caller.id, targetId, messageId: message.id })
+        try {
+          delivered = await deliverAgentMessage(targetId, message, delivery)
+        } catch (error) {
+          if (callback) cancelCallback(targetId, message.id)
+          throw error
+        }
       }
       return {
         ok: true,
         sessionId: targetId,
         ...(title === undefined ? {} : { title }),
-        delivery,
+        delivery: appliedDelivery,
         messageId: delivered.messageId,
         resumed: delivered.resumed,
         self: targetId === caller.id,
@@ -2356,14 +2535,16 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_wait')
-      const targetId = typeof input.session_id === 'string' ? input.session_id.trim() : ''
-      if (targetId.length === 0) throw new Error('session_id must not be empty: pass the session id to wait for.')
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session id to wait for.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_wait')
+      const targetId = targetRef.id
       if (targetId === caller.id) {
         throw new Error('Cannot wait for the caller itself: the tool cannot return until this turn ends, which would deadlock.')
       }
       const timeoutMs = clampMs(input.timeout_ms, DEFAULT_WAIT_TOOL_MS, MIN_WAIT_MS, MAX_WAIT_MS)
       const inspection = await inspectTarget(targetId, exec.signal)
-      assertNotSubagent(inspection.meta, targetId)
+      if (!targetRef.subagent) assertNotSubagent(inspection.meta, targetId)
       await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
       const archived = archivedSet().has(targetId)
       const startedAt = Date.now()
@@ -2569,13 +2750,15 @@ export function apply(ctx, config = {}) {
       async execute(args, exec) {
         const input = args !== null && typeof args === 'object' ? args : {}
         const caller = callerSession(exec, 'session_cancel_sleep')
-        const targetId = typeof input.session_id === 'string' ? input.session_id.trim() : ''
-        if (targetId.length === 0) throw new Error('session_id must not be empty: pass the sleeping session id.')
+        const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+        if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the sleeping session id.')
+        const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_cancel_sleep')
+        const targetId = targetRef.id
         if (targetId === caller.id) {
           throw new Error("Cannot cancel the caller's own sleep: a sleeping session cannot issue tool calls.")
         }
         const inspection = await inspectTarget(targetId, exec.signal)
-        assertNotSubagent(inspection.meta, targetId)
+        if (!targetRef.subagent) assertNotSubagent(inspection.meta, targetId)
         await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
         const events = Array.isArray(inspection.events) ? inspection.events : []
         const title = titleFromEvents(events)
@@ -2698,14 +2881,16 @@ export function apply(ctx, config = {}) {
       async execute(args, exec) {
         const input = args !== null && typeof args === 'object' ? args : {}
         const caller = callerSession(exec, 'session_cancel_wait')
-        const targetId = typeof input.session_id === 'string' ? input.session_id.trim() : ''
-        if (targetId.length === 0) throw new Error('session_id must not be empty: pass the blocked session id.')
+        const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+        if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the blocked session id.')
+        const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_cancel_wait')
+        const targetId = targetRef.id
         if (targetId === caller.id) {
           throw new Error("Cannot cancel the caller's own wait: a blocked session cannot issue tool calls.")
         }
         const kind = typeof input.kind === 'string' ? input.kind.trim() : ''
         const inspection = await inspectTarget(targetId, exec.signal)
-        assertNotSubagent(inspection.meta, targetId)
+        if (!targetRef.subagent) assertNotSubagent(inspection.meta, targetId)
         await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
         const title = titleFromEvents(Array.isArray(inspection.events) ? inspection.events : [])
         const control = waitCtx.waitControl
@@ -2800,13 +2985,15 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_archive')
-      const targetId = typeof input.session_id === 'string' ? input.session_id.trim() : ''
-      if (targetId.length === 0) throw new Error('session_id must not be empty: pass the session id to archive.')
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session id to archive.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_archive')
+      const targetId = targetRef.id
       if (targetId === caller.id) throw new Error('Cannot archive the caller itself.')
       const found = await inspectOrSummary(targetId, exec.signal)
       const header = found.inspection?.meta ?? { cwd: found.summary?.cwd, origin: found.summary?.origin }
       const title = found.inspection === undefined ? undefined : titleFromEvents(found.inspection.events ?? [])
-      assertNotSubagent(header, targetId)
+      if (!targetRef.subagent) assertNotSubagent(header, targetId)
       await assertScopeIn(caller, targetId, header.cwd, await resolveWorkspaceArg(input))
       if (archivedSet().has(targetId)) {
         return { ok: true, sessionId: targetId, ...(title === undefined ? {} : { title }), alreadyArchived: true }
@@ -2884,16 +3071,18 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_fork')
-      const sourceId = typeof input.session_id === 'string' && input.session_id.trim().length > 0
-        ? input.session_id.trim()
-        : caller.id
+      const rawSource = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      const sourceRef = rawSource.length > 0
+        ? await resolveSessionRef(rawSource, exec.signal, 'session_fork')
+        : undefined
+      const sourceId = sourceRef === undefined ? caller.id : sourceRef.id
       if (sourceId === caller.id) {
         if (caller.header?.origin === 'subagent') {
           throw new Error('The caller is a subagent session and cannot be forked into an ordinary session; call session_fork from a root session.')
         }
       } else {
         const inspection = await inspectTarget(sourceId, exec.signal)
-        assertNotSubagent(inspection.meta, sourceId)
+        if (sourceRef === undefined || !sourceRef.subagent) assertNotSubagent(inspection.meta, sourceId)
         await assertScopeIn(caller, sourceId, inspection.meta.cwd, await resolveWorkspaceArg(input))
         if (archivedSet().has(sourceId)) throw new Error(`Session ${sourceId} is archived; unarchive it before copying.`)
       }
@@ -2973,8 +3162,10 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_move')
-      const sourceId = typeof input.session_id === 'string' ? input.session_id.trim() : ''
-      if (sourceId.length === 0) throw new Error('session_id must not be empty: pass the session id to move.')
+      const rawSource = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawSource.length === 0) throw new Error('session_id must not be empty: pass the session id to move.')
+      const sourceRef = await resolveSessionRef(rawSource, exec.signal, 'session_move')
+      const sourceId = sourceRef.id
       if (sourceId === caller.id) throw new Error('Cannot move the caller itself: it is running this turn.')
       const target = await resolveWorkspaceArg(input)
       if (target === undefined) {
@@ -2982,7 +3173,7 @@ export function apply(ctx, config = {}) {
       }
 
       const inspection = await inspectTarget(sourceId, exec.signal)
-      assertNotSubagent(inspection.meta, sourceId)
+      if (!sourceRef.subagent) assertNotSubagent(inspection.meta, sourceId)
       const sourceHeader = inspection.meta
       const owner = ownerOf(sourceId)
       if (archivedSet().has(sourceId)) throw new Error(`Session ${sourceId} is archived; unarchive it before moving.`)

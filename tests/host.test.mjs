@@ -364,20 +364,20 @@ test('session_list skips archived and subagent sessions and honours active', asy
   h.state.titles.set('session-source', 'Source title')
 
   const list = h.tools.get('session_list')
-  const all = await list.execute({}, h.exec)
+  const all = await list.execute({ description: 'test',}, h.exec)
   const ids = all.sessions.map((row) => row.sessionId)
   assert.deepEqual(ids, ['session-running', 'session-source'])
   assert.equal(all.sessions[1].title, 'Source title')
   assert.equal(all.sessions[1].workspace, 'Demo')
   assert.equal(all.sessions[1].self, false)
 
-  const running = await list.execute({ active: true }, h.exec)
+  const running = await list.execute({ description: 'test', active: true }, h.exec)
   assert.deepEqual(running.sessions.map((row) => row.sessionId), ['session-running'])
 
-  const withSubagents = await list.execute({ include_subagents: true }, h.exec)
+  const withSubagents = await list.execute({ description: 'test', include_subagents: true }, h.exec)
   assert.ok(withSubagents.sessions.some((row) => row.sessionId === 'session-sub'))
 
-  const other = await list.execute({ workspace: 'Other' }, h.exec)
+  const other = await list.execute({ description: 'test', workspace: 'Other' }, h.exec)
   assert.deepEqual(other.sessions, [])
 })
 
@@ -385,7 +385,7 @@ test('session_search finds matches in the requested bucket', async () => {
   const h = harness()
   const search = h.tools.get('session_search')
 
-  const context = await search.execute({ pattern: 'hello', mode: 'context' }, h.exec)
+  const context = await search.execute({ description: 'test', pattern: 'hello', mode: 'context' }, h.exec)
   assert.equal(context.total, 1)
   assert.equal(context.sessions.length, 1)
   assert.equal(context.sessions[0].sessionId, 'session-source')
@@ -395,13 +395,13 @@ test('session_search finds matches in the requested bucket', async () => {
   assert.equal(match.role, 'assistant')
   assert.equal(match.match, 'hello')
 
-  const title = await search.execute({ pattern: 'source title', mode: 'title' }, h.exec)
+  const title = await search.execute({ description: 'test', pattern: 'source title', mode: 'title' }, h.exec)
   assert.equal(title.total, 1)
   assert.equal(title.sessions[0].matches[0].type, 'session/title')
 
-  const user = await search.execute({ pattern: 'hi', mode: 'user_input' }, h.exec)
+  const user = await search.execute({ description: 'test', pattern: 'hi', mode: 'user_input' }, h.exec)
   assert.equal(user.total, 1)
-  const thinking = await search.execute({ pattern: 'hi', mode: 'thinking' }, h.exec)
+  const thinking = await search.execute({ description: 'test', pattern: 'hi', mode: 'thinking' }, h.exec)
   assert.equal(thinking.total, 0)
   assert.deepEqual(thinking.sessions, [])
 })
@@ -415,11 +415,11 @@ test('session_search separates injected context from peer messages', async () =>
   ]
   h.addSession('session-source', { events })
   const search = h.tools.get('session_search')
-  const user = await search.execute({ pattern: 'ping', mode: 'user_input' }, h.exec)
+  const user = await search.execute({ description: 'test', pattern: 'ping', mode: 'user_input' }, h.exec)
   assert.deepEqual(user.sessions[0].matches.map((match) => match.snippet), ['human ping'])
-  const inject = await search.execute({ pattern: 'ping', mode: 'context_inject' }, h.exec)
+  const inject = await search.execute({ description: 'test', pattern: 'ping', mode: 'context_inject' }, h.exec)
   assert.deepEqual(inject.sessions[0].matches.map((match) => match.snippet), ['injected ping'])
-  const peer = await search.execute({ pattern: 'ping', mode: 'non_user_input' }, h.exec)
+  const peer = await search.execute({ description: 'test', pattern: 'ping', mode: 'non_user_input' }, h.exec)
   assert.deepEqual(peer.sessions[0].matches.map((match) => match.snippet), ['peer ping'])
 })
 
@@ -433,22 +433,22 @@ test('session_search groups matches per session and keeps total under limit', as
   ] })
   const search = h.tools.get('session_search')
 
-  const all = await search.execute({ pattern: 'a', mode: 'context' }, h.exec)
+  const all = await search.execute({ description: 'test', pattern: 'a', mode: 'context' }, h.exec)
   assert.equal(all.sessions.length, 2, 'one node per session with matches')
   assert.ok(all.sessions.every((node) => node.matches.length > 0))
   assert.equal(all.total, 5)
 
-  const bounded = await search.execute({ pattern: 'a', mode: 'context', limit: 1 }, h.exec)
+  const bounded = await search.execute({ description: 'test', pattern: 'a', mode: 'context', limit: 1 }, h.exec)
   assert.equal(bounded.returned, 1)
   assert.equal(bounded.truncated, true)
   assert.equal(bounded.total, 5, 'total counts every match, not just the returned ones')
   assert.equal(bounded.sessions.reduce((sum, node) => sum + node.matches.length, 0), 1)
 
-  const everything = await search.execute({ pattern: 'a', mode: 'context', limit: { s: 0, e: -1 } }, h.exec)
+  const everything = await search.execute({ description: 'test', pattern: 'a', mode: 'context', limit: { s: 0, e: -1 } }, h.exec)
   assert.equal(everything.returned, 5)
   assert.deepEqual(everything.range, { start: 0, end: 4 })
 
-  const tail = await search.execute({ pattern: 'a', mode: 'context', limit: { s: -2 } }, h.exec)
+  const tail = await search.execute({ description: 'test', pattern: 'a', mode: 'context', limit: { s: -2 } }, h.exec)
   assert.equal(tail.returned, 2)
   assert.deepEqual(tail.sessions.map((node) => node.sessionId), ['session-other'])
   assert.equal(tail.total, 5, 'a slice never changes total')
@@ -457,32 +457,32 @@ test('session_search groups matches per session and keeps total under limit', as
 test('session_search session_log covers every event type and reports bounds', async () => {
   const h = harness()
   const search = h.tools.get('session_search')
-  const log = await search.execute({ pattern: 'turn/start', mode: 'session_log' }, h.exec)
+  const log = await search.execute({ description: 'test', pattern: 'turn/start', mode: 'session_log' }, h.exec)
   assert.equal(log.total, 1)
 
-  const bounded = await search.execute({ pattern: '.', mode: 'session_log', limit: 2 }, h.exec)
+  const bounded = await search.execute({ description: 'test', pattern: '.', mode: 'session_log', limit: 2 }, h.exec)
   assert.equal(bounded.returned, 2)
   assert.ok(bounded.total > bounded.returned)
   assert.equal(bounded.truncated, true)
   assert.equal(bounded.scanned, 1)
 
-  await assert.rejects(() => search.execute({ pattern: '([' }, h.exec), /Invalid regular expression/)
-  await assert.rejects(() => search.execute({ pattern: '' }, h.exec), /non-empty regular expression/)
+  await assert.rejects(() => search.execute({ description: 'test', pattern: '([' }, h.exec), /Invalid regular expression/)
+  await assert.rejects(() => search.execute({ description: 'test', pattern: '' }, h.exec), /non-empty regular expression/)
 })
 
 test('session_search skips archived sessions unless asked', async () => {
   const h = harness({ archived: ['session-archived'] })
   h.addSession('session-archived', { events: [{ type: 'session/title', seq: 1, data: { title: 'archived marker' } }] })
   const search = h.tools.get('session_search')
-  const skipped = await search.execute({ pattern: 'archived marker', mode: 'title' }, h.exec)
+  const skipped = await search.execute({ description: 'test', pattern: 'archived marker', mode: 'title' }, h.exec)
   assert.equal(skipped.total, 0)
-  const included = await search.execute({ pattern: 'archived marker', mode: 'title', include_archived: true }, h.exec)
+  const included = await search.execute({ description: 'test', pattern: 'archived marker', mode: 'title', include_archived: true }, h.exec)
   assert.equal(included.total, 1)
 })
 
 test('session_send prefixes the sender and delivers to an idle target', async () => {
   const h = harness()
-  const result = await h.tools.get('session_send').execute({ session_id: 'session-source', text: 'ping' }, h.exec)
+  const result = await h.tools.get('session_send').execute({ description: 'test', session_id: 'session-source', text: 'ping' }, h.exec)
   assert.equal(h.state.delivered.length, 1, 'one plugin message must be pushed')
   const { id, mode, message } = h.state.delivered[0]
   assert.equal(id, 'session-source')
@@ -500,7 +500,7 @@ test('session_send prefixes the sender and delivers to an idle target', async ()
 test('session_send can address the caller itself without waiting', async () => {
   const h = harness()
   h.state.agents.set(SELF_ID, h.agentFor(SELF_ID, 'running'))
-  await h.tools.get('session_send').execute({ session_id: SELF_ID, text: 'note' }, h.exec)
+  await h.tools.get('session_send').execute({ description: 'test', session_id: SELF_ID, text: 'note' }, h.exec)
   const delivered = h.state.delivered[0]
   assert.equal(delivered.message.content[0].text, 'note', 'self messages carry no sender prefix')
   assert.equal(delivered.message.source.senderSessionId, SELF_ID)
@@ -512,11 +512,11 @@ test('session_send refuses another workspace and archived targets', async () => 
   h.addSession('session-archived')
 
   await assert.rejects(
-    () => h.tools.get('session_send').execute({ session_id: 'session-foreign', text: 'x' }, h.exec),
+    () => h.tools.get('session_send').execute({ description: 'test', session_id: 'session-foreign', text: 'x' }, h.exec),
     /another workspace/
   )
   await assert.rejects(
-    () => h.tools.get('session_send').execute({ session_id: 'session-archived', text: 'x' }, h.exec),
+    () => h.tools.get('session_send').execute({ description: 'test', session_id: 'session-archived', text: 'x' }, h.exec),
     /is archived/
   )
   assert.equal(h.state.delivered.length, 0)
@@ -526,7 +526,7 @@ test('session_send delivers to a running target without waiting for its turn', a
   const h = harness({ config: { waitTimeoutMs: 1000 } })
   h.state.agents.set('session-source', h.agentFor('session-source', 'running'))
   const started = Date.now()
-  const result = await h.tools.get('session_send').execute({ session_id: 'session-source', text: 'later' }, h.exec)
+  const result = await h.tools.get('session_send').execute({ description: 'test', session_id: 'session-source', text: 'later' }, h.exec)
   assert.ok(Date.now() - started < 900, 'sending must only wait for inbox acceptance')
   assert.equal(result.delivery, 'queue')
   assert.equal(result.messageId, h.state.delivered[0].message.id)
@@ -536,10 +536,10 @@ test('session_send delivers to a running target without waiting for its turn', a
 test('session_wait refuses self and returns immediately for an idle target', async () => {
   const h = harness()
   await assert.rejects(
-    () => h.tools.get('session_wait').execute({ session_id: SELF_ID }, h.exec),
+    () => h.tools.get('session_wait').execute({ description: 'test', session_id: SELF_ID }, h.exec),
     /Cannot wait for the caller itself/
   )
-  const result = await h.tools.get('session_wait').execute({ session_id: 'session-source' }, h.exec)
+  const result = await h.tools.get('session_wait').execute({ description: 'test', session_id: 'session-source' }, h.exec)
   assert.equal(result.produced, false)
   assert.equal(result.timedOut, false)
   assert.deepEqual(result.messages, [])
@@ -558,7 +558,7 @@ test('session_wait returns the assistant text produced by the finished turn', as
     source.events.push({ type: 'turn/end', seq: source.events.length, time: 2001, data: { turn: 2, reason: { kind: 'completed' } } })
     h.state.agents.set('session-source', { id: 'session-source', status: 'idle' })
   }, 50)
-  const result = await h.tools.get('session_wait').execute({ session_id: 'session-source' }, h.exec)
+  const result = await h.tools.get('session_wait').execute({ description: 'test', session_id: 'session-source' }, h.exec)
   assert.equal(result.produced, true)
   assert.equal(result.timedOut, false)
   assert.deepEqual(result.messages, [{ role: 'assistant', text: 'answer' }])
@@ -568,7 +568,7 @@ test('session_wait returns the assistant text produced by the finished turn', as
 test('session_wait sees a reply that finished between send and wait', async () => {
   const h = harness()
   const source = h.addSession('session-source')
-  await h.tools.get('session_send').execute({ session_id: 'session-source', text: 'go' }, h.exec)
+  await h.tools.get('session_send').execute({ description: 'test', session_id: 'session-source', text: 'go' }, h.exec)
   // The target answered before the wait began; a strict wait-entry baseline
   // would miss it.
   source.events.push({
@@ -579,22 +579,22 @@ test('session_wait sees a reply that finished between send and wait', async () =
   })
   source.events.push({ type: 'turn/end', seq: source.events.length, time: 2001, data: { turn: 2, reason: { kind: 'completed' } } })
 
-  const result = await h.tools.get('session_wait').execute({ session_id: 'session-source' }, h.exec)
+  const result = await h.tools.get('session_wait').execute({ description: 'test', session_id: 'session-source' }, h.exec)
   assert.equal(result.produced, true)
   assert.deepEqual(result.messages, [{ role: 'assistant', text: 'fast answer' }])
 
   // The handshake marker is consumed, so a second wait does not replay it.
-  const again = await h.tools.get('session_wait').execute({ session_id: 'session-source' }, h.exec)
+  const again = await h.tools.get('session_wait').execute({ description: 'test', session_id: 'session-source' }, h.exec)
   assert.equal(again.produced, false)
 })
 
 test('session_fork defaults to the caller and forwards an explicit boundary', async () => {
   const h = harness()
-  const self = await h.tools.get('session_fork').execute({}, h.exec)
+  const self = await h.tools.get('session_fork').execute({ description: 'test',}, h.exec)
   assert.deepEqual(h.state.calls.find((call) => call.kind === 'fork').request, { sessionId: SELF_ID })
   assert.equal(self.sessionId, 'session-forked')
 
-  await h.tools.get('session_fork').execute({ session_id: 'session-source', at_seq: 3 }, h.exec)
+  await h.tools.get('session_fork').execute({ description: 'test', session_id: 'session-source', at_seq: 3 }, h.exec)
   assert.deepEqual(h.state.calls.filter((call) => call.kind === 'fork')[1].request, { sessionId: 'session-source', atSeq: 3 })
 })
 
@@ -603,29 +603,29 @@ test('session_fork rejects bad boundaries, subagent sources, and archived source
   h.addSession('session-sub', { meta: { origin: 'subagent' } })
   h.addSession('session-archived')
 
-  await assert.rejects(() => h.tools.get('session_fork').execute({ at_seq: -1 }, h.exec), /at_seq/)
-  await assert.rejects(() => h.tools.get('session_fork').execute({ session_id: 'session-sub' }, h.exec), /subagent session/)
-  await assert.rejects(() => h.tools.get('session_fork').execute({ session_id: 'session-archived' }, h.exec), /is archived/)
+  await assert.rejects(() => h.tools.get('session_fork').execute({ description: 'test', at_seq: -1 }, h.exec), /at_seq/)
+  await assert.rejects(() => h.tools.get('session_fork').execute({ description: 'test', session_id: 'session-sub' }, h.exec), /subagent session/)
+  await assert.rejects(() => h.tools.get('session_fork').execute({ description: 'test', session_id: 'session-archived' }, h.exec), /is archived/)
   assert.equal(h.state.calls.filter((call) => call.kind === 'fork').length, 0)
 })
 
 test('session_archive archives an idle target and short-circuits when already archived', async () => {
   const h = harness()
-  const result = await h.tools.get('session_archive').execute({ session_id: 'session-source' }, h.exec)
+  const result = await h.tools.get('session_archive').execute({ description: 'test', session_id: 'session-source' }, h.exec)
   assert.equal(result.alreadyArchived, false)
   assert.equal(result.title, 'session-source title')
   const archive = h.state.calls.find((call) => call.kind === 'archive')
   assert.equal(archive.id, 'session-source')
   assert.deepEqual(archive.options, {})
 
-  const again = await h.tools.get('session_archive').execute({ session_id: 'session-source' }, h.exec)
+  const again = await h.tools.get('session_archive').execute({ description: 'test', session_id: 'session-source' }, h.exec)
   assert.equal(again.alreadyArchived, true)
   assert.equal(h.state.calls.filter((call) => call.kind === 'archive').length, 1)
 })
 
 test('session_archive retries with stopActivity for a still-active session', async () => {
   const h = harness({ archiveThrowsActive: true })
-  const result = await h.tools.get('session_archive').execute({ session_id: 'session-source' }, h.exec)
+  const result = await h.tools.get('session_archive').execute({ description: 'test', session_id: 'session-source' }, h.exec)
   assert.equal(result.stoppedActivity, true)
   const calls = h.state.calls.filter((call) => call.kind === 'archive')
   assert.equal(calls.length, 2)
@@ -635,8 +635,8 @@ test('session_archive retries with stopActivity for a still-active session', asy
 test('session_archive refuses the caller itself and subagent sessions', async () => {
   const h = harness()
   h.addSession('session-sub', { meta: { origin: 'subagent' } })
-  await assert.rejects(() => h.tools.get('session_archive').execute({ session_id: SELF_ID }, h.exec), /Cannot archive the caller itself/)
-  await assert.rejects(() => h.tools.get('session_archive').execute({ session_id: 'session-sub' }, h.exec), /subagent session/)
+  await assert.rejects(() => h.tools.get('session_archive').execute({ description: 'test', session_id: SELF_ID }, h.exec), /Cannot archive the caller itself/)
+  await assert.rejects(() => h.tools.get('session_archive').execute({ description: 'test', session_id: 'session-sub' }, h.exec), /subagent session/)
 })
 
 test('session_move re-accounts a session whose cwd already matches the target', async () => {
@@ -653,7 +653,7 @@ test('session_move re-accounts a session whose cwd already matches the target', 
       h.state.calls.push({ kind: 'detach', workspace: this.id, id })
     }
   })
-  const result = await h.tools.get('session_move').execute({ session_id: 'session-source', workspace: 'Demo copy' }, h.exec)
+  const result = await h.tools.get('session_move').execute({ description: 'test', session_id: 'session-source', workspace: 'Demo copy' }, h.exec)
   assert.equal(result.rehomed, false)
   assert.equal(result.sessionId, 'session-source')
   assert.deepEqual(h.state.calls.filter((call) => call.kind === 'detach').map((call) => call.workspace), ['ws-demo'])
@@ -662,7 +662,7 @@ test('session_move re-accounts a session whose cwd already matches the target', 
 
 test('session_move re-homes a session into a different directory and archives the source', async () => {
   const h = harness()
-  const result = await h.tools.get('session_move').execute({ session_id: 'session-source', workspace: 'Other' }, h.exec)
+  const result = await h.tools.get('session_move').execute({ description: 'test', session_id: 'session-source', workspace: 'Other' }, h.exec)
   assert.equal(result.rehomed, true)
   assert.equal(result.previousSessionId, 'session-source')
   assert.match(result.sessionId, /^session-[0-9a-f-]{36}$/)
@@ -682,7 +682,7 @@ test('session_move re-homes a session into a different directory and archives th
 
 test('workspace_list reports paths, counts, and the caller workspace', async () => {
   const h = harness()
-  const result = await h.tools.get('workspace_list').execute({}, h.exec)
+  const result = await h.tools.get('workspace_list').execute({ description: 'test',}, h.exec)
   assert.equal(result.total, 2)
   const demo = result.workspaces.find((workspace) => workspace.id === 'ws-demo')
   assert.equal(demo.title, 'Demo')
@@ -698,7 +698,7 @@ test('workspace_list reports paths, counts, and the caller workspace', async () 
 test('session_archive can hide a Session whose log cannot be inspected', async () => {
   const h = harness()
   h.state.inspected.delete('session-source')
-  const result = await h.tools.get('session_archive').execute({ session_id: 'session-source' }, h.exec)
+  const result = await h.tools.get('session_archive').execute({ description: 'test', session_id: 'session-source' }, h.exec)
   assert.equal(result.alreadyArchived, false)
   assert.equal(h.state.calls.filter((call) => call.kind === 'archive').length, 1)
 })
@@ -713,7 +713,7 @@ test('session_move rewrites backend delivery markers to the new Session id', asy
     data: { sessionId: 'session-source', sessionFormatVersion: 4, throughSeq: 4 }
   })
   h.addSession('session-source', { events })
-  const result = await h.tools.get('session_move').execute({ session_id: 'session-source', workspace: 'Other' }, h.exec)
+  const result = await h.tools.get('session_move').execute({ description: 'test', session_id: 'session-source', workspace: 'Other' }, h.exec)
   const handle = h.state.persisted[0]
   const marker = handle.events.find((event) => event.type === 'session-log-deepseek/delivery-accepted')
   assert.ok(marker, 'the marker must survive the copy')
@@ -728,15 +728,15 @@ test('session_move refuses self, unknown workspaces, and cross-workspace pulls b
   h.workspaces[1].sessionIds.push('session-foreign')
 
   await assert.rejects(
-    () => h.tools.get('session_move').execute({ session_id: SELF_ID, workspace: 'Other' }, h.exec),
+    () => h.tools.get('session_move').execute({ description: 'test', session_id: SELF_ID, workspace: 'Other' }, h.exec),
     /Cannot move the caller itself/
   )
   await assert.rejects(
-    () => h.tools.get('session_move').execute({ session_id: 'session-source', workspace: 'Nope' }, h.exec),
+    () => h.tools.get('session_move').execute({ description: 'test', session_id: 'session-source', workspace: 'Nope' }, h.exec),
     /not found\. Available:/
   )
   await assert.rejects(
-    () => h.tools.get('session_move').execute({ session_id: 'session-foreign', workspace: 'Demo' }, h.exec),
+    () => h.tools.get('session_move').execute({ description: 'test', session_id: 'session-foreign', workspace: 'Demo' }, h.exec),
     /another workspace/
   )
 })
@@ -745,13 +745,13 @@ test('non-full-access callers need one approval per write', async () => {
   const h = harness({ mode: 'workspace-write' })
   h.state.approvalOutcome = 'rejected'
   await assert.rejects(
-    () => h.tools.get('session_send').execute({ session_id: 'session-source', text: 'secret' }, h.exec),
+    () => h.tools.get('session_send').execute({ description: 'test', session_id: 'session-source', text: 'secret' }, h.exec),
     /Not approved/
   )
   assert.equal(h.state.delivered.length, 0, 'a rejected write must not happen')
 
   h.state.approvalOutcome = 'allowed-once'
-  const result = await h.tools.get('session_send').execute({ session_id: 'session-source', text: 'secret' }, h.exec)
+  const result = await h.tools.get('session_send').execute({ description: 'test', session_id: 'session-source', text: 'secret' }, h.exec)
   assert.equal(result.ok, true)
   const approvals = h.state.calls.filter((call) => call.kind === 'approval')
   assert.equal(approvals.length, 2)
@@ -761,22 +761,22 @@ test('non-full-access callers need one approval per write', async () => {
 
   // Sending to yourself never leaves the Session, so it asks for nothing.
   const before = h.state.calls.filter((call) => call.kind === 'approval').length
-  await h.tools.get('session_send').execute({ session_id: SELF_ID, text: 'note' }, h.exec)
+  await h.tools.get('session_send').execute({ description: 'test', session_id: SELF_ID, text: 'note' }, h.exec)
   assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, before)
 })
 
 test('full-access callers write without approval', async () => {
   const h = harness()
-  await h.tools.get('session_archive').execute({ session_id: 'session-source' }, h.exec)
-  await h.tools.get('session_fork').execute({}, h.exec)
+  await h.tools.get('session_archive').execute({ description: 'test', session_id: 'session-source' }, h.exec)
+  await h.tools.get('session_fork').execute({ description: 'test',}, h.exec)
   assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0)
 })
 
 test('archive, fork, and move each ask exactly once for a confined caller', async () => {
   for (const [tool, args] of [
-    ['session_archive', { session_id: 'session-source' }],
-    ['session_fork', { session_id: 'session-source' }],
-    ['session_move', { session_id: 'session-source', workspace: 'Other' }]
+    ['session_archive', { description: 'test', session_id: 'session-source' }],
+    ['session_fork', { description: 'test', session_id: 'session-source' }],
+    ['session_move', { description: 'test', session_id: 'session-source', workspace: 'Other' }]
   ]) {
     const h = harness({ mode: 'read-only' })
     const result = await h.tools.get(tool).execute(args, h.exec)
@@ -787,9 +787,52 @@ test('archive, fork, and move each ask exactly once for a confined caller', asyn
   }
 })
 
+test('every tool requires a non-empty audit description', async () => {
+  const h = harness({
+    sleepControl: { active: () => [], cancel: () => 0, cancelAll: () => 0 },
+    waitControl: { active: () => [], cancel: () => 0 }
+  })
+  assert.ok(h.tools.size >= 13, 'all Session tools are registered')
+  for (const [name, tool] of h.tools) {
+    await assert.rejects(() => tool.execute({}, h.exec), /description is required/, name)
+    await assert.rejects(() => tool.execute({ description: '   ' }, h.exec), /description is required/, name)
+  }
+})
+
+test('the audit description rejects line breaks and oversized text', async () => {
+  const h = harness()
+  const list = h.tools.get('session_list')
+  await assert.rejects(
+    () => list.execute({ description: 'first line\nsecond line' }, h.exec),
+    /must not contain control characters/
+  )
+  await assert.rejects(
+    () => list.execute({ description: 'x'.repeat(501) }, h.exec),
+    /at most 500 characters/
+  )
+})
+
+test('the audit description is mirrored into the result and the approval card', async () => {
+  const h = harness()
+  const listed = await h.tools.get('session_list').execute({ description: 'find the rotation target', limit: 1 }, h.exec)
+  assert.equal(listed.purpose, 'find the rotation target')
+
+  const confined = harness({ mode: 'workspace-write' })
+  const archived = await confined.tools.get('session_archive').execute(
+    { description: 'retire the stale copy', session_id: 'session-source' },
+    confined.exec
+  )
+  assert.equal(archived.purpose, 'retire the stale copy')
+  const approval = confined.state.calls.find((call) => call.kind === 'approval')
+  assert.ok(approval, 'a confined write asks once')
+  assert.match(approval.request.reason, /retire the stale copy/)
+  assert.match(approval.request.displayReason.en, /Purpose: retire the stale copy/)
+  assert.match(approval.request.displayReason.zh, /目的：retire the stale copy/)
+})
+
 test('session_create inherits workspace, preset, permission, and model', async () => {
   const h = harness()
-  const result = await h.tools.get('session_create').execute({}, h.exec)
+  const result = await h.tools.get('session_create').execute({ description: 'test',}, h.exec)
   assert.deepEqual(h.state.calls.find((call) => call.kind === 'create').request, {
     workspaceId: 'ws-demo',
     agentPreset: 'standard'
@@ -803,7 +846,7 @@ test('session_create inherits workspace, preset, permission, and model', async (
 
 test('session_create honours an explicit workspace, lower permission, preset, and model', async () => {
   const h = harness()
-  const result = await h.tools.get('session_create').execute({
+  const result = await h.tools.get('session_create').execute({ description: 'test',
     workspace: 'Other',
     permission: 'read-only',
     agent_preset: 'plan',
@@ -830,11 +873,11 @@ test('session_create honours an explicit workspace, lower permission, preset, an
 test('session_create refuses a permission above the caller and unknown modes', async () => {
   const h = harness({ mode: 'workspace-write' })
   await assert.rejects(
-    () => h.tools.get('session_create').execute({ permission: 'danger-full-access' }, h.exec),
+    () => h.tools.get('session_create').execute({ description: 'test', permission: 'danger-full-access' }, h.exec),
     /Cannot create a session with more permission/
   )
   await assert.rejects(
-    () => h.tools.get('session_create').execute({ permission: 'root' }, h.exec),
+    () => h.tools.get('session_create').execute({ description: 'test', permission: 'root' }, h.exec),
     /permission must be one of/
   )
   assert.equal(h.state.calls.filter((call) => call.kind === 'create').length, 0)
@@ -842,7 +885,7 @@ test('session_create refuses a permission above the caller and unknown modes', a
 
 test('session_create never silently grants the deployment default', async () => {
   const h = harness({ mode: 'read-only' })
-  const result = await h.tools.get('session_create').execute({}, h.exec)
+  const result = await h.tools.get('session_create').execute({ description: 'test',}, h.exec)
   assert.equal(result.permission, 'read-only')
   const live = h.state.live.get('session-new')
   assert.deepEqual(live.appended.find((event) => event.type === 'sandbox/mode').data, { mode: 'read-only' })
@@ -850,7 +893,7 @@ test('session_create never silently grants the deployment default', async () => 
 
 test('session_create sends the first message after creating', async () => {
   const h = harness()
-  const result = await h.tools.get('session_create').execute({ text: 'hello there' }, h.exec)
+  const result = await h.tools.get('session_create').execute({ description: 'test', text: 'hello there' }, h.exec)
   assert.equal(h.state.delivered.length, 1, 'the first message must be delivered')
   const delivered = h.state.delivered[0]
   assert.equal(delivered.id, 'session-new')
@@ -863,7 +906,7 @@ test('session_create sends the first message after creating', async () => {
 
 test('session_create applies a requested title and reports it', async () => {
   const h = harness()
-  const result = await h.tools.get('session_create').execute({ title: 'Named Session' }, h.exec)
+  const result = await h.tools.get('session_create').execute({ description: 'test', title: 'Named Session' }, h.exec)
   const rename = h.state.calls.find((call) => call.kind === 'rename')
   assert.ok(rename, 'the title must be applied')
   assert.equal(rename.request.sessionId, 'session-new')
@@ -875,7 +918,7 @@ test('session_create applies a requested title and reports it', async () => {
 test('session_create pre-sets the title even when a title already exists', async () => {
   const h = harness()
   h.state.titles.set('session-new', 'Existing Title')
-  const result = await h.tools.get('session_create').execute({ title: 'Pre-set Title' }, h.exec)
+  const result = await h.tools.get('session_create').execute({ description: 'test', title: 'Pre-set Title' }, h.exec)
   const rename = h.state.calls.find((call) => call.kind === 'rename')
   assert.ok(rename, 'the title must be applied')
   assert.equal(rename.request.title, 'Pre-set Title')
@@ -885,7 +928,7 @@ test('session_create pre-sets the title even when a title already exists', async
 
 test('session_create without a title never renames', async () => {
   const h = harness()
-  const result = await h.tools.get('session_create').execute({}, h.exec)
+  const result = await h.tools.get('session_create').execute({ description: 'test',}, h.exec)
   assert.equal(h.state.calls.some((call) => call.kind === 'rename'), false)
   assert.equal(result.titleApplied, false)
   assert.equal(result.title, undefined)
@@ -895,7 +938,7 @@ test('session_title renames an existing session and reports the previous title',
   const h = harness()
   h.addSession('session-source')
   h.state.titles.set('session-source', 'Old Title')
-  const result = await h.tools.get('session_title').execute({ session_id: 'session-source', title: 'New Title' }, h.exec)
+  const result = await h.tools.get('session_title').execute({ description: 'test', session_id: 'session-source', title: 'New Title' }, h.exec)
   const rename = h.state.calls.find((call) => call.kind === 'rename')
   assert.ok(rename, 'rename must be called')
   assert.deepEqual(rename.request, { sessionId: 'session-source', title: 'New Title' })
@@ -908,7 +951,7 @@ test('session_title rejects an empty title and asks a confined caller', async ()
   const h = harness()
   h.addSession('session-source')
   await assert.rejects(
-    () => h.tools.get('session_title').execute({ session_id: 'session-source', title: '   ' }, h.exec),
+    () => h.tools.get('session_title').execute({ description: 'test', session_id: 'session-source', title: '   ' }, h.exec),
     /title must not be empty/
   )
   assert.equal(h.state.calls.some((call) => call.kind === 'rename'), false)
@@ -917,7 +960,7 @@ test('session_title rejects an empty title and asks a confined caller', async ()
   confined.addSession('session-source')
   confined.state.approvalOutcome = 'rejected'
   await assert.rejects(
-    () => confined.tools.get('session_title').execute({ session_id: 'session-source', title: 'X' }, confined.exec),
+    () => confined.tools.get('session_title').execute({ description: 'test', session_id: 'session-source', title: 'X' }, confined.exec),
     /Not approved/
   )
   assert.equal(confined.state.calls.filter((call) => call.kind === 'approval').length, 1)
@@ -926,7 +969,7 @@ test('session_title rejects an empty title and asks a confined caller', async ()
 
 test('session_create always asks a confined caller, even without text', async () => {
   const h = harness({ mode: 'workspace-write' })
-  await h.tools.get('session_create').execute({}, h.exec)
+  await h.tools.get('session_create').execute({ description: 'test',}, h.exec)
   const approvals = h.state.calls.filter((call) => call.kind === 'approval')
   assert.equal(approvals.length, 1)
   assert.equal(approvals[0].request.toolName, 'session_create')
@@ -941,22 +984,22 @@ test('session_exists reports live, archived, corrupt, and missing ids', async ()
   h.state.agents.set('session-source', { id: 'session-source', status: 'running' })
 
   const exists = h.tools.get('session_exists')
-  const live = await exists.execute({ session_id: 'session-source' }, h.exec)
+  const live = await exists.execute({ description: 'test', session_id: 'session-source' }, h.exec)
   assert.equal(live.exists, true)
   assert.equal(live.running, true)
   assert.equal(live.live, true)
   assert.equal(live.readable, true)
   assert.equal(live.title, 'session-source title')
 
-  const archived = await exists.execute({ session_id: 'session-archived' }, h.exec)
+  const archived = await exists.execute({ description: 'test', session_id: 'session-archived' }, h.exec)
   assert.equal(archived.exists, true)
   assert.equal(archived.archived, true)
 
-  const corrupt = await exists.execute({ session_id: 'session-corrupt' }, h.exec)
+  const corrupt = await exists.execute({ description: 'test', session_id: 'session-corrupt' }, h.exec)
   assert.equal(corrupt.exists, true)
   assert.equal(corrupt.readable, false)
 
-  const missing = await exists.execute({ session_id: 'session-nope' }, h.exec)
+  const missing = await exists.execute({ description: 'test', session_id: 'session-nope' }, h.exec)
   assert.equal(missing.exists, false)
   assert.equal(missing.live, false)
 })
@@ -964,7 +1007,7 @@ test('session_exists reports live, archived, corrupt, and missing ids', async ()
 test('session_send refuses an unknown session instead of creating one', async () => {
   const h = harness()
   await assert.rejects(
-    () => h.tools.get('session_send').execute({ session_id: 'session-nope', text: 'x' }, h.exec),
+    () => h.tools.get('session_send').execute({ description: 'test', session_id: 'session-nope', text: 'x' }, h.exec),
     /Session session-.* not found/
   )
   assert.equal(h.state.delivered.length, 0)
@@ -979,7 +1022,7 @@ test('session_send with callback pushes the finished turn into the caller', asyn
       h.state.pushed.push(message)
     }
   })
-  await h.tools.get('session_send').execute({ session_id: 'session-source', text: 'go', callback: true }, h.exec)
+  await h.tools.get('session_send').execute({ description: 'test', session_id: 'session-source', text: 'go', callback: true }, h.exec)
   const messageId = h.state.delivered[0].message.id
   h.emitSession('session-source', {
     type: 'user/message',
@@ -1012,7 +1055,7 @@ test('session_send without callback pushes nothing', async () => {
       h.state.pushed.push(message)
     }
   })
-  await h.tools.get('session_send').execute({ session_id: 'session-source', text: 'go' }, h.exec)
+  await h.tools.get('session_send').execute({ description: 'test', session_id: 'session-source', text: 'go' }, h.exec)
   const messageId = h.state.delivered[0].message.id
   h.emitSession('session-source', {
     type: 'user/message',
@@ -1027,7 +1070,7 @@ test('session_send without callback pushes nothing', async () => {
 test('session_send rejects a callback aimed at the caller itself', async () => {
   const h = harness()
   await assert.rejects(
-    () => h.tools.get('session_send').execute({ session_id: SELF_ID, text: 'x', callback: true }, h.exec),
+    () => h.tools.get('session_send').execute({ description: 'test', session_id: SELF_ID, text: 'x', callback: true }, h.exec),
     /Cannot set a callback on a message to yourself/
   )
   assert.equal(h.state.delivered.length, 0)
@@ -1042,7 +1085,7 @@ test('session_create with callback forwards the first turn', async () => {
       h.state.pushed.push(message)
     }
   })
-  const result = await h.tools.get('session_create').execute({ text: 'hi', callback: true }, h.exec)
+  const result = await h.tools.get('session_create').execute({ description: 'test', text: 'hi', callback: true }, h.exec)
   assert.equal(result.callback, true)
   const messageId = h.state.delivered[0].message.id
   h.emitSession('session-new', {
@@ -1067,7 +1110,7 @@ test('session_create with callback forwards the first turn', async () => {
 test('session_create rejects callback without text', async () => {
   const h = harness()
   await assert.rejects(
-    () => h.tools.get('session_create').execute({ callback: true }, h.exec),
+    () => h.tools.get('session_create').execute({ description: 'test', callback: true }, h.exec),
     /callback requires text/
   )
   assert.equal(h.state.calls.filter((call) => call.kind === 'create').length, 0)
@@ -1094,7 +1137,7 @@ test('session_cancel_sleep cancels the wait stamped with the target session', as
       }
     }
   })
-  const result = await h.tools.get('session_cancel_sleep').execute({ session_id: 'session-source' }, h.exec)
+  const result = await h.tools.get('session_cancel_sleep').execute({ description: 'test', session_id: 'session-source' }, h.exec)
   assert.equal(result.cancelled, true)
   assert.equal(result.sleepId, 'sleep-7')
   assert.equal(result.elapsedMs, 1500)
@@ -1115,7 +1158,7 @@ test('session_cancel_sleep is a no-op when the target is not sleeping', async ()
       cancelAll: () => 0
     }
   })
-  const result = await h.tools.get('session_cancel_sleep').execute({ session_id: 'session-source' }, h.exec)
+  const result = await h.tools.get('session_cancel_sleep').execute({ description: 'test', session_id: 'session-source' }, h.exec)
   assert.equal(result.cancelled, false)
   assert.equal(cancelled.length, 0)
   assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0, 'a no-op needs no grant')
@@ -1143,7 +1186,7 @@ test('session_cancel_sleep correlates an anonymous wait with the open sleep call
     }
   })
   h.addSession('session-source', { events })
-  const result = await h.tools.get('session_cancel_sleep').execute({ session_id: 'session-source' }, h.exec)
+  const result = await h.tools.get('session_cancel_sleep').execute({ description: 'test', session_id: 'session-source' }, h.exec)
   assert.equal(result.cancelled, true)
   assert.equal(result.sleepId, 'sleep-9')
   assert.deepEqual(cancelled, ['sleep-9'])
@@ -1166,7 +1209,7 @@ test('session_cancel_sleep asks a confined caller before cancelling', async () =
   })
   h.state.approvalOutcome = 'rejected'
   await assert.rejects(
-    () => h.tools.get('session_cancel_sleep').execute({ session_id: 'session-source' }, h.exec),
+    () => h.tools.get('session_cancel_sleep').execute({ description: 'test', session_id: 'session-source' }, h.exec),
     /Not approved/
   )
   assert.equal(cancelled.length, 0)
@@ -1193,7 +1236,7 @@ test('session_cancel_wait cancels every wait registered for the target session',
       }
     }
   })
-  const result = await h.tools.get('session_cancel_wait').execute({ session_id: 'session-source' }, h.exec)
+  const result = await h.tools.get('session_cancel_wait').execute({ description: 'test', session_id: 'session-source' }, h.exec)
   assert.equal(result.cancelled, true)
   assert.equal(result.cancelledCount, 2)
   assert.deepEqual(result.waits.map((wait) => wait.id), ['wait-1', 'agent-wait-1'])
@@ -1216,7 +1259,7 @@ test('session_cancel_wait narrows to one kind when asked', async () => {
       }
     }
   })
-  const result = await h.tools.get('session_cancel_wait').execute({ session_id: 'session-source', kind: 'sleep' }, h.exec)
+  const result = await h.tools.get('session_cancel_wait').execute({ description: 'test', session_id: 'session-source', kind: 'sleep' }, h.exec)
   assert.equal(result.cancelled, true)
   assert.equal(result.cancelledCount, 1)
   assert.deepEqual(result.waits.map((wait) => wait.id), ['sleep-1'])
@@ -1234,7 +1277,7 @@ test('session_cancel_wait is a no-op when the target is not waiting', async () =
       }
     }
   })
-  const result = await h.tools.get('session_cancel_wait').execute({ session_id: 'session-source' }, h.exec)
+  const result = await h.tools.get('session_cancel_wait').execute({ description: 'test', session_id: 'session-source' }, h.exec)
   assert.equal(result.cancelled, false)
   assert.equal(result.cancelledCount, 0)
   assert.deepEqual(result.waits, [])
@@ -1245,7 +1288,7 @@ test('session_cancel_wait is a no-op when the target is not waiting', async () =
 test('session_cancel_wait refuses self and asks a confined caller first', async () => {
   const self = harness({ waitControl: { active: () => [], cancel: () => 0 } })
   await assert.rejects(
-    () => self.tools.get('session_cancel_wait').execute({ session_id: SELF_ID }, self.exec),
+    () => self.tools.get('session_cancel_wait').execute({ description: 'test', session_id: SELF_ID }, self.exec),
     /Cannot cancel the caller's own wait/
   )
 
@@ -1262,7 +1305,7 @@ test('session_cancel_wait refuses self and asks a confined caller first', async 
   })
   h.state.approvalOutcome = 'rejected'
   await assert.rejects(
-    () => h.tools.get('session_cancel_wait').execute({ session_id: 'session-source' }, h.exec),
+    () => h.tools.get('session_cancel_wait').execute({ description: 'test', session_id: 'session-source' }, h.exec),
     /Not approved/
   )
   assert.equal(cancels.length, 0)
@@ -1272,7 +1315,7 @@ test('session_cancel_wait refuses self and asks a confined caller first', async 
 test('session_wait publishes itself so the toolbar button can end it', async () => {
   const h = harness({ waitControl: { active: () => [], cancel: () => 0 } })
   h.state.agents.set('session-source', h.agentFor('session-source', 'running'))
-  const pending = h.tools.get('session_wait').execute({ session_id: 'session-source', timeout_ms: 5000 }, h.exec)
+  const pending = h.tools.get('session_wait').execute({ description: 'test', session_id: 'session-source', timeout_ms: 5000 }, h.exec)
   await new Promise((resolve) => setTimeout(resolve, 60))
 
   const provider = h.waitProviders.get('session-wait')
@@ -1293,7 +1336,7 @@ test('session_wait publishes itself so the toolbar button can end it', async () 
 test('session_wait is not published when waitControl is absent', async () => {
   const h = harness()
   assert.equal(h.waitProviders.size, 0)
-  const result = await h.tools.get('session_wait').execute({ session_id: 'session-source' }, h.exec)
+  const result = await h.tools.get('session_wait').execute({ description: 'test', session_id: 'session-source' }, h.exec)
   assert.equal(result.cancelled, false)
 })
 
@@ -1308,13 +1351,13 @@ test('workspace_id grants one cross-workspace call without allowCrossWorkspace',
   addForeignSession(h)
 
   await assert.rejects(
-    () => h.tools.get('session_send').execute({ session_id: 'session-foreign', text: 'x' }, h.exec),
+    () => h.tools.get('session_send').execute({ description: 'test', session_id: 'session-foreign', text: 'x' }, h.exec),
     /another workspace/
   )
   assert.equal(h.state.delivered.length, 0)
 
   const result = await h.tools.get('session_send').execute(
-    { session_id: 'session-foreign', text: 'x', workspace_id: 'ws-other' },
+    { description: 'test', session_id: 'session-foreign', text: 'x', workspace_id: 'ws-other' },
     h.exec
   )
   assert.equal(result.ok, true)
@@ -1326,14 +1369,14 @@ test('workspace_id must match the addressed session workspace', async () => {
   addForeignSession(h)
   await assert.rejects(
     () => h.tools.get('session_send').execute(
-      { session_id: 'session-foreign', text: 'x', workspace_id: 'ws-demo' },
+      { description: 'test', session_id: 'session-foreign', text: 'x', workspace_id: 'ws-demo' },
       h.exec
     ),
     /is not in workspace "Demo"/
   )
   await assert.rejects(
     () => h.tools.get('session_send').execute(
-      { session_id: 'session-foreign', text: 'x', workspace_id: 'nope' },
+      { description: 'test', session_id: 'session-foreign', text: 'x', workspace_id: 'nope' },
       h.exec
     ),
     /not found\. Available:/
@@ -1346,20 +1389,20 @@ test('workspace_id works across wait, archive, and fork', async () => {
   addForeignSession(h)
 
   const wait = await h.tools.get('session_wait').execute(
-    { session_id: 'session-foreign', workspace_id: 'ws-other', timeout_ms: 1000 },
+    { description: 'test', session_id: 'session-foreign', workspace_id: 'ws-other', timeout_ms: 1000 },
     h.exec
   )
   assert.equal(wait.ok, true)
   assert.equal(wait.produced, false)
 
   const fork = await h.tools.get('session_fork').execute(
-    { session_id: 'session-foreign', workspace_id: 'ws-other' },
+    { description: 'test', session_id: 'session-foreign', workspace_id: 'ws-other' },
     h.exec
   )
   assert.equal(fork.ok, true)
 
   const archive = await h.tools.get('session_archive').execute(
-    { session_id: 'session-foreign', workspace_id: 'ws-other' },
+    { description: 'test', session_id: 'session-foreign', workspace_id: 'ws-other' },
     h.exec
   )
   assert.equal(archive.alreadyArchived, false)
@@ -1370,13 +1413,13 @@ test('session_exists reports workspaceMatches for an explicit workspace', async 
   addForeignSession(h)
   const exists = h.tools.get('session_exists')
   const matching = await exists.execute(
-    { session_id: 'session-foreign', workspace_id: 'ws-other' },
+    { description: 'test', session_id: 'session-foreign', workspace_id: 'ws-other' },
     h.exec
   )
   assert.equal(matching.exists, true)
   assert.equal(matching.workspaceMatches, true)
   const mismatching = await exists.execute(
-    { session_id: 'session-foreign', workspace_id: 'ws-demo' },
+    { description: 'test', session_id: 'session-foreign', workspace_id: 'ws-demo' },
     h.exec
   )
   assert.equal(mismatching.exists, true)
@@ -1385,14 +1428,14 @@ test('session_exists reports workspaceMatches for an explicit workspace', async 
 
 test('workspace_list filters to one workspace with workspace_id', async () => {
   const h = harness()
-  const result = await h.tools.get('workspace_list').execute({ workspace_id: 'ws-other' }, h.exec)
+  const result = await h.tools.get('workspace_list').execute({ description: 'test', workspace_id: 'ws-other' }, h.exec)
   assert.equal(result.total, 1)
   assert.equal(result.workspaces[0].id, 'ws-other')
 })
 
 test('session_create and session_move accept workspace_id as the target', async () => {
   const h = harness()
-  const created = await h.tools.get('session_create').execute({ workspace_id: 'ws-other' }, h.exec)
+  const created = await h.tools.get('session_create').execute({ description: 'test', workspace_id: 'ws-other' }, h.exec)
   assert.equal(created.workspace, 'Other')
   assert.deepEqual(h.state.calls.find((call) => call.kind === 'create').request, {
     workspaceId: 'ws-other',
@@ -1400,7 +1443,7 @@ test('session_create and session_move accept workspace_id as the target', async 
   })
 
   const moved = await h.tools.get('session_move').execute(
-    { session_id: 'session-source', workspace_id: 'Other' },
+    { description: 'test', session_id: 'session-source', workspace_id: 'Other' },
     h.exec
   )
   assert.equal(moved.rehomed, true)
@@ -1412,7 +1455,7 @@ test('session_send interrupt steers immediately without waiting', async () => {
   h.state.agents.set('session-source', h.agentFor('session-source', 'running'))
   const started = Date.now()
   const result = await h.tools.get('session_send').execute(
-    { session_id: 'session-source', text: 'hi', delivery: 'queue', interrupt: true },
+    { description: 'test', session_id: 'session-source', text: 'hi', delivery: 'queue', interrupt: true },
     h.exec
   )
   assert.ok(Date.now() - started < 900, 'sending never waits for the target turn')
@@ -1437,13 +1480,13 @@ test('session_wait rejects a wait that would close a wait cycle through the chai
   })
 
   // A (SELF) waits on B, B waits on C — then C waiting on A would close the ring.
-  const pendingA = h.tools.get('session_wait').execute({ session_id: 'session-b', timeout_ms: 1500 }, h.exec)
+  const pendingA = h.tools.get('session_wait').execute({ description: 'test', session_id: 'session-b', timeout_ms: 1500 }, h.exec)
   await new Promise((resolve) => setTimeout(resolve, 30))
-  const pendingB = h.tools.get('session_wait').execute({ session_id: 'session-c', timeout_ms: 1500 }, execFor('session-b'))
+  const pendingB = h.tools.get('session_wait').execute({ description: 'test', session_id: 'session-c', timeout_ms: 1500 }, execFor('session-b'))
   await new Promise((resolve) => setTimeout(resolve, 30))
 
   await assert.rejects(
-    () => h.tools.get('session_wait').execute({ session_id: SELF_ID, timeout_ms: 1500 }, execFor('session-c')),
+    () => h.tools.get('session_wait').execute({ description: 'test', session_id: SELF_ID, timeout_ms: 1500 }, execFor('session-c')),
     /Wait cycle:.*deadlock/
   )
 

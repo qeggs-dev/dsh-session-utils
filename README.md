@@ -55,6 +55,10 @@
    拒绝归档会话（先取消归档）。
 7. **子智能体会话**不是普通会话：`send` / `wait` / `fork` / `archive` / `move` 拒绝它们；
    `session_list` 默认不列出（`include_subagents: true` 可包含）。
+8. **每个工具都必须带 `description` 参数**（审计用）：填写这次调用的目的，不超过 500 字符、
+   不能含换行；缺失、空白、控制字符或超长会被直接拒绝，不执行任何操作。这段文字同时出现在
+   审批卡的 `reason` 与 `displayReason`（`Purpose: …` / `目的：…`），以及结果 JSON 的 `purpose` 字段，
+   所以逐条日志都能回答「为什么调了这个工具」。
 
 ## workspace_id（显式工作区）
 

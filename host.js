@@ -70,6 +70,34 @@ const DEFAULT_SCAN_SESSIONS = 50
 const MAX_SCAN_SESSIONS = 500
 const DEFAULT_MAX_CHARS = 12000
 const PER_MESSAGE_CHARS = 4000
+/** Upper bound for the audit `description` parameter. */
+const MAX_PURPOSE_CHARS = 500
+
+/**
+ * Read and validate the model-supplied `description` (the purpose of one call).
+ *
+ * Every tool requires it so a session log can answer "why was this called".
+ * Empty text, control characters (including line breaks), and oversized values
+ * are rejected rather than silently dropped.
+ *
+ * @param {object} input - the tool arguments.
+ * @returns {string} the trimmed purpose.
+ * @throws {Error} when the purpose is missing or invalid.
+ */
+function requireDescription(input) {
+  const raw = typeof input.description === 'string' ? input.description : ''
+  const text = raw.trim()
+  if (text.length === 0) {
+    throw new Error('description is required: state what this call is for (it is shown in the approval card and the result for audit).')
+  }
+  if (text.length > MAX_PURPOSE_CHARS) {
+    throw new Error(`description must be at most ${MAX_PURPOSE_CHARS} characters; got ${text.length}.`)
+  }
+  if (/[\u0000-\u001f\u007f]/.test(text)) {
+    throw new Error('description must not contain control characters (including line breaks).')
+  }
+  return text
+}
 
 /** Sandbox modes ordered from least to most privileged. */
 const SANDBOX_RANK = {
@@ -238,6 +266,74 @@ export function apply(ctx, config = {}) {
   const wakeGraceMs = clampMs(config.wakeGraceMs, DEFAULT_WAKE_GRACE_MS, 0, 30000)
   const defaultListLimit = Math.min(positiveInteger(config.maxListedSessions, DEFAULT_LIST_LIMIT), MAX_LIST_LIMIT)
   const maxChars = positiveInteger(config.maxChars, DEFAULT_MAX_CHARS)
+
+  /**
+   * Purpose of the currently executing call, keyed by its run context.
+   *
+   * `registerTool` records it before `execute` runs so `authorizeWrite` can put
+   * the same sentence on the approval card without every tool threading it
+   * through its own approval call.
+   */
+  const callPurposes = new WeakMap()
+
+  /**
+   * Register one tool with the shared audit contract.
+   *
+   * Adds a required `description` parameter (the purpose of the call), rejects
+   * a missing/invalid one before anything runs, mirrors it into the result as
+   * `purpose`, and exposes it to `authorizeWrite` for the approval card.
+   *
+   * @param {object} registry - the `tools` service that owns the registration.
+   * @param {object} definition - the tool definition.
+   * @returns {() => void} the unregister function.
+   */
+  function registerTool(registry, definition) {
+    const parameters = definition.parameters ?? { type: 'object', properties: {} }
+    const properties = {
+      ...(parameters.properties ?? {}),
+      description: {
+        type: 'string',
+        description:
+          `这次调用的目的（写给人看的操作描述，会出现在审批卡和结果里，便于逐条审计）：` +
+          `说明「为什么要做这件事」，不超过 ${MAX_PURPOSE_CHARS} 字符，不能含换行。`
+      }
+    }
+    const required = Array.from(new Set([...(Array.isArray(parameters.required) ? parameters.required : []), 'description']))
+    const schema = definition.output === undefined ? undefined : {
+      ...definition.output.schema,
+      properties: { ...(definition.output.schema.properties ?? {}), purpose: { type: 'string' } },
+      required: Array.from(new Set([...(Array.isArray(definition.output.schema.required) ? definition.output.schema.required : []), 'purpose']))
+    }
+    const execute = definition.execute
+    return registry.register({
+      ...definition,
+      parameters: { ...parameters, properties, required },
+      ...(definition.output === undefined ? {} : { output: { ...definition.output, schema } }),
+      async execute(args, exec) {
+        const input = args !== null && typeof args === 'object' ? args : {}
+        const purpose = requireDescription(input)
+        callPurposes.set(exec, purpose)
+        try {
+          const value = await execute(args, exec)
+          return value !== null && typeof value === 'object' && !Array.isArray(value)
+            ? { ...value, purpose }
+            : value
+        } finally {
+          callPurposes.delete(exec)
+        }
+      }
+    })
+  }
+
+  /**
+   * One audit sentence for the approval card.
+   *
+   * @param {object} exec - the current run context.
+   * @returns {string | undefined} the purpose recorded by `registerTool`.
+   */
+  function purposeOf(exec) {
+    return callPurposes.get(exec)
+  }
 
   /**
    * Baseline seq recorded by `session_send`, per target Session.
@@ -874,14 +970,21 @@ export function apply(ctx, config = {}) {
   async function authorizeWrite(exec, toolName, reason, displayReason) {
     const agent = exec.agent
     if (callerMode(agent.session) === 'danger-full-access') return false
+    // The caller's own sentence is the audit record; carry it onto the card.
+    const purpose = purposeOf(exec)
+    const auditedReason = purpose === undefined ? reason : `${reason} · purpose: ${purpose}`
+    const auditedDisplay = purpose === undefined ? displayReason : {
+      en: `${displayReason.en} Purpose: ${purpose}`,
+      zh: `${displayReason.zh}目的：${purpose}`
+    }
     let outcome
     try {
       outcome = await ctx.approval.request({
         agent,
         toolName,
         ...(exec.callId === undefined ? {} : { callId: exec.callId }),
-        reason,
-        displayReason,
+        reason: auditedReason,
+        displayReason: auditedDisplay,
         signal: exec.signal
       })
     } catch (error) {
@@ -1055,7 +1158,7 @@ export function apply(ctx, config = {}) {
 
   // ── workspace_list ──────────────────────────────────────────────────────
 
-  ctx.tools.register({
+  registerTool(ctx.tools, {
     name: 'workspace_list',
     description:
       '列出本机注册的全部工作区：标题、目录路径、id、未归档会话数，以及当前会话所在的工作区（标 [你]）。' +
@@ -1132,7 +1235,7 @@ export function apply(ctx, config = {}) {
 
   // ── session_list ────────────────────────────────────────────────────────
 
-  ctx.tools.register({
+  registerTool(ctx.tools, {
     name: 'session_list',
     description:
       '列出所有未归档的会话（默认跨工作区、按最后活跃时间倒序）。active=true 时只返回正在运行的会话。' +
@@ -1252,7 +1355,7 @@ export function apply(ctx, config = {}) {
 
   // ── session_search ──────────────────────────────────────────────────────
 
-  ctx.tools.register({
+  registerTool(ctx.tools, {
     name: 'session_search',
     description:
       '用正则表达式搜索会话内容，返回**所有**匹配（不是只返回第一处）。' +
@@ -1498,7 +1601,7 @@ export function apply(ctx, config = {}) {
 
   // ── session_exists ──────────────────────────────────────────────────────
 
-  ctx.tools.register({
+  registerTool(ctx.tools, {
     name: 'session_exists',
     description:
       '检查一个会话 id 是否存在（只读，不启动、不修改）：返回是否存在、是否已加载 / 正在运行 / 已归档、日志是否可读，' +
@@ -1603,7 +1706,7 @@ export function apply(ctx, config = {}) {
 
   // ── session_create ──────────────────────────────────────────────────────
 
-  ctx.tools.register({
+  registerTool(ctx.tools, {
     name: 'session_create',
     description:
       '新建一个普通会话（与 GUI 的「新建会话」同一条路径，会出现在会话列表里）。可指定：' +
@@ -1829,7 +1932,7 @@ export function apply(ctx, config = {}) {
 
   // ── session_title ───────────────────────────────────────────────────────
 
-  ctx.tools.register({
+  registerTool(ctx.tools, {
     name: 'session_title',
     description:
       '修改已有会话的标题（与在 GUI 里重命名一致），并把它固定下来——之后的自动标题生成不会再覆盖它。' +
@@ -1904,7 +2007,7 @@ export function apply(ctx, config = {}) {
 
   // ── session_send ────────────────────────────────────────────────────────
 
-  ctx.tools.register({
+  registerTool(ctx.tools, {
     name: 'session_send',
     description:
       '给另一个会话发一条消息（目标没加载时会先恢复再推送）。投递走 DSH 的插件推送入口（agent-message 源），' +
@@ -2020,7 +2123,7 @@ export function apply(ctx, config = {}) {
 
   // ── session_wait ────────────────────────────────────────────────────────
 
-  ctx.tools.register({
+  registerTool(ctx.tools, {
     name: 'session_wait',
     description:
       '等待目标会话产出新的助手回复：先等它这一轮跑完，再返回自调用以来新增的助手文本与这一轮的结束原因。' +
@@ -2253,7 +2356,7 @@ export function apply(ctx, config = {}) {
   // Registered only while the sleep plugin is mounted: without
   // `sleepControl` there is nothing to cancel, and the tool must not appear.
   ctx.inject(['sleepControl'], (sleepCtx) => {
-    sleepCtx.tools.register({
+    registerTool(sleepCtx.tools, {
       name: 'session_cancel_sleep',
       description:
         '取消目标会话里正在跑的 sleep，但不中断它的 turn：被取消的 sleep 正常返回 cancelled=true（带实测等待时长），会话继续这一轮。' +
@@ -2368,7 +2471,7 @@ export function apply(ctx, config = {}) {
       }
     }), 'session-utils: publish session waits')
 
-    waitCtx.tools.register({
+    registerTool(waitCtx.tools, {
       name: 'session_cancel_wait',
       description:
         '取消目标会话里正在阻塞的等待，但不中断它的 turn：被取消的等待按各自语义正常返回' +
@@ -2488,7 +2591,7 @@ export function apply(ctx, config = {}) {
 
   // ── session_archive ─────────────────────────────────────────────────────
 
-  ctx.tools.register({
+  registerTool(ctx.tools, {
     name: 'session_archive',
     description:
       '归档一个会话：它从会话列表消失，但日志与数据保留，可由用户「取消归档」恢复。' +
@@ -2570,7 +2673,7 @@ export function apply(ctx, config = {}) {
 
   // ── session_fork ────────────────────────────────────────────────────────
 
-  ctx.tools.register({
+  registerTool(ctx.tools, {
     name: 'session_fork',
     description:
       '把一个会话复制成新会话（类似 git branch）：默认源是当前会话，也可用 session_id 复制其它会话。' +
@@ -2656,7 +2759,7 @@ export function apply(ctx, config = {}) {
 
   // ── session_move ────────────────────────────────────────────────────────
 
-  ctx.tools.register({
+  registerTool(ctx.tools, {
     name: 'session_move',
     description:
       '把一个会话迁移到另一个工作区（目标用 id / 标题 / 路径指定）。' +

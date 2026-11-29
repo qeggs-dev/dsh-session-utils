@@ -204,6 +204,38 @@ export function findAll(regex, text, options = {}) {
 }
 
 /**
+ * Resolve the model-supplied `limit` into an inclusive `[start, end]` window.
+ *
+ * A number `N` selects the first N entries (`0..N-1`). An object `{ s, e }` is
+ * an inclusive slice: a missing `s` starts at the beginning, a missing `e` runs
+ * to the end, and a negative index counts from the end (`-1` is the last entry,
+ * so `{ s: 0, e: -1 }` selects everything).
+ *
+ * @param {unknown} spec - the raw `limit` argument.
+ * @param {number} total - how many entries exist.
+ * @returns {{ start: number, end: number }} inclusive bounds; `end < start`
+ *   means the window is empty.
+ */
+export function resolveSlice(spec, total) {
+  const size = Number.isInteger(total) && total > 0 ? total : 0
+  if (typeof spec === 'number' && Number.isInteger(spec)) {
+    const end = Math.min(Math.max(spec, 0), size) - 1
+    return { start: 0, end: end < 0 ? -1 : end }
+  }
+  let start = 0
+  let end = size - 1
+  if (spec !== null && typeof spec === 'object' && !Array.isArray(spec)) {
+    if (Number.isInteger(spec.s)) start = spec.s
+    if (Number.isInteger(spec.e)) end = spec.e
+  }
+  if (start < 0) start = size + start
+  if (end < 0) end = size + end
+  start = Math.max(0, Math.min(start, size))
+  end = Math.min(end, size - 1)
+  return { start, end: end < start ? start - 1 : end }
+}
+
+/**
  * Compile one model-supplied pattern.
  *
  * @param {string} pattern - regular expression source.

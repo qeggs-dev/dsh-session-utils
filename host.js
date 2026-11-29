@@ -30,7 +30,7 @@
 
 import { randomUUID } from 'node:crypto'
 
-import { SEARCH_MODES, collectChunks, compilePattern, findAll, isSearchMode } from './search.js'
+import { SEARCH_MODES, collectChunks, compilePattern, findAll, isSearchMode, resolveSlice } from './search.js'
 
 /** Cordis plugin name used by Loader diagnostics. */
 export const name = 'session-utils'
@@ -64,7 +64,8 @@ const DEFAULT_WAKE_GRACE_MS = 2000
 const DEFAULT_LIST_LIMIT = 30
 const MAX_LIST_LIMIT = 100
 const DEFAULT_SEARCH_MATCHES = 20
-const MAX_SEARCH_MATCHES = 100
+const MAX_SEARCH_MATCHES = 1000
+const MAX_COLLECTED_MATCHES = 20000
 const DEFAULT_SCAN_SESSIONS = 50
 const MAX_SCAN_SESSIONS = 500
 const DEFAULT_MAX_CHARS = 12000
@@ -1259,6 +1260,7 @@ export function apply(ctx, config = {}) {
       'user_input（人类输入）/ context_inject（注入的上下文）/ non_user_input（其它非人类消息，如别的会话发来的消息）/ ' +
       'session_log（整个 session log：所有事件类型 + 原始 JSON）。' +
       '默认跨工作区、按最近活跃顺序扫描未归档会话；可用 workspace_id 限定工作区。' +
+      '结果按会话分组（树形：先会话标题 + id，再它下面的匹配），`limit` 只限制返回的条目数，`total` 始终是扫描到的全部匹配数。' +
       '只读工具，不需要授权。',
     parameters: {
       type: 'object',
@@ -1288,10 +1290,21 @@ export function apply(ctx, config = {}) {
           description: '是否也搜索子智能体会话，默认 false。'
         },
         limit: {
-          type: 'integer',
-          minimum: 1,
-          maximum: MAX_SEARCH_MATCHES,
-          description: `最多返回多少个匹配，默认 ${DEFAULT_SEARCH_MATCHES}，上限 ${MAX_SEARCH_MATCHES}。`
+          description:
+            `返回哪些匹配：填数字 N = 取前 N 条；填 { "s": 起点, "e": 终点 } 表示包含两端的切片，` +
+            `省略 s 从头开始、省略 e 到末尾，负数从末尾倒数（-1 是最后一条，所以 { "s": 0, "e": -1 } 是全部）。` +
+            `只影响返回内容，不影响 total 计数。默认 ${DEFAULT_SEARCH_MATCHES}。`,
+          anyOf: [
+            { type: 'integer', minimum: 0, maximum: MAX_SEARCH_MATCHES },
+            {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                s: { type: 'integer' },
+                e: { type: 'integer' }
+              }
+            }
+          ]
         },
         max_sessions: {
           type: 'integer',
@@ -1305,30 +1318,52 @@ export function apply(ctx, config = {}) {
       schema: {
         type: 'object',
         additionalProperties: false,
-        required: ['ok', 'pattern', 'mode', 'total', 'truncated', 'scanned', 'unreadable', 'matches'],
+        required: ['ok', 'pattern', 'mode', 'total', 'returned', 'truncated', 'range', 'capped', 'scanned', 'unreadable', 'sessions'],
         properties: {
           ok: { type: 'boolean' },
           pattern: { type: 'string' },
           mode: { type: 'string' },
           total: { type: 'integer' },
+          returned: { type: 'integer' },
           truncated: { type: 'boolean' },
+          range: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['start', 'end'],
+            properties: {
+              start: { type: 'integer' },
+              end: { type: 'integer' }
+            }
+          },
+          capped: { type: 'boolean' },
           scanned: { type: 'integer' },
           unreadable: { type: 'integer' },
-          matches: {
+          sessions: {
             type: 'array',
             items: {
               type: 'object',
               additionalProperties: false,
-              required: ['sessionId', 'type', 'match', 'snippet'],
+              required: ['sessionId', 'count', 'matches'],
               properties: {
                 sessionId: { type: 'string' },
                 title: { type: 'string' },
                 workspace: { type: 'string' },
-                seq: { type: 'number' },
-                type: { type: 'string' },
-                role: { type: 'string' },
-                match: { type: 'string' },
-                snippet: { type: 'string' }
+                count: { type: 'integer' },
+                matches: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['type', 'match', 'snippet'],
+                    properties: {
+                      seq: { type: 'number' },
+                      type: { type: 'string' },
+                      role: { type: 'string' },
+                      match: { type: 'string' },
+                      snippet: { type: 'string' }
+                    }
+                  }
+                }
               }
             }
           }
@@ -1372,15 +1407,13 @@ export function apply(ctx, config = {}) {
       candidates.sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
       const scanned = candidates.slice(0, maxSessions)
 
-      const matches = []
-      let truncated = false
+      const nodes = []
+      const collected = []
+      let total = 0
+      let capped = false
       let unreadable = 0
       let inspected = 0
       for (const summary of scanned) {
-        if (matches.length >= limit) {
-          truncated = true
-          break
-        }
         let inspection
         try {
           inspection = await inspectTarget(summary.sessionId, exec.signal)
@@ -1392,37 +1425,73 @@ export function apply(ctx, config = {}) {
         const owned = owner.get(summary.sessionId)
         const title = await titleOfSummary(summary, exec.signal)
         const chunks = collectChunks(Array.isArray(inspection.events) ? inspection.events : [], mode)
+        let count = 0
         for (const chunk of chunks) {
           for (const hit of findAll(regex, chunk.text)) {
-            if (matches.length >= limit) {
-              truncated = true
-              break
+            count += 1
+            total += 1
+            if (collected.length >= MAX_COLLECTED_MATCHES) {
+              capped = true
+              continue
             }
-            matches.push({
-              sessionId: summary.sessionId,
-              ...(title === undefined ? {} : { title }),
-              ...(owned === undefined ? {} : { workspace: owned.title }),
-              ...(chunk.seq === undefined ? {} : { seq: chunk.seq }),
-              type: chunk.type,
-              ...(chunk.role === undefined ? {} : { role: chunk.role }),
-              match: hit.match,
-              snippet: hit.snippet
+            collected.push({
+              node: nodes.length,
+              match: {
+                ...(chunk.seq === undefined ? {} : { seq: chunk.seq }),
+                type: chunk.type,
+                ...(chunk.role === undefined ? {} : { role: chunk.role }),
+                match: hit.match,
+                snippet: hit.snippet
+              }
             })
           }
-          if (truncated) break
         }
-        if (truncated) break
+        if (count > 0) {
+          nodes.push({
+            sessionId: summary.sessionId,
+            ...(title === undefined ? {} : { title }),
+            ...(owned === undefined ? {} : { workspace: owned.title }),
+            count
+          })
+        }
+      }
+
+      // `limit` is a slice over the collected matches: a number selects the
+      // first N, `{ s, e }` is an inclusive window (negative counts from the
+      // end). The slice never changes `total`.
+      const range = resolveSlice(input.limit, collected.length)
+      const window = collected.slice(range.start, range.end + 1)
+      const sessions = []
+      let currentIndex = -1
+      let current
+      for (const entry of window) {
+        if (current === undefined || currentIndex !== entry.node) {
+          currentIndex = entry.node
+          const node = nodes[entry.node]
+          current = {
+            sessionId: node.sessionId,
+            ...(node.title === undefined ? {} : { title: node.title }),
+            ...(node.workspace === undefined ? {} : { workspace: node.workspace }),
+            count: node.count,
+            matches: []
+          }
+          sessions.push(current)
+        }
+        current.matches.push(entry.match)
       }
 
       return {
         ok: true,
         pattern: typeof input.pattern === 'string' ? input.pattern : '',
         mode,
-        total: matches.length,
-        truncated,
+        total,
+        returned: window.length,
+        truncated: total > window.length,
+        range,
+        capped,
         scanned: inspected,
         unreadable,
-        matches
+        sessions
       }
     }
   })

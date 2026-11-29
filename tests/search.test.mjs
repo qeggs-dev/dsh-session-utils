@@ -6,7 +6,8 @@ import {
   collectChunks,
   compilePattern,
   findAll,
-  isSearchMode
+  isSearchMode,
+  resolveSlice
 } from '../search.js'
 
 /** Events covering every bucket the tool maps. */
@@ -108,4 +109,18 @@ test('compilePattern validates and honours case sensitivity', () => {
   assert.equal(insensitive.test('hello'), true)
   const sensitive = compilePattern('HELLO', true)
   assert.equal(sensitive.test('hello'), false)
+})
+
+test('resolveSlice implements inclusive, python-like windows', () => {
+  assert.deepEqual(resolveSlice(2, 5), { start: 0, end: 1 }, 'a number takes the first N')
+  assert.deepEqual(resolveSlice(0, 5), { start: 0, end: -1 }, 'zero takes nothing')
+  assert.deepEqual(resolveSlice({ s: 0, e: -1 }, 5), { start: 0, end: 4 }, 'everything')
+  assert.deepEqual(resolveSlice({}, 5), { start: 0, end: 4 }, 'empty object is everything')
+  assert.deepEqual(resolveSlice({ s: 1 }, 5), { start: 1, end: 4 }, 'missing s starts at 0')
+  assert.deepEqual(resolveSlice({ e: 2 }, 5), { start: 0, end: 2 }, 'missing e runs to the end')
+  assert.deepEqual(resolveSlice({ s: -2 }, 5), { start: 3, end: 4 }, 'negative s counts from the end')
+  assert.deepEqual(resolveSlice({ s: 0, e: -2 }, 5), { start: 0, end: 3 }, 'negative e is inclusive')
+  assert.deepEqual(resolveSlice(10, 5), { start: 0, end: 4 }, 'an oversized N clamps')
+  assert.deepEqual(resolveSlice({ s: 9 }, 5), { start: 5, end: 4 }, 'start past the end is empty')
+  assert.deepEqual(resolveSlice(undefined, 0), { start: 0, end: -1 }, 'an empty result set')
 })

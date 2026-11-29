@@ -150,7 +150,7 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 | `case_sensitive` | false | 区分大小写 |
 | `include_archived` | false | 也搜已归档会话 |
 | `include_subagents` | false | 也搜子智能体会话 |
-| `limit` | 20 | 最多返回多少个匹配（上限 100）；达到上限时 `truncated: true` |
+| `limit` | 20 | 返回哪些匹配：数字 `N` = 取前 N 条；对象 `{s, e}` 是**含两端**的切片，省略 `s` 从头、省略 `e` 到末尾，负数从末尾倒数（`-1` 是最后一条，所以 `{s: 0, e: -1}` 是全部）。只影响返回内容，`total` 始终是扫描到的全部匹配数 |
 | `max_sessions` | 50 | 最多扫描多少个会话（按最近活跃排序，上限 500） |
 
 `mode` 与事件/内容块的对应关系：
@@ -166,8 +166,36 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 | `non_user_input` | 其余用户角色消息（`agent-message` 等，即别的会话 / 插件发来的消息） |
 | `session_log` | 整个 session log：每个事件都按「事件类型 + `data` 原始 JSON」参与匹配 |
 
-结果按会话最近活跃排序，每条带 `sessionId` / `title?` / `workspace?` / `seq?` / `type` / `role?` / `match` / `snippet`；
-另有 `total` / `truncated` / `scanned` / `unreadable`。只读，不需要授权。
+结果按会话分组，形成树形结构：
+
+```jsonc
+{
+  "total": 37,          // 扫描到的全部匹配数（不受 limit 影响）
+  "returned": 20,       // 实际返回的匹配条目数
+  "truncated": true,    // total > returned
+  "range": { "start": 0, "end": 19 },   // 解析后的含两端窗口（空窗口时 end < start）
+  "capped": false,      // 匹配超过 20000 条时停止收集（total 仍准确）
+  "scanned": 50,
+  "unreadable": 0,
+  "sessions": [
+    {
+      "sessionId": "session-xxxx",
+      "title": "会话标题",
+      "workspace": "工作区",
+      "count": 12,      // 这个会话里匹配到的总数（可能多于 matches 展开的条目）
+      "matches": [
+        { "seq": 109, "type": "tool/result", "role": "tool", "match": "…", "snippet": "…" }
+      ]
+    }
+  ]
+}
+```
+
+切片示例：`limit: 2` → 前两条；`{ "s": 0, "e": -1 }` → 全部；`{ "s": 5 }` → 第 6 条到末尾；
+`{ "s": -2 }` → 最后两条；`{ "e": 2 }` → 前三条（`0..2` 含两端）。
+`limit` 按「返回条目数」截断：达到上限后仍会继续扫描并统计 `total`，只是不再收集条目；
+若某个会话的条目在截断之后，它可能不出现在 `sessions` 里（`total` 仍包含它）。
+只读，不需要授权。
 
 ## session_send
 

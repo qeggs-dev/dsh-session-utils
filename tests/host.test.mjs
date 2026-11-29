@@ -387,19 +387,23 @@ test('session_search finds matches in the requested bucket', async () => {
 
   const context = await search.execute({ pattern: 'hello', mode: 'context' }, h.exec)
   assert.equal(context.total, 1)
-  assert.equal(context.matches[0].sessionId, 'session-source')
-  assert.equal(context.matches[0].type, 'assistant/message')
-  assert.equal(context.matches[0].role, 'assistant')
-  assert.equal(context.matches[0].match, 'hello')
+  assert.equal(context.sessions.length, 1)
+  assert.equal(context.sessions[0].sessionId, 'session-source')
+  assert.equal(context.sessions[0].count, 1)
+  const match = context.sessions[0].matches[0]
+  assert.equal(match.type, 'assistant/message')
+  assert.equal(match.role, 'assistant')
+  assert.equal(match.match, 'hello')
 
   const title = await search.execute({ pattern: 'source title', mode: 'title' }, h.exec)
   assert.equal(title.total, 1)
-  assert.equal(title.matches[0].type, 'session/title')
+  assert.equal(title.sessions[0].matches[0].type, 'session/title')
 
   const user = await search.execute({ pattern: 'hi', mode: 'user_input' }, h.exec)
   assert.equal(user.total, 1)
   const thinking = await search.execute({ pattern: 'hi', mode: 'thinking' }, h.exec)
   assert.equal(thinking.total, 0)
+  assert.deepEqual(thinking.sessions, [])
 })
 
 test('session_search separates injected context from peer messages', async () => {
@@ -412,11 +416,42 @@ test('session_search separates injected context from peer messages', async () =>
   h.addSession('session-source', { events })
   const search = h.tools.get('session_search')
   const user = await search.execute({ pattern: 'ping', mode: 'user_input' }, h.exec)
-  assert.deepEqual(user.matches.map((match) => match.snippet), ['human ping'])
+  assert.deepEqual(user.sessions[0].matches.map((match) => match.snippet), ['human ping'])
   const inject = await search.execute({ pattern: 'ping', mode: 'context_inject' }, h.exec)
-  assert.deepEqual(inject.matches.map((match) => match.snippet), ['injected ping'])
+  assert.deepEqual(inject.sessions[0].matches.map((match) => match.snippet), ['injected ping'])
   const peer = await search.execute({ pattern: 'ping', mode: 'non_user_input' }, h.exec)
-  assert.deepEqual(peer.matches.map((match) => match.snippet), ['peer ping'])
+  assert.deepEqual(peer.sessions[0].matches.map((match) => match.snippet), ['peer ping'])
+})
+
+test('session_search groups matches per session and keeps total under limit', async () => {
+  const h = harness()
+  h.addSession('session-source', { events: [
+    { type: 'assistant/message', seq: 1, data: { message: { content: [{ type: 'text', text: 'aaa' }] } } }
+  ] })
+  h.addSession('session-other', { events: [
+    { type: 'assistant/message', seq: 1, data: { message: { content: [{ type: 'text', text: 'aab' }] } } }
+  ] })
+  const search = h.tools.get('session_search')
+
+  const all = await search.execute({ pattern: 'a', mode: 'context' }, h.exec)
+  assert.equal(all.sessions.length, 2, 'one node per session with matches')
+  assert.ok(all.sessions.every((node) => node.matches.length > 0))
+  assert.equal(all.total, 5)
+
+  const bounded = await search.execute({ pattern: 'a', mode: 'context', limit: 1 }, h.exec)
+  assert.equal(bounded.returned, 1)
+  assert.equal(bounded.truncated, true)
+  assert.equal(bounded.total, 5, 'total counts every match, not just the returned ones')
+  assert.equal(bounded.sessions.reduce((sum, node) => sum + node.matches.length, 0), 1)
+
+  const everything = await search.execute({ pattern: 'a', mode: 'context', limit: { s: 0, e: -1 } }, h.exec)
+  assert.equal(everything.returned, 5)
+  assert.deepEqual(everything.range, { start: 0, end: 4 })
+
+  const tail = await search.execute({ pattern: 'a', mode: 'context', limit: { s: -2 } }, h.exec)
+  assert.equal(tail.returned, 2)
+  assert.deepEqual(tail.sessions.map((node) => node.sessionId), ['session-other'])
+  assert.equal(tail.total, 5, 'a slice never changes total')
 })
 
 test('session_search session_log covers every event type and reports bounds', async () => {
@@ -426,7 +461,8 @@ test('session_search session_log covers every event type and reports bounds', as
   assert.equal(log.total, 1)
 
   const bounded = await search.execute({ pattern: '.', mode: 'session_log', limit: 2 }, h.exec)
-  assert.equal(bounded.total, 2)
+  assert.equal(bounded.returned, 2)
+  assert.ok(bounded.total > bounded.returned)
   assert.equal(bounded.truncated, true)
   assert.equal(bounded.scanned, 1)
 

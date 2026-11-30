@@ -22,6 +22,7 @@
 | 写 | `session_archive` | 每次审批 |
 | 写 | `session_fork` | 每次审批 |
 | 写 | `session_move` | 每次审批 |
+| 写 | `session_access` | 每次审批 |
 
 - 把只读工具打开 = 每次调用前也要一次授权；把写工具关掉 = 不再弹审批（`danger-full-access` 的会话本来就不弹）。
 - 保存后立即生效，写入当前 profile 的 `session-utils.json`（`DSH_PROFILE_DIR` 下，`approval` 字段是 `{ 工具名: 布尔 }`）。

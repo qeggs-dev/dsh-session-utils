@@ -46,6 +46,7 @@ async resolve(ref, { signal, tool, namespace }) {
 | `fork(args, exec)` | `session_fork` | `at_seq` | 同上 |
 | `archive(args, exec)` | `session_archive` | — | 同上 |
 | `move(args, exec)` | `session_move` | `workspace*` | 同上 |
+| `access(args, exec)` | `session_access` | `permission` | 同上 |
 | `cancelSleep(args, exec)` | `session_cancel_sleep` | — | 同上 |
 | `cancelWait(args, exec)` | `session_cancel_wait` | `kind` | 同上 |
 
@@ -62,7 +63,7 @@ async resolve(ref, { signal, tool, namespace }) {
 插件启动时注册：
 
 ```js
-{ namespace: 'local', title: 'This machine', capabilities: [全部 14 个操作] }
+{ namespace: 'local', title: 'This machine', capabilities: [全部 15 个操作] }
 ```
 
 它的每个操作都委托给本插件自己的工具实现；外部可以直接通过 `ctx.sessionProviders.get('local').provider` 调用。工具处理本地引用时仍走直接路径，不经过 provider 这一跳。

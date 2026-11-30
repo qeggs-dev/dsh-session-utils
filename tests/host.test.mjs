@@ -1984,3 +1984,92 @@ test('approvalForce can require approval for a read tool', async () => {
   await plain.tools.get('session_info').execute({ description: 'test', session_id: 'session-target' }, plain.exec)
   assert.equal(plain.state.calls.filter((call) => call.kind === 'approval').length, 0)
 })
+test('session_access changes access without approval at full access', async () => {
+  const h = harness() // the caller runs at danger-full-access
+  h.addSession('session-target')
+  h.state.live.set('session-target', {
+    id: 'session-target',
+    seq: 5,
+    appended: [],
+    append(type, data) {
+      this.appended.push({ type, data })
+    }
+  })
+  const result = await h.tools.get('session_access').execute(
+    { description: 'test', session_id: 'session-target', permission: 'workspace-write' },
+    h.exec
+  )
+  assert.equal(result.ok, true)
+  assert.equal(result.changed, true)
+  assert.equal(result.previousMode, 'danger-full-access')
+  assert.equal(result.mode, 'workspace-write')
+  assert.equal(result.approved, false)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0)
+  assert.deepEqual(h.state.live.get('session-target').appended, [
+    { type: 'sandbox/mode', data: { mode: 'workspace-write' } }
+  ])
+})
+
+test('session_access refuses the caller itself and skips a no-op change', async () => {
+  const h = harness()
+  h.addSession('session-target')
+  h.state.live.set('session-target', {
+    id: 'session-target',
+    seq: 5,
+    appended: [],
+    append(type, data) {
+      this.appended.push({ type, data })
+    }
+  })
+  await assert.rejects(
+    () => h.tools.get('session_access').execute(
+      { description: 'test', session_id: SELF_ID, permission: 'read-only' },
+      h.exec
+    ),
+    /Cannot change the caller/
+  )
+  const same = await h.tools.get('session_access').execute(
+    { description: 'test', session_id: 'session-target', permission: 'danger-full-access' },
+    h.exec
+  )
+  assert.equal(same.changed, false)
+  assert.equal(same.approved, false)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0)
+})
+
+test('session_access asks for approval when the caller is confined', async () => {
+  const h = harness({ mode: 'workspace-write' })
+  h.addSession('session-target')
+  h.state.live.set('session-target', {
+    id: 'session-target',
+    seq: 5,
+    appended: [],
+    append(type, data) {
+      this.appended.push({ type, data })
+    }
+  })
+  const result = await h.tools.get('session_access').execute(
+    { description: 'test', session_id: 'session-target', permission: 'read-only' },
+    h.exec
+  )
+  assert.equal(result.approved, true)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+})
+
+test('the settings page can turn the session_access approval off', async () => {
+  const h = harness({ mode: 'workspace-write', config: { approvalSkips: 'session_access' } })
+  h.addSession('session-target')
+  h.state.live.set('session-target', {
+    id: 'session-target',
+    seq: 5,
+    appended: [],
+    append(type, data) {
+      this.appended.push({ type, data })
+    }
+  })
+  await h.tools.get('session_access').execute(
+    { description: 'test', session_id: 'session-target', permission: 'read-only' },
+    h.exec
+  )
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0)
+})

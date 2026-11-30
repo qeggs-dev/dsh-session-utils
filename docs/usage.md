@@ -328,6 +328,16 @@ names the wrong Session`）。只改这一个字段，不动对话内容。
 不能迁移当前会话自己。默认只允许迁移**自己工作区内**的会话（推出到别的工作区）；
 从别的工作区取出需要 `allowCrossWorkspace: true`。
 
+## session_access
+
+修改目标会话的权限。
+
+参数：`session_id`（也接受 `<父会话 id>/<子代理 id>`）、`permission`（`read-only` / `workspace-write` / `danger-full-access`）、`workspace_id`。
+
+- 目标权限可以高于、等于或低于调用方；
+- 和所有写工具一样：调用方不是 `danger-full-access` 时默认每次要一次审批，设置页可以关闭该工具的审批；
+- 权限没变化时直接返回 `changed=false`，不弹审批；
+- 目标正在运行时先等这一轮结束；不能修改调用方自己。
 ## 客户端：复制会话 ID
 
 `conversation.input.left` 槽位里一个紧凑按钮：点击把当前 Session ID 写入剪贴板，

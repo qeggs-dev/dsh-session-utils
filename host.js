@@ -101,8 +101,15 @@ const WRITE_TOOLS = Object.freeze([
   'session_cancel_wait',
   'session_archive',
   'session_fork',
-  'session_move'
+  'session_move',
+  'session_access'
 ])
+
+/**
+ * Tools whose approval prompt is always on: the settings page cannot turn it
+ * off and `danger-full-access` does not skip it.
+ */
+const ALWAYS_APPROVAL_TOOLS = Object.freeze(['session_access'])
 
 /** Read-only tools; their approval prompt defaults to off. */
 const READ_TOOLS = Object.freeze([
@@ -4006,6 +4013,120 @@ export function apply(ctx, config = {}) {
     }
   })
 
+  // ── session_access ──────────────────────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_access',
+    description:
+      '修改一个目标会话的权限（read-only / workspace-write / danger-full-access）。' +
+      '目标权限可以高于、等于或低于调用方；这是写操作，并且**无论如何都需要一次审批**——' +
+      '即使调用方在 danger-full-access、即使设置页把该工具的审批关掉，也仍然会弹审批。' +
+      '目标正在运行时先等这一轮结束；不能修改调用方自己。默认只允许同一工作区。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id', 'permission'],
+      properties: {
+        session_id: { type: 'string', description: '要修改权限的会话 id（也接受 `<父会话 id>/<子代理 id>`）。' },
+        permission: {
+          type: 'string',
+          enum: ['read-only', 'workspace-write', 'danger-full-access'],
+          description: '新的权限。可以高于调用方当前权限。'
+        },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'previousMode', 'mode', 'changed', 'approved'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          previousMode: { type: 'string' },
+          mode: { type: 'string' },
+          changed: { type: 'boolean' },
+          approved: { type: 'boolean' },
+          waitedMs: { type: 'integer' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: waitTimeoutMs + 120000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_access')
+      const remote = remoteTarget(input.session_id, 'access')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session whose access to change.')
+      const mode = typeof input.permission === 'string' ? input.permission.trim() : ''
+      if (!Object.hasOwn(SANDBOX_RANK, mode)) {
+        throw new Error(`permission must be one of read-only / workspace-write / danger-full-access; got "${mode}".`)
+      }
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_access')
+      const targetId = targetRef.id
+      if (targetId === caller.id) throw new Error('Cannot change the caller\'s own access while it is running.')
+      const inspection = await inspectTarget(targetId, exec.signal)
+      if (!targetRef.subagent) assertNotSubagent(inspection.meta, targetId)
+      await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
+      const events = Array.isArray(inspection.events) ? inspection.events : []
+      let previousMode
+      for (const event of events) {
+        if (event?.type === 'sandbox/mode' && typeof event.data?.mode === 'string') previousMode = event.data.mode
+      }
+      if (previousMode === undefined) previousMode = ctx.sandboxPolicy.defaultMode
+      const title = titleFromEvents(events)
+      if (previousMode === mode) {
+        return {
+          ok: true,
+          sessionId: targetId,
+          ...(title === undefined ? {} : { title }),
+          previousMode,
+          mode,
+          changed: false,
+          approved: false
+        }
+      }
+      const waitedMs = await settleBeforeWrite(exec, targetId)
+      // Same approval rule as every other write tool: a confined caller asks
+      // unless the settings page turned this tool's prompt off.
+      const approved = await authorizeWrite(
+        exec,
+        'session_access',
+        `change ${targetId} from ${previousMode} to ${mode}`,
+        {
+          en: `Change the permission of Session ${targetId}${title === undefined ? '' : ` "${title}"`} from ${previousMode} to ${mode}?`,
+          zh: `把会话 ${targetId}${title === undefined ? '' : `「${title}」`}的权限从 ${previousMode} 改为 ${mode}？`
+        }
+      )
+      const live = ctx.sessions.get(targetId)
+      if (live !== undefined && typeof live.append === 'function') {
+        live.append('sandbox/mode', { mode })
+      } else {
+        const found = await ctx.sessionController.resolveAgent(targetId)
+        if (found === undefined || found === null || 'error' in found) {
+          throw new Error(
+            `Session ${targetId} cannot be loaded to change its access: ${found?.error?.message ?? 'its Agent could not be resumed'}`
+          )
+        }
+        found.agent.session.append('sandbox/mode', { mode })
+      }
+      return {
+        ok: true,
+        sessionId: targetId,
+        ...(title === undefined ? {} : { title }),
+        previousMode,
+        mode,
+        changed: true,
+        approved,
+        waitedMs
+      }
+    }
+  })
+
   // ── built-in provider ───────────────────────────────────────────────────
 
   /**
@@ -4039,6 +4160,7 @@ export function apply(ctx, config = {}) {
     fork: (args, exec) => runLocalTool('session_fork', args, exec),
     archive: (args, exec) => runLocalTool('session_archive', args, exec),
     move: (args, exec) => runLocalTool('session_move', args, exec),
+    access: (args, exec) => runLocalTool('session_access', args, exec),
     cancelSleep: (args, exec) => runLocalTool('session_cancel_sleep', args, exec),
     cancelWait: (args, exec) => runLocalTool('session_cancel_wait', args, exec)
   }
@@ -4107,7 +4229,12 @@ export function apply(ctx, config = {}) {
   /** The approval toggle state the page renders (every registered tool). */
   function approvalState() {
     const names = [...definitions.keys()].sort()
-    return names.map((name) => ({ name, approval: requiresApproval(name), write: WRITE_TOOLS.includes(name) }))
+    return names.map((name) => ({
+      name,
+      approval: requiresApproval(name),
+      write: WRITE_TOOLS.includes(name),
+      locked: false
+    }))
   }
 
   /** Public provider metadata (never the backend object). */

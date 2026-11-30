@@ -105,7 +105,12 @@ export function createSessionProviderRegistry() {
       throw new TypeError(`Session provider "${id}" must implement resolve(ref, context).`)
     }
     if (entries.has(id)) {
-      throw new Error(`Session provider namespace "${id}" is already registered.`)
+      const existing = entries.get(id)
+      throw new Error(
+        `Session provider namespace "${id}" is already registered` +
+          (existing.title === id ? '' : ` ("${existing.title}")`) +
+          '; the new provider was not installed.'
+      )
     }
     const title = typeof options.title === 'string' && options.title.trim().length > 0
       ? options.title.trim()

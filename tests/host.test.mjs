@@ -1929,3 +1929,16 @@ test('session_create delegates to a provider create when the parent is namespace
   assert.equal(calls[0].parentSessionId, 'p1')
   assert.equal(calls[0].text, 'go')
 })
+
+test('a duplicate provider registration fails and keeps the built-in local provider', async () => {
+  const h = harness()
+  const registry = h.state.services.sessionProviders
+  const local = registry.get('local')
+  assert.equal(local.title, 'This machine')
+  assert.throws(
+    () => registry.register('local', { async resolve(ref) { return { sessionId: ref } } }),
+    /already registered/
+  )
+  assert.equal(registry.get('local'), local)
+  assert.equal(registry.get('local').title, 'This machine')
+})

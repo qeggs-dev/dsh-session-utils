@@ -16,7 +16,7 @@ export function apply(ctx) {
 ```
 
 - `namespace`：小写字母开头，可含数字 / `.` / `_` / `-`；传入大写会被归一化为小写；
-- 同一个命名空间只能注册一次，重复注册会报错；
+- 同一个命名空间只能注册一次：重复注册会**失败且不替换**已有 provider（包括内置 `local`），错误信息会带出已有 provider 的 title；
 - 返回的 `capabilities` 是 provider 上实际实现了的操作列表。
 
 ## Provider 接口

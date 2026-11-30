@@ -73,3 +73,24 @@ test('list exposes metadata without the backend object', () => {
   assert.ok(PROVIDER_OPERATIONS.includes('cancelWait'))
   assert.ok(PROVIDER_OPERATIONS.includes('subagents'))
 })
+
+test('a duplicate registration fails without replacing the first provider', () => {
+  const registry = createSessionProviderRegistry()
+  const first = { async resolve(ref) { return { sessionId: ref } } }
+  registry.register('demo', first, { title: 'First backend' })
+
+  const second = { async resolve(ref) { return { sessionId: ref } } }
+  assert.throws(() => registry.register('demo', second, { title: 'Second backend' }), /already registered.*"First backend"/)
+  // Case differences do not create a second entry.
+  assert.throws(() => registry.register('Demo', second), /already registered/)
+  assert.equal(registry.get('demo').provider, first)
+  assert.equal(registry.get('demo').title, 'First backend')
+  assert.deepEqual(registry.namespaces(), ['demo'])
+
+  // The same rule protects the built-in local namespace.
+  const local = { async resolve(ref) { return { sessionId: ref } } }
+  registry.register('local', local, { title: 'This machine' })
+  assert.throws(() => registry.register('local', second), /already registered/)
+  assert.equal(registry.get('local').provider, local)
+  assert.equal(registry.get('local').title, 'This machine')
+})

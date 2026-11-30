@@ -31,7 +31,7 @@
 | 读 | `session_wait` | 不审批 |
 | 写 | `session_create` | 每次审批 |
 | 写 | `session_send`（发给别人） | 每次审批 |
-| 写 | `session_title` | 每次审批 |
+| 写 | `session_set_info` | 每次审批 |
 | 写 | `session_cancel_sleep` | 每次审批 |
 | 写 | `session_cancel_wait` | 每次审批 |
 | 写 | `session_archive` | 每次审批 |

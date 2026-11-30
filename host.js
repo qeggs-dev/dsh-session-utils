@@ -7,7 +7,7 @@
  * - `session_exists`  — does this Session id exist, and in what state;
  * - `session_info`   — metadata and event statistics for one Session (defaults to the caller);
  * - `session_create`  — a new Session with an explicit workspace/permission/preset/model/title, optionally started with a message;
- * - `session_title`   — rename one existing Session (pins the title);
+ * - `session_set_info` — set metadata (title, model, reasoning effort, agent preset) on one existing Session;
  * - `session_list`    — every non-archived Session, optionally only running ones;
  * - `session_subagent_list` — the subagent Sessions one Session spawned (address them as `parent/child`);
  * - `session_search`  — regex search across Session content (titles, context, thinking, tool calls, inputs, injections, or the whole log);
@@ -100,7 +100,7 @@ const MAX_PURPOSE_CHARS = 500
 const WRITE_TOOLS = Object.freeze([
   'session_create',
   'session_send',
-  'session_title',
+  'session_set_info',
   'session_cancel_sleep',
   'session_cancel_wait',
   'session_archive',
@@ -2774,7 +2774,7 @@ export function apply(ctx, config = {}) {
         },
         title: {
           type: 'string',
-          description: '可选：新会话的标题（创建后立即设置并固定，作为初始标题；之后可用 session_title 修改）。'
+          description: '可选：新会话的标题（创建后立即设置并固定，作为初始标题；之后可用 session_set_info 修改）。'
         },
         model: {
           type: 'string',
@@ -3080,21 +3080,25 @@ export function apply(ctx, config = {}) {
     }
   })
 
-  // ── session_title ───────────────────────────────────────────────────────
+  // ── session_set_info ────────────────────────────────────────────────────
 
   registerTool(ctx.tools, {
-    name: 'session_title',
+    name: 'session_set_info',
     description:
-      '修改已有会话的标题（与在 GUI 里重命名一致），并把它固定下来——之后的自动标题生成不会再覆盖它。' +
-      '目标必须已经存在，且不能是子智能体会话。' +
-      '发起方不是完全权限时需要一次用户授权。默认只允许同一工作区。',
+      '设置目标会话的元数据（与 session_info 相对）：标题（title）、模型（model）、推理强度（reasoning_effort）、' +
+      'Agent Preset（agent_preset），至少给一个。标题会被固定，之后的自动标题生成不会覆盖；模型走 DSH 的选模型路径' +
+      '（与 GUI 一致）；preset 会切换到新的 Agent Preset。目标必须已存在、不能是子智能体会话（显式 `<父>/<子>` 寻址除外）。' +
+      '发起方不是完全权限时需要一次用户授权；默认只允许同一工作区。',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['session_id', 'title'],
+      required: ['session_id'],
       properties: {
-        session_id: { type: 'string', description: '要重命名的会话 id。' },
-        title: { type: 'string', description: '新的标题（非空）。' },
+        session_id: { type: 'string', description: '要修改的会话 id（也接受 `<父会话 id>/<子代理 id>`）。' },
+        title: { type: 'string', description: '新的标题（非空）；设置后固定，不再被自动标题覆盖。' },
+        model: { type: 'string', description: '模型 id，或 `provider/model`（provider 前缀必须是可用 provider）。' },
+        reasoning_effort: { type: 'string', description: '推理强度（模型参数）；只给这个时沿用目标会话当前的模型。' },
+        agent_preset: { type: 'string', description: '要切换到的 Agent Preset id。' },
         workspace_id: WORKSPACE_ID_PARAM
       }
     },
@@ -3102,13 +3106,16 @@ export function apply(ctx, config = {}) {
       schema: {
         type: 'object',
         additionalProperties: false,
-        required: ['ok', 'sessionId', 'title'],
+        required: ['ok', 'sessionId', 'applied'],
         properties: {
           ok: { type: 'boolean' },
           sessionId: { type: 'string' },
+          applied: { type: 'array', items: { type: 'string' } },
           title: { type: 'string' },
           previousTitle: { type: 'string' },
-          seq: { type: 'number' }
+          model: { type: 'string' },
+          reasoningEffort: { type: 'string' },
+          agentPreset: { type: 'string' }
         }
       },
       render: (_args, value) => jsonBlock(value),
@@ -3117,45 +3124,102 @@ export function apply(ctx, config = {}) {
     timeoutMs: general.waitTimeoutMs + 60000,
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
-      const caller = callerSession(exec, 'session_title')
-      const remote = remoteTarget(input.session_id, 'rename')
+      const caller = callerSession(exec, 'session_set_info')
+      const remote = remoteTarget(input.session_id, 'setInfo')
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
-      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session id to rename.')
-      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_title')
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session to update.')
+      const wantsTitle = typeof input.title === 'string'
+      const wantsModel = input.model !== undefined || input.reasoning_effort !== undefined
+      const wantsPreset = typeof input.agent_preset === 'string' && input.agent_preset.trim().length > 0
+      if (!wantsTitle && !wantsModel && !wantsPreset) {
+        throw new Error('session_set_info needs at least one of title, model, reasoning_effort, or agent_preset.')
+      }
+      const title = wantsTitle ? input.title.trim() : ''
+      if (wantsTitle && title.length === 0) throw new Error('title must not be empty when supplied.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_set_info')
       const targetId = targetRef.id
-      const title = typeof input.title === 'string' ? input.title.trim() : ''
-      if (title.length === 0) throw new Error('title must not be empty: pass the new Session title.')
-
       const inspection = await inspectTarget(targetId, exec.signal)
       if (!targetRef.subagent) assertNotSubagent(inspection.meta, targetId)
       await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
-      const previousTitle = titleFromEvents(Array.isArray(inspection.events) ? inspection.events : []) ??
-        await sessionTitleOf(targetId, ctx.sessions.get(targetId))
+      const events = Array.isArray(inspection.events) ? inspection.events : []
+      const previousTitle = titleFromEvents(events) ?? await sessionTitleOf(targetId, ctx.sessions.get(targetId))
 
+      let targetSession = ctx.sessions.get(targetId)
+      let targetAgent = ctx.agents.get(targetId)
+      if ((wantsModel || wantsPreset) && (targetSession === undefined || (wantsPreset && targetAgent === undefined))) {
+        const found = await ctx.sessionController.resolveAgent(targetId)
+        if (found === undefined || found === null || 'error' in found) {
+          throw new Error(`Session ${targetId} cannot be loaded to update its metadata: ${found?.error?.message ?? 'its Agent could not be resumed'}`)
+        }
+        targetAgent = found.agent
+        targetSession = found.agent.session
+      }
+
+      const requested = [
+        wantsTitle ? `title="${title}"` : undefined,
+        wantsModel ? `model=${String(input.model ?? '')}${input.reasoning_effort === undefined ? '' : ` effort=${String(input.reasoning_effort)}`}` : undefined,
+        wantsPreset ? `preset=${input.agent_preset.trim()}` : undefined
+      ].filter(Boolean).join(', ')
       await authorizeWrite(
         exec,
-        'session_title',
-        `rename ${targetId}`,
+        'session_set_info',
+        `update ${targetId} (${requested})`,
         {
-          en: `Rename Session ${targetId}${previousTitle === undefined ? '' : ` from "${previousTitle}"`} to "${title}"?`,
-          zh: `把会话 ${targetId}${previousTitle === undefined ? '' : `（原「${previousTitle}」）`}重命名为「${title}」？`
+          en: `Update Session ${targetId}${previousTitle === undefined ? '' : ` "${previousTitle}"`}: ${requested}?`,
+          zh: `修改会话 ${targetId}${previousTitle === undefined ? '' : `「${previousTitle}」`}：${requested}？`
         }
       )
 
-      let renamed
-      try {
-        renamed = await ctx.sessionController.rename({ sessionId: targetId, title })
-      } catch (error) {
-        throw new Error(`Renaming session ${targetId} failed: ${messageOf(error)}`)
+      const result = { ok: true, sessionId: targetId, applied: [] }
+      if (wantsTitle) {
+        let renamed
+        try {
+          renamed = await ctx.sessionController.rename({ sessionId: targetId, title })
+        } catch (error) {
+          throw new Error(`Setting the title of session ${targetId} failed: ${messageOf(error)}`)
+        }
+        result.title = typeof renamed?.title === 'string' && renamed.title.trim().length > 0 ? renamed.title.trim() : title
+        if (previousTitle !== undefined) result.previousTitle = previousTitle
+        result.applied.push('title')
       }
-      return {
-        ok: true,
-        sessionId: targetId,
-        title: typeof renamed?.title === 'string' && renamed.title.trim().length > 0 ? renamed.title.trim() : title,
-        ...(previousTitle === undefined ? {} : { previousTitle }),
-        ...(typeof renamed?.seq === 'number' ? { seq: renamed.seq } : {})
+      if (wantsModel) {
+        let fallback
+        try {
+          fallback = callerSelection(targetSession)
+        } catch {
+          fallback = callerSelection(caller)
+        }
+        const selection = await resolveModelChoice(input.model, input.reasoning_effort, fallback)
+        try {
+          const selected = await ctx.sessionController.selectModel({
+            sessionId: targetId,
+            provider: selection.provider,
+            model: selection.model,
+            ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort })
+          })
+          const appliedSelection = selected?.selected !== undefined ? selected.selected : selection
+          result.model = appliedSelection.model
+          if (appliedSelection.reasoningEffort !== undefined) result.reasoningEffort = appliedSelection.reasoningEffort
+        } catch (error) {
+          throw new Error(`Setting the model of session ${targetId} failed: ${messageOf(error)}`)
+        }
+        result.applied.push('model')
       }
+      if (wantsPreset) {
+        const presets = ctx.get('agentPresets')
+        if (presets === undefined || typeof presets.select !== 'function') {
+          throw new Error('Agent preset editing requires the agentPresets service, which this Host does not expose.')
+        }
+        try {
+          const selected = await presets.select(targetAgent, input.agent_preset.trim())
+          result.agentPreset = typeof selected === 'string' ? selected : input.agent_preset.trim()
+        } catch (error) {
+          throw new Error(`Switching the agent preset of session ${targetId} failed: ${messageOf(error)}`)
+        }
+        result.applied.push('agentPreset')
+      }
+      return result
     }
   })
 
@@ -4432,7 +4496,7 @@ export function apply(ctx, config = {}) {
     subagents: (args, exec) => runLocalTool('session_subagent_list', args, exec),
     search: (args, exec) => runLocalTool('session_search', args, exec),
     create: (args, exec) => runLocalTool('session_create', args, exec),
-    rename: (args, exec) => runLocalTool('session_title', args, exec),
+    setInfo: (args, exec) => runLocalTool('session_set_info', args, exec),
     send: (args, exec) => runLocalTool('session_send', args, exec),
     wait: (args, exec) => runLocalTool('session_wait', args, exec),
     fork: (args, exec) => runLocalTool('session_fork', args, exec),

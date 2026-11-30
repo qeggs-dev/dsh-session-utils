@@ -1286,24 +1286,24 @@ test('session_create without a title never renames', async () => {
   assert.equal(result.title, undefined)
 })
 
-test('session_title renames an existing session and reports the previous title', async () => {
+test('session_set_info sets the title and reports the previous one', async () => {
   const h = harness()
   h.addSession('session-source')
   h.state.titles.set('session-source', 'Old Title')
-  const result = await h.tools.get('session_title').execute({ description: 'test', session_id: 'session-source', title: 'New Title' }, h.exec)
+  const result = await h.tools.get('session_set_info').execute({ description: 'test', session_id: 'session-source', title: 'New Title' }, h.exec)
   const rename = h.state.calls.find((call) => call.kind === 'rename')
   assert.ok(rename, 'rename must be called')
   assert.deepEqual(rename.request, { sessionId: 'session-source', title: 'New Title' })
   assert.equal(result.title, 'New Title')
   assert.equal(result.previousTitle, 'session-source title', 'the log carries the newest title')
-  assert.equal(result.seq, 1)
+  assert.deepEqual(result.applied, ['title'])
 })
 
-test('session_title rejects an empty title and asks a confined caller', async () => {
+test('session_set_info rejects an empty title and asks a confined caller', async () => {
   const h = harness()
   h.addSession('session-source')
   await assert.rejects(
-    () => h.tools.get('session_title').execute({ description: 'test', session_id: 'session-source', title: '   ' }, h.exec),
+    () => h.tools.get('session_set_info').execute({ description: 'test', session_id: 'session-source', title: '   ' }, h.exec),
     /title must not be empty/
   )
   assert.equal(h.state.calls.some((call) => call.kind === 'rename'), false)
@@ -1312,7 +1312,7 @@ test('session_title rejects an empty title and asks a confined caller', async ()
   confined.addSession('session-source')
   confined.state.approvalOutcome = 'rejected'
   await assert.rejects(
-    () => confined.tools.get('session_title').execute({ description: 'test', session_id: 'session-source', title: 'X' }, confined.exec),
+    () => confined.tools.get('session_set_info').execute({ description: 'test', session_id: 'session-source', title: 'X' }, confined.exec),
     /Not approved/
   )
   assert.equal(confined.state.calls.filter((call) => call.kind === 'approval').length, 1)
@@ -1856,7 +1856,7 @@ test('the built-in local provider is registered with every operation', async () 
   const local = registry.get('local')
   assert.equal(local.title, 'This machine')
   assert.equal(typeof local.provider.resolve, 'function')
-  for (const operation of ['exists', 'info', 'list', 'subagents', 'search', 'create', 'rename', 'send', 'wait', 'fork', 'archive', 'move', 'cancelSleep', 'cancelWait']) {
+  for (const operation of ['exists', 'info', 'list', 'subagents', 'search', 'create', 'setInfo', 'send', 'wait', 'fork', 'archive', 'move', 'cancelSleep', 'cancelWait', 'access']) {
     assert.equal(typeof local.provider[operation], 'function', operation)
   }
 })
@@ -2127,4 +2127,36 @@ test('session_export writes a zip and session_import replays it into a new sessi
     'turn/end',
     'session/title'
   ])
+})
+
+test('session_set_info can apply title, model, and agent preset in one call', async () => {
+  const h = harness()
+  h.addSession('session-source')
+  h.state.services.agentPresets = { select: async (agent, preset) => preset }
+  const result = await h.tools.get('session_set_info').execute({
+    description: 'test',
+    session_id: 'session-source',
+    title: 'Renamed',
+    model: 'deepseek-pro',
+    reasoning_effort: 'high',
+    agent_preset: 'cordis'
+  }, h.exec)
+  assert.deepEqual(result.applied, ['title', 'model', 'agentPreset'])
+  assert.equal(result.title, 'Renamed')
+  assert.equal(result.model, 'deepseek-pro')
+  assert.equal(result.reasoningEffort, 'high')
+  assert.equal(result.agentPreset, 'cordis')
+  const select = h.state.calls.find((call) => call.kind === 'selectModel').request
+  assert.equal(select.provider, 'deepseek-official')
+  assert.equal(select.model, 'deepseek-pro')
+  assert.equal(select.reasoningEffort, 'high')
+})
+
+test('session_set_info requires at least one metadata field', async () => {
+  const h = harness()
+  h.addSession('session-source')
+  await assert.rejects(
+    () => h.tools.get('session_set_info').execute({ description: 'test', session_id: 'session-source' }, h.exec),
+    /needs at least one of/
+  )
 })

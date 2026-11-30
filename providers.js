@@ -32,7 +32,7 @@ export const PROVIDER_OPERATIONS = Object.freeze([
   'subagents',
   'search',
   'create',
-  'rename',
+  'setInfo',
   'send',
   'wait',
   'fork',

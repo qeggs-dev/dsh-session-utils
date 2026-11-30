@@ -11,7 +11,7 @@
 2. **只有非自己的会话才会阻塞等待**：目标是调用者自己时从不等待（等自己的 turn 结束必然死锁）。
    `session_wait` 因此直接拒绝等待自己；给自己 `session_send` 仍然可以，只是不等待。
 3. **写工具默认要提权，读工具默认不要**：发起方不是 `danger-full-access` 时，
-   `session_create`、`session_send`（发给别人）、`session_title`、`session_cancel_sleep`、`session_cancel_wait`、
+   `session_create`、`session_send`（发给别人）、`session_set_info`、`session_cancel_sleep`、`session_cancel_wait`、
    `session_archive`、`session_fork`、`session_move`、`session_access`
    **默认每次操作**都要一次用户授权——复用 DSH 自己的审批路径（`approval.request`：`ask` 弹窗、
    `never` 自动拒绝）。完全权限直接执行。只读的 `workspace_list` / `session_exists` / `session_info` /
@@ -65,7 +65,7 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 | `workspace` | 当前会话所在工作区 | 标题 / 路径 / id；按 `workspaceId` 创建，所以会直接出现在该工作区下 |
 | `permission` | 当前会话的权限 | `read-only` / `workspace-write` / `danger-full-access`；**高于当前会话会被拒绝** |
 | `agent_preset` | 当前会话的 preset | 取自 `agentPreset` projection，退回 header |
-| `title` | 无 | 新会话的**初始标题**：创建后立即 `sessionController.rename` 写入并固定，之后的自动标题生成不会覆盖；要改已有会话用 `session_title` |
+| `title` | 无 | 新会话的**初始标题**：创建后立即 `sessionController.rename` 写入并固定，之后的自动标题生成不会覆盖；要改已有会话用 `session_set_info` |
 | `model` | 当前会话当前使用的模型 | 模型 id，或 `provider/model`（前缀必须是可用 provider） |
 | `reasoning_effort` | 当前会话当前使用的强度 | 模型参数 |
 | `text` | 无 | 首条消息；给出时创建后立即投递并开始这一轮（这就是「发起」），省略只建空会话 |
@@ -84,15 +84,24 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 - 带 `text` 时，首条消息走与 `session_send` 相同的**插件推送路径**（`agent-message` 源），只是不带发送者前缀；
 - `callback: true` 沿用 `session_send` 的回调：首条消息那一轮结束后输出推回发起方会话。
 
-## session_title
+## session_set_info
 
-重命名一个已有会话，走 `sessionController.rename({ sessionId, title })`——与 GUI 里重命名同一条路径。
-返回 `{ ok, sessionId, title, previousTitle?, seq? }`。
+设置目标会话的元数据，和 `session_info`（读取）相对。参数：`session_id`，以及至少一个：
 
+| 参数 | 说明 |
+|---|---|
+| `title` | 新标题（非空）；写入即固定，自动标题不会再覆盖 |
+| `model` | 模型 id 或 `provider/model` |
+| `reasoning_effort` | 推理强度；只给这个时沿用目标当前的模型 |
+| `agent_preset` | 切换到的 Agent Preset id |
+| `workspace_id` | 单次跨工作区授权 |
+
+返回 `{ ok, sessionId, applied: ["title" | "model" | "agentPreset"...], title?, previousTitle?, model?, reasoningEffort?, agentPreset? }`。
+
+- 标题走 `sessionController.rename`，模型走 `sessionController.selectModel`（与 GUI 同一条路径），preset 走 `agentPresets.select`；
 - `previousTitle` 优先取日志里最新的 `session/title` 事件，没有再看 projection；
-- 标题写入后即**固定**：之后的自动标题生成不会再覆盖它；
-- 子智能体会话拒绝；工作区边界与其它写操作一致（`workspace_id` 可作单次跨工作区授权）；
-- 操作性工具：非完全权限的发起方每次重命名都要一次授权，弹窗里带原标题与新标题。
+- 子智能体会话拒绝（显式 `<父>/<子>` 寻址除外）；工作区边界与其它写操作一致；
+- 非完全权限的发起方每次调用一次授权，弹窗里列出要改的字段。
 
 ## session_exists
 

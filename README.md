@@ -8,7 +8,9 @@
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2f5fc4?style=flat-square"></a>
   <a href="https://github.com/qeggs-dev/dsh-session-utils"><img alt="DSH plugin" src="https://img.shields.io/badge/DSH-plugin-2f5fc4?style=flat-square"></a>
   <img alt="Version" src="https://img.shields.io/badge/version-0.2.0-informational?style=flat-square">
+  <img alt="Tools" src="https://img.shields.io/badge/tools-14-2f5fc4?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/qeggs-dev/dsh-session-utils?style=flat-square">
+  <img alt="Issues" src="https://img.shields.io/github/issues/qeggs-dev/dsh-session-utils?style=flat-square">
 </p>
 
 <img src="docs/banner.png" alt="会话树与工具面板" width="100%">

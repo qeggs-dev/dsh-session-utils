@@ -62,7 +62,6 @@ export const inject = [
 ]
 
 /** How often a blocking wait re-reads agent status. */
-const POLL_MS = 400
 /** Default cap for an implicit "wait until idle" before a write. */
 const DEFAULT_WAIT_MS = 300000
 /** Default cap for `session_wait`'s own timeout. */
@@ -1091,22 +1090,30 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * Poll one predicate until it holds, the deadline passes, or the run aborts.
+   * Wait for one Session's agent status transition.
    *
-   * @param {() => boolean} predicate - condition to observe.
+   * DSH emits `api-session/status` on every idle ⇄ running change, so this is
+   * event-driven: no timer polling. The current status is checked first to
+   * cover a transition that happened before the listener was attached; the
+   * timeout resolves with `matched: false` (the caller decides what that
+   * means), and abort rejects with the signal reason.
+   *
+   * @param {string} sessionId - Session whose Agent status matters.
+   * @param {boolean} wantRunning - wait for running when true, idle when false.
    * @param {number} timeoutMs - cap in milliseconds.
    * @param {AbortSignal | undefined} signal - caller cancellation.
    * @returns {Promise<{ matched: boolean, waitedMs: number }>} the outcome.
    */
-  function pollUntil(predicate, timeoutMs, signal) {
+  function waitForStatus(sessionId, wantRunning, timeoutMs, signal) {
     const startedAt = Date.now()
-    const deadline = startedAt + timeoutMs
     return new Promise((resolve, reject) => {
       let settled = false
       let timer
+      let dispose = () => {}
       const cleanup = () => {
-        clearInterval(timer)
+        dispose()
         signal?.removeEventListener('abort', onAbort)
+        if (timer !== undefined) clearTimeout(timer)
       }
       const finish = (matched) => {
         if (settled) return
@@ -1114,42 +1121,38 @@ export function apply(ctx, config = {}) {
         cleanup()
         resolve({ matched, waitedMs: Date.now() - startedAt })
       }
-      const fail = (error) => {
+      const onAbort = () => {
         if (settled) return
         settled = true
         cleanup()
-        reject(error)
+        reject(signal?.reason instanceof Error ? signal.reason : new Error('wait cancelled'))
       }
-      const onAbort = () => fail(signal?.reason instanceof Error ? signal.reason : new Error('wait cancelled'))
-      const check = () => {
-        let matched = false
-        try {
-          matched = predicate()
-        } catch (error) {
-          fail(error)
-          return
-        }
-        if (matched) finish(true)
-        else if (Date.now() >= deadline) finish(false)
+      const onStatus = (id, running) => {
+        if (id === sessionId && running === wantRunning) finish(true)
       }
       if (signal?.aborted) {
         onAbort()
         return
       }
-      timer = setInterval(check, POLL_MS)
+      if ((statusOf(sessionId) === 'running') === wantRunning) {
+        finish(true)
+        return
+      }
+      dispose = ctx.on('api-session/status', onStatus)
       signal?.addEventListener('abort', onAbort, { once: true })
-      check()
+      timer = setTimeout(() => finish(false), Math.max(0, timeoutMs))
+      timer?.unref?.()
     })
   }
 
   /** Wait until a target agent stops running. */
   function waitUntilIdle(sessionId, timeoutMs, signal) {
-    return pollUntil(() => statusOf(sessionId) !== 'running', timeoutMs, signal)
+    return waitForStatus(sessionId, false, timeoutMs, signal)
   }
 
   /** Wait until a target agent starts running. */
   function waitUntilRunning(sessionId, timeoutMs, signal) {
-    return pollUntil(() => statusOf(sessionId) === 'running', timeoutMs, signal)
+    return waitForStatus(sessionId, true, timeoutMs, signal)
   }
 
   /**

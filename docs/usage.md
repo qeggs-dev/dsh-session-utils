@@ -5,7 +5,7 @@
 ## 贯穿全部工具的规则
 
 1. **只有「写前需要它停下」的工具才等目标结束**：`session_archive` / `session_fork` / `session_move` / `session_access`
-   在目标 `agent.status === 'running'` 时，每 400ms 轮询一次状态，等这一轮结束后再动手。
+   在目标 `agent.status === 'running'` 时，订阅 DSH 的 `api-session/status` 事件等这一轮结束（**事件驱动，不轮询**），再动手。
    等待上限由 `waitTimeoutMs` 控制（默认 5 分钟）；超时直接报错，**不执行**任何写操作。
    `session_send` 不等——它只等对方收到消息（见下）。
 2. **只有非自己的会话才会阻塞等待**：目标是调用者自己时从不等待（等自己的 turn 结束必然死锁）。

@@ -365,13 +365,21 @@ function harness(options = {}) {
   addSession('session-source')
 
   /** Dispatch one Session event into the plugin's global listener. */
+  function setAgentStatus(id, status) {
+    const agent = state.agents.get(id) ?? { id }
+    agent.status = status
+    state.agents.set(id, agent)
+    const listener = state.listeners.get('api-session/status')
+    if (listener !== undefined) listener(id, status === 'running')
+  }
+
   function emitSession(sessionId, event) {
     const listener = state.listeners.get('session/event')
     if (listener === undefined) throw new Error('no session/event listener registered')
     listener({ id: sessionId }, event)
   }
 
-  return { ctx, tools, exec, state, workspaces, addSession, emitSession, agentFor, waitProviders }
+  return { ctx, tools, exec, state, workspaces, addSession, emitSession, setAgentStatus, agentFor, waitProviders }
 }
 
 test('plugin identity', () => {
@@ -821,7 +829,7 @@ test('session_wait refuses self and returns immediately for an idle target', asy
 
 test('session_wait returns the assistant text produced by the finished turn', async () => {  const h = harness()
   const source = h.addSession('session-source')
-  h.state.agents.set('session-source', { id: 'session-source', status: 'running' })
+  h.setAgentStatus('session-source', 'running')
   setTimeout(() => {
     source.events.push({
       type: 'assistant/message',
@@ -830,7 +838,7 @@ test('session_wait returns the assistant text produced by the finished turn', as
       data: { message: { content: [{ type: 'text', text: 'answer' }] } }
     })
     source.events.push({ type: 'turn/end', seq: source.events.length, time: 2001, data: { turn: 2, reason: { kind: 'completed' } } })
-    h.state.agents.set('session-source', { id: 'session-source', status: 'idle' })
+    h.setAgentStatus('session-source', 'idle')
   }, 50)
   const result = await h.tools.get('session_wait').execute({ description: 'test', session_id: 'session-source' }, h.exec)
   assert.equal(result.produced, true)

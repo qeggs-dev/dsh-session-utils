@@ -15,7 +15,6 @@
         wakeGraceMs: 2000               # session_wait 对「刚 send 还没醒」的宽限
         maxListedSessions: 30           # session_list 默认行数
         maxChars: 12000                 # session_wait 结果字符预算
-        maxSearchMatches: 500           # session_search 总匹配预算（0 = 不限）
         approvalSkips: ''                # 逗号分隔：强制关闭这些工具的审批
         approvalForce: ''                # 逗号分隔：强制打开这些工具的审批
 ```

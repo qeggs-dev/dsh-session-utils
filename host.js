@@ -73,8 +73,8 @@ const DEFAULT_WAKE_GRACE_MS = 2000
 const DEFAULT_LIST_LIMIT = 30
 const MAX_LIST_LIMIT = 100
 const DEFAULT_SEARCH_MATCHES = 20
-/** Default match budget for one session_search: stop scanning once reached (0 = unlimited). */
-const DEFAULT_MAX_MATCHES = 500
+/** Default scan budget for one session_search: stop scanning once reached (0 = unlimited). */
+const DEFAULT_SCAN_BUDGET = 500
 const MAX_SEARCH_MATCHES = 1000
 const MAX_COLLECTED_MATCHES = 20000
 const DEFAULT_SCAN_SESSIONS = 50
@@ -151,7 +151,6 @@ function loadConfigSchema() {
       wakeGraceMs: schema.number().default(DEFAULT_WAKE_GRACE_MS),
       maxListedSessions: schema.number().default(DEFAULT_LIST_LIMIT),
       maxChars: schema.number().default(DEFAULT_MAX_CHARS),
-      maxSearchMatches: schema.number().default(DEFAULT_MAX_MATCHES),
       approvalSkips: schema.string().default(''),
       approvalForce: schema.string().default('')
     })
@@ -394,9 +393,6 @@ export function apply(ctx, config = {}) {
   const wakeGraceMs = clampMs(config.wakeGraceMs, DEFAULT_WAKE_GRACE_MS, 0, 30000)
   const defaultListLimit = Math.min(positiveInteger(config.maxListedSessions, DEFAULT_LIST_LIMIT), MAX_LIST_LIMIT)
   const maxChars = positiveInteger(config.maxChars, DEFAULT_MAX_CHARS)
-  const configuredMaxMatches = Number.isFinite(config.maxSearchMatches) && config.maxSearchMatches >= 0
-    ? Math.min(Math.floor(config.maxSearchMatches), MAX_COLLECTED_MATCHES)
-    : DEFAULT_MAX_MATCHES
 
   /**
    * Per-tool approval overrides. An absent entry means the tool's default:
@@ -2250,7 +2246,7 @@ export function apply(ctx, config = {}) {
       'session_log（整个 session log：所有事件类型 + 原始 JSON）。' +
       '默认跨工作区、按最近活跃顺序扫描未归档会话；可用 workspace_id 限定工作区。' +
       '扫描默认按本机 CPU 可用核心数并行读取与匹配（concurrency 可调），结果按会话分组（树形：先会话标题 + id，再它下面的匹配），' +
-      '`limit` 只限制返回的条目数；`max_matches` 是总匹配预算（默认 500，0 = 不限），' +
+      '`limit` 只限制返回的条目数；`max_scan` 是最大扫描预算（默认 500，0 = 不限），' +
       '达到预算就停止扫描并返回（此时 `total` 是停止前已找到的数量，`stoppedEarly=true`）。' +
       '只读工具，不需要授权。',
     parameters: {
@@ -2309,11 +2305,11 @@ export function apply(ctx, config = {}) {
           maximum: MAX_SEARCH_CONCURRENCY,
           description: `并行读取 / 匹配的并发数，默认取本机 CPU 可用核心数（1–${MAX_SEARCH_CONCURRENCY}）。`
         },
-        max_matches: {
+        max_scan: {
           type: 'integer',
           minimum: 0,
           maximum: MAX_COLLECTED_MATCHES,
-          description: '总匹配预算：找到这么多条就停止扫描并返回；0 表示不限（最多仍收集 20000 条）。默认取插件配置 maxSearchMatches（500）。'
+          description: '最大扫描预算：扫描到这么多条匹配就停止并返回；0 表示不限（最多仍收集 20000 条）。默认 500。'
         }
       }
     },
@@ -2387,10 +2383,10 @@ export function apply(ctx, config = {}) {
       const mode = isSearchMode(input.mode) ? input.mode : 'session_log'
       const limit = Math.min(positiveInteger(input.limit, DEFAULT_SEARCH_MATCHES), MAX_SEARCH_MATCHES)
       const maxSessions = Math.min(positiveInteger(input.max_sessions, DEFAULT_SCAN_SESSIONS), MAX_SCAN_SESSIONS)
-      const maxMatches = input.max_matches === 0
+      const maxScan = input.max_scan === 0
         ? 0
-        : Math.min(positiveInteger(input.max_matches, configuredMaxMatches), MAX_COLLECTED_MATCHES)
-      const budget = maxMatches === 0 ? Infinity : maxMatches
+        : Math.min(positiveInteger(input.max_scan, DEFAULT_SCAN_BUDGET), MAX_COLLECTED_MATCHES)
+      const budget = maxScan === 0 ? Infinity : maxScan
       const sessionCap = budget === Infinity ? MAX_COLLECTED_MATCHES : Math.min(budget, MAX_COLLECTED_MATCHES)
       const archived = archivedSet()
       const owner = new Map()

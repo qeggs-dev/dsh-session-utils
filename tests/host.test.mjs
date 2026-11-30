@@ -1,5 +1,5 @@
 /**
- * Contract tests for the six Session Utils tools.
+ * Contract tests for the Session Utils tools.
  *
  * These drive the Host half with in-memory fakes: no Harness, no database, no
  * profile. They pin the observable contract — which service call each tool

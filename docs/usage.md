@@ -4,33 +4,36 @@
 
 ## 贯穿全部工具的规则
 
-1. **只有「写前需要它停下」的工具才等目标结束**：`session_archive` / `session_fork` / `session_move`
+1. **只有「写前需要它停下」的工具才等目标结束**：`session_archive` / `session_fork` / `session_move` / `session_access`
    在目标 `agent.status === 'running'` 时，每 400ms 轮询一次状态，等这一轮结束后再动手。
    等待上限由 `waitTimeoutMs` 控制（默认 5 分钟）；超时直接报错，**不执行**任何写操作。
    `session_send` 不等——它只等对方收到消息（见下）。
 2. **只有非自己的会话才会阻塞等待**：目标是调用者自己时从不等待（等自己的 turn 结束必然死锁）。
    `session_wait` 因此直接拒绝等待自己；给自己 `session_send` 仍然可以，只是不等待。
-3. **操作性工具全要提权，读取性工具全不要**：发起方不是 `danger-full-access` 时，
-   `session_create`、`session_send`（发给别人）、`session_cancel_sleep`、`session_cancel_wait`、
-   `session_archive`、`session_fork`、`session_move`
-   **每次操作**都要一次用户授权——复用 DSH 自己的审批路径（`approval.request`：`ask` 弹窗、
-   `never` 自动拒绝）。完全权限直接执行。只读的 `workspace_list` / `session_exists` /
-   `session_list` / `session_wait` 从不要求授权；给自己 `session_send` 也不要求（消息没有离开本会话）。
+3. **写工具默认要提权，读工具默认不要**：发起方不是 `danger-full-access` 时，
+   `session_create`、`session_send`（发给别人）、`session_title`、`session_cancel_sleep`、`session_cancel_wait`、
+   `session_archive`、`session_fork`、`session_move`、`session_access`
+   **默认每次操作**都要一次用户授权——复用 DSH 自己的审批路径（`approval.request`：`ask` 弹窗、
+   `never` 自动拒绝）。完全权限直接执行。只读的 `workspace_list` / `session_exists` / `session_info` /
+   `session_list` / `session_subagent_list` / `session_search` / `session_wait` 默认从不要求授权；
+   给自己 `session_send` 也不要求（消息没有离开本会话）。设置页可以按工具关闭写工具的审批，
+   也可以给读工具打开审批。
 4. **所有写操作只对已存在的会话生效**：`session_send` 先按 id 冷读目标，不存在直接报「找不到会话」，
-   绝不会隐式新建；`session_archive` / `session_fork` / `session_move` 同样先检查存在性。
+   绝不会隐式新建；`session_archive` / `session_fork` / `session_move` / `session_access` 同样先检查存在性。
    要确定一个 id 是否有效，用 `session_exists`。
 5. **工作区边界与 `workspace_id`**：默认只允许操作与调用者同一工作区的会话（先按注册工作区比 id，
-   目录未注册时退回比较规范化路径）。**十个工具都接受可选的 `workspace_id`**（工作区 id / 标题 /
+   目录未注册时退回比较规范化路径）。**全部 16 个工具都接受可选的 `workspace_id`**（工作区 id / 标题 /
    路径）：给出时目标会话必须属于该工作区，而且这一传参本身就是**这次调用**的跨工作区授权，
    不再需要 `allowCrossWorkspace`。`allowCrossWorkspace: true` 仍然可以一次性放开所有调用。
-6. **归档集合是全局的**：`session_list` 排除归档会话，`send` / `wait` / `fork` / `archive`
-   拒绝归档会话（先取消归档）。
-7. **子智能体会话**不是普通会话：`send` / `wait` / `fork` / `archive` / `move` 拒绝它们；
-   `session_list` 默认不列出（`include_subagents: true` 可包含）。
+6. **归档集合是全局的**：`session_list` 排除归档会话；`session_send` / `session_fork` / `session_move`
+   拒绝归档会话（先取消归档）；`session_wait` 不报错，返回 `produced=false`；`session_archive`
+   返回 `alreadyArchived=true`。
+7. **子智能体会话**不是普通会话：`send` / `wait` / `fork` / `archive` / `move` / `access` 用普通 id 寻址时拒绝它们；
+   `<父 id>/<子 id>` 显式寻址除外；`session_list` 默认不列出（`include_subagents: true` 可包含）。
 8. **每个工具都必须带 `description` 参数**（审计用）：填写这次调用的目的，不超过 500 字符、
    不能含换行；缺失、空白、控制字符或超长会被直接拒绝，不执行任何操作。这段文字同时出现在
    审批卡的 `reason` 与 `displayReason`（`Purpose: …` / `目的：…`），以及结果 JSON 的 `purpose` 字段，
-   所以逐条日志都能回答「为什么调了这个工具」。
+   所以逐条日志都能回答「为什么调了这个工具」。触发审批时这段文字也会出现在审批卡上。
 
 ## workspace_id（显式工作区）
 
@@ -93,8 +96,9 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 
 ## session_exists
 
-只读。参数 `session_id`。判定顺序：`sessionController.inspect`（冷读日志，能拿到标题）→
-失败时退回 `sessionController.list()` 的行数据（日志损坏但仍存在的情况）。返回：
+只读。参数 `session_id`。判定顺序：`inspectTarget()` 先在会话已加载时读内存快照，否则用
+`sessionPersistence.stat/open/read` 冷读日志；都拿不到时再退回 `sessionController.list()` 的行数据。
+返回：
 
 - `exists`（不存在不是错误，`exists=false`）；
 - `live` / `running` / `archived` / `readable`（`readable=false` 表示日志读不出来）；
@@ -102,10 +106,19 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 
 典型用途：`session_fork` / `session_move` 拿到新 id 后确认它真的可读；`session_send` 之前先确认目标 id 有效。
 
+## session_info
+
+只读。不填 `session_id` 时返回**调用方自己**（子代理拿到的是自己的数据），也接受任意 id 或 `<父>/<子>`。
+参数：`session_id`（可选）、`workspace_id`。返回：id、title、workspace、cwd、self、running、live、
+blank、archived、readable、createdAt / updatedAt、parentSessionId、origin、delegationDepth、agentPreset、
+isSeeded、workspaceMatches（给出 `workspace_id` 时）、`stats`（events / 首末 seq 与时间 / turns /
+assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eventTypes` 计数，以及目标
+本身是子代理时的 `subagent`（父 id、path、name、label、mode、activity、depth、hasChildren）。
+
 ## session_list
 
-参数：`active`（boolean）、`workspace`（标题 / 路径 / id）、`limit`（默认 30，上限 100）、
-`include_subagents`（默认 false）。
+参数：`active`（boolean）、`workspace`（标题 / 路径 / id）、`workspace_id`（与 `workspace` 等价）、
+`limit`（默认 30，上限 100）、`include_subagents`（默认 false）。
 
 数据来自 `sessionController.list()`（`SessionSummary`：`running` / `blank` / `updatedAt` /
 `cwd` / `origin` / `parentSessionId`），工作区归属来自 `workspaceRegistry.list()` 的
@@ -150,6 +163,7 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 | `include_subagents` | false | 也搜子智能体会话 |
 | `limit` | 20 | 返回哪些匹配：数字 `N` = 取前 N 条；对象 `{s, e}` 是**含两端**的切片，省略 `s` 从头、省略 `e` 到末尾，负数从末尾倒数（`-1` 是最后一条，所以 `{s: 0, e: -1}` 是全部）。只影响返回内容，`total` 始终是扫描到的全部匹配数 |
 | `max_sessions` | 50 | 最多扫描多少个会话（按最近活跃排序，上限 500） |
+| `concurrency` | CPU 核心数 | 并行读取 / 匹配的并发数（1–16） |
 
 `mode` 与事件/内容块的对应关系：
 
@@ -230,7 +244,7 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 轮次不会被误推。超过 `waitTimeoutMs` 没等到就推一条超时提示。
 `callback` 与 `session_wait` 二选一；给自己发消息时不允许 `callback`。
 
-发送只保证**投递**，不会把回复推回来——接着用 `session_wait`。
+发送默认只保证**投递**，不会把回复推回来——接着用 `session_wait`；只有 `callback: true` 时才会推回。
 
 ## session_wait
 
@@ -320,8 +334,8 @@ DSH 把「会话属于哪个工作区」绑定在**不可变的 `SessionHeader.c
   返回 `rehomed: true`、新 `sessionId`、`previousSessionId`。原会话归档失败时返回
   `warning`，副本仍然可用。
 
-复制日志时会顺手把后端投递水印（`session-log-deepseek/delivery-accepted`）里的
-`sessionId` 改写成新 id：v4 格式只允许「有 `parentSession` 且位于继承前缀内」的外来水印，
+复制日志时会把**凡是 `data.sessionId` 等于源 id 的事件**都改写成新 id（包括后端投递水印
+`session-log-deepseek/delivery-accepted`）：v4 格式只允许「有 `parentSession` 且位于继承前缀内」的外来水印，
 而迁移出的是根会话，不改写会让整份日志判为损坏（`current-generation delivery marker
 names the wrong Session`）。只改这一个字段，不动对话内容。
 
@@ -338,11 +352,12 @@ names the wrong Session`）。只改这一个字段，不动对话内容。
 - 和所有写工具一样：调用方不是 `danger-full-access` 时默认每次要一次审批，设置页可以关闭该工具的审批；
 - 权限没变化时直接返回 `changed=false`，不弹审批；
 - 目标正在运行时先等这一轮结束；不能修改调用方自己。
+
 ## 客户端：复制会话 ID
 
 `conversation.input.left` 槽位里一个紧凑按钮：点击把当前 Session ID 写入剪贴板，
-就地显示「已复制 / 复制失败」（1.6 秒后复原），悬停标题带完整 id。剪贴板优先
-`navigator.clipboard.writeText`，失败退回隐藏 textarea + `execCommand('copy')`。
+就显示「已复制 / 复制失败」（1.6 秒后复原），悬停标题带完整 id。剪贴板优先
+`navigator.clipboard.writeText`；该 API 不可用时退回隐藏 textarea + `execCommand('copy')`，可用但被拒绝时显示「复制失败」。
 按钮文字走 Client locale 服务（zh / zh-CN / en / en-US）。
 
 > 会话列表「…」菜单里产品自带的「复制会话 ID」仍然可用；这个按钮只是把它挪到会话视图里。

@@ -2,6 +2,8 @@
 
 插件行的 config 字段，写进 profile 的 patch 或在插件详情页里改。
 
+数值会被夹取到安全范围：`waitTimeoutMs` 1s–600s、`wakeGraceMs` 0–30s、`maxListedSessions` ≤100、`maxChars` 为正整数；未知工具名会被忽略。
+
 ```yaml
 - insert:
     - id: session-utils

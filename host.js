@@ -17,7 +17,8 @@
  * - `session_cancel_wait`  — end any blocking wait in a target Session through `dsh-job-wait`'s `waitControl` hub (only registered while that plugin is mounted);
  * - `session_fork`    — duplicate a Session into a new branch (parent lineage kept);
  * - `session_archive` — hide a Session from every list (data preserved);
- * - `session_move`    — re-home a Session into another workspace.
+ * - `session_move`    — re-home a Session into another workspace;
+ * - `session_access`  — change one Session's sandbox permission (a write tool).
  *
  * Cross-cutting rule: before touching a Session that is currently running, the
  * tool waits for its turn to end. That wait is only ever taken for a target
@@ -118,7 +119,8 @@ const READ_TOOLS = Object.freeze([
   'session_info',
   'session_list',
   'session_subagent_list',
-  'session_search'
+  'session_search',
+  'session_wait'
 ])
 
 /** Every tool the settings page can toggle. */
@@ -4019,8 +4021,8 @@ export function apply(ctx, config = {}) {
     name: 'session_access',
     description:
       '修改一个目标会话的权限（read-only / workspace-write / danger-full-access）。' +
-      '目标权限可以高于、等于或低于调用方；这是写操作，并且**无论如何都需要一次审批**——' +
-      '即使调用方在 danger-full-access、即使设置页把该工具的审批关掉，也仍然会弹审批。' +
+      '目标权限可以高于、等于或低于调用方；和其它写工具一样，调用方不是 danger-full-access 时默认要一次审批，' +
+      '设置页可以关闭该工具的审批；权限没有变化时直接返回 changed=false，不弹审批。' +
       '目标正在运行时先等这一轮结束；不能修改调用方自己。默认只允许同一工作区。',
     parameters: {
       type: 'object',

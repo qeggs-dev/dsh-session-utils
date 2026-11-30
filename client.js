@@ -107,7 +107,7 @@ window.__ModuleLoader__.load({
       aboutHint: '其它插件可以通过 sessionProviders 服务注册命名空间后端，session_id 写成 <命名空间>:... 即会路由过去。',
       version: '版本',
       localNote: 'local 由本插件内置，不能移除。',
-      tools: '写工具'
+      tools: '工具'
     }
 
     const SETTINGS_EN = {
@@ -130,7 +130,7 @@ window.__ModuleLoader__.load({
       aboutHint: 'Other plugins can register a namespaced backend through the sessionProviders service; a session_id like <namespace>:... is routed to it.',
       version: 'Version',
       localNote: 'local is built in and cannot be removed.',
-      tools: 'write tools'
+      tools: 'tools'
     }
 
     /** Fetch JSON with the page token; a 403 clears the cached token. */

@@ -7,7 +7,7 @@
 <p>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2f5fc4?style=flat-square"></a>
   <a href="https://github.com/qeggs-dev/dsh-session-utils"><img alt="DSH plugin" src="https://img.shields.io/badge/DSH-plugin-2f5fc4?style=flat-square"></a>
-  <img alt="Version" src="https://img.shields.io/badge/version-0.2.0-informational?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.3.0-informational?style=flat-square">
   <img alt="Tools" src="https://img.shields.io/badge/tools-16-2f5fc4?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/qeggs-dev/dsh-session-utils?style=flat-square">
   <img alt="Issues" src="https://img.shields.io/github/issues/qeggs-dev/dsh-session-utils?style=flat-square">
@@ -17,7 +17,7 @@
 
 </div>
 
-> English: a git-like Session control toolkit for DeepSeek Harness agents — list, inspect, create, send to, wait for, fork, archive, and move Sessions; address subagents with nested or flattened paths; regex-search Session history; and copy the current Session ID from the composer.
+> English: a git-like Session control toolkit for DeepSeek Harness agents — list, inspect, create, send to, wait for, fork, archive, move, and change the permission of Sessions; address subagents with nested or flattened paths; regex-search Session history; configure per-tool approvals in Settings; and copy the current Session ID from the composer.
 
 ## 能力
 
@@ -25,9 +25,10 @@
 - **新建与整理**：`session_create`（可按照父会话派生子代理）、`session_title`、`session_fork`、`session_archive`、`session_move`
 - **协作**：`session_send`、`session_wait`、`session_cancel_sleep`、`session_cancel_wait`、`session_access`（修改目标会话权限）
 - **检索与子代理**：`session_search`（8 种搜索范围）、`session_subagent_list`
-- **子代理寻址**：嵌套 `<根>/<子>/<孙>`，或平铺 `<根>/<后代>`；可带 `local:` 命名空间前缀
+- **子代理寻址**：嵌套 `<根>/<子>/<孙>`，或平铺 `<根>/<后代>`；可带 `<namespace>:` 前缀（`local` 为内置）
 - **命名空间提供方**：`local` 内置；其它插件可通过 `sessionProviders` 服务注册后端，`session_id` 写成 `ns:...` 即会路由过去
-- **设置页**：设置 → 会话工具，横向三个标签页（权限审批开关 / 提供方管理 / 关于）`n- 写操作在非完全权限下逐次审批；结果统一为 JSON，错误统一为英文短句
+- **设置页**：设置 → 会话工具，横向三个标签页（权限 / 提供方 / 关于）
+- 写操作在非完全权限下逐次审批（默认开启，可在设置页按工具关闭）；结果统一为 JSON，错误统一为英文短句
 
 ## 快速开始
 
@@ -49,9 +50,10 @@ plugin_manager → install_bundle → github:qeggs-dev/dsh-session-utils
 | 文档 | 内容 |
 |---|---|
 | [docs/install.md](docs/install.md) | 安装步骤、生效方式、何时才需要重启 DSH |
-| [docs/usage.md](docs/usage.md) | 每个工具的参数、通用规则、子代理寻址与示例 |
+| [docs/usage.md](docs/usage.md) | 工具参数、通用规则、子代理寻址与示例 |
 | [docs/providers.md](docs/providers.md) | 注册自己的命名空间后端（provider 接口与示例） |
-| [docs/settings.md](docs/settings.md) | 设置页：权限审批开关、提供方管理 |`n| [docs/configuration.md](docs/configuration.md) | 插件配置项 |
+| [docs/settings.md](docs/settings.md) | 设置页：权限审批开关、提供方管理、关于 |
+| [docs/configuration.md](docs/configuration.md) | 插件配置项 |
 | [docs/boundaries.md](docs/boundaries.md) | 已知边界 |
 | [docs/verification.md](docs/verification.md) | 安装后的验证清单 |
 

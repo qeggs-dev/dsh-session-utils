@@ -2,7 +2,7 @@
 
 插件行的 config 字段，写进 profile 的 patch 或在插件详情页里改。
 
-数值会被夹取到安全范围：`waitTimeoutMs` 1s–600s、`wakeGraceMs` 0–30s、`maxListedSessions` ≤100、`maxChars` 为正整数；未知工具名会被忽略。
+这些值也可以在 **设置 → 会话工具 → 常规** 里直接改，保存后立即生效；插件行 `config` 是未保存设置文件时的默认值。数值会被夹取到安全范围：`waitTimeoutMs` 1s–600s、`wakeGraceMs` 0–30s、`maxListedSessions` ≤100、`maxChars` 为正整数；未知工具名会被忽略。
 
 ```yaml
 - insert:

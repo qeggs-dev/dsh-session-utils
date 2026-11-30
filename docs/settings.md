@@ -1,7 +1,21 @@
 # 设置页（@qeggs-dev/dsh-session-utils）
 
-在 **设置 → 会话工具** 打开，横向三个标签页。
+在 **设置 → 会话工具** 打开，横向四个标签页：常规 / 权限 / 提供方 / 关于。
 
+## 常规
+
+插件运行时的几个常量，可以在这里直接改，保存后立即生效（持久化到 profile 的 `session-utils.json`）：
+
+| 字段 | 默认 | 范围 |
+|---|---|---|
+| `allowCrossWorkspace` | false | 布尔；允许操作其它工作区的会话 |
+| `markSender` | true | 布尔；发送消息时加 `[来自会话 <id>]` 前缀 |
+| `waitTimeoutMs` | 300000 | 1000–600000 ms；写操作前等待运行中会话的上限 |
+| `wakeGraceMs` | 2000 | 0–30000 ms；`session_wait` 等刚 send 的会话醒来的宽限 |
+| `maxListedSessions` | 30 | 1–100；`session_list` 默认返回行数 |
+| `maxChars` | 12000 | ≥1；`session_wait` 结果的字符预算 |
+
+这些值同时也是插件行 `config` 的默认值；`config` 只在没有保存过设置文件时生效。
 ## 权限
 
 列表包含**全部工具**，每行一个开关：

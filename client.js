@@ -84,14 +84,23 @@ window.__ModuleLoader__.load({
     const TOKEN_URL = '/session-utils/api/token'
     const STATE_URL = '/session-utils/api/state'
     const APPROVAL_URL = '/session-utils/api/approval'
+    const GENERAL_URL = '/session-utils/api/general'
     const REMOVE_URL = '/session-utils/api/providers/remove'
     const TOKEN_HEADER = 'x-dsh-session-utils'
 
     const SETTINGS = {
       section: '会话工具',
+      general: '常规',
       permissions: '权限',
       providers: '提供方',
       about: '关于',
+      generalHint: '这些值可以直接修改，保存后立即生效，并持久化到当前 profile 的 session-utils.json。',
+      allowCrossWorkspace: '允许跨工作区操作（allowCrossWorkspace）',
+      markSender: '发送消息时加「[来自会话 …]」前缀（markSender）',
+      waitTimeout: '隐式等待上限 ms（waitTimeoutMs）',
+      wakeGrace: '唤醒宽限 ms（wakeGraceMs）',
+      maxListed: 'session_list 默认行数（maxListedSessions）',
+      maxChars: 'session_wait 字符预算（maxChars）',
       permissionsHint: '列表包含全部工具：写工具默认需要审批，只读工具默认不需要。切换开关后保存即可；完全权限的会话本来就不弹。',
       save: '保存',
       saving: '保存中…',
@@ -112,9 +121,17 @@ window.__ModuleLoader__.load({
 
     const SETTINGS_EN = {
       section: 'Session Utils',
+      general: 'General',
       permissions: 'Permissions',
       providers: 'Providers',
       about: 'About',
+      generalHint: 'These values apply immediately when saved and persist in this profile\'s session-utils.json.',
+      allowCrossWorkspace: 'Allow operations across workspaces (allowCrossWorkspace)',
+      markSender: 'Prefix sent messages with "[from session …]" (markSender)',
+      waitTimeout: 'Implicit wait cap in ms (waitTimeoutMs)',
+      wakeGrace: 'Wake grace in ms (wakeGraceMs)',
+      maxListed: 'Default session_list rows (maxListedSessions)',
+      maxChars: 'session_wait character budget (maxChars)',
       permissionsHint: 'Every tool is listed: write tools ask for approval by default, read tools do not. Toggle and save; full-access sessions never ask.',
       save: 'Save',
       saving: 'Saving…',
@@ -175,7 +192,7 @@ window.__ModuleLoader__.load({
      */
     function SettingsPage(props) {
       const t = typeof props.t === 'function' ? props.t : (key) => SETTINGS[key] ?? key
-      const [tab, setTab] = React.useState('permissions')
+      const [tab, setTab] = React.useState('general')
       const [state, setState] = React.useState(null)
       const [error, setError] = React.useState('')
       const [busy, setBusy] = React.useState(false)
@@ -221,6 +238,26 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const saveGeneral = async () => {
+        if (state === null || busy) return
+        setBusy(true)
+        setError('')
+        setSaved('')
+        try {
+          const body = await settingsFetch(tokenRef, GENERAL_URL, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ general: state.general })
+          })
+          setState((current) => current === null ? current : { ...current, general: body.general })
+          setSaved(t('saved'))
+        } catch (err) {
+          setError(`${t('saveFailed')}: ${String(err?.message ?? err)}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
       const removeProvider = async (namespace) => {
         if (busy) return
         setBusy(true)
@@ -240,6 +277,7 @@ window.__ModuleLoader__.load({
       }
 
       const tabs = [
+        ['general', t('general')],
         ['permissions', t('permissions')],
         ['providers', t('providers')],
         ['about', t('about')]
@@ -248,6 +286,94 @@ window.__ModuleLoader__.load({
       const panel = (() => {
         if (state === null) {
           return h('div', { style: { padding: '18px 0', color: 'var(--dsw-alias-label-secondary)' } }, error === '' ? '…' : error)
+        }
+        if (tab === 'general') {
+          const patchGeneral = (next) => {
+            setSaved('')
+            setState((current) => current === null ? current : { ...current, general: { ...current.general, ...next } })
+          }
+          const rowStyle = {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '9px 12px',
+            border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))',
+            borderRadius: 10
+          }
+          const inputStyle = {
+            width: 140,
+            padding: '3px 6px',
+            border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))',
+            borderRadius: 6,
+            background: 'transparent',
+            color: 'var(--dsw-alias-label-primary)',
+            font: 'inherit',
+            fontSize: 12
+          }
+          const numberField = (key, label, min, max, step) => h(
+            'label',
+            { style: rowStyle },
+            h('span', { style: { flex: 1, fontSize: 12.5 } }, label),
+            h('input', {
+              type: 'number',
+              min,
+              max,
+              step,
+              value: state.general[key],
+              onChange: (event) => {
+                const value = Number(event.target.value)
+                if (Number.isFinite(value)) patchGeneral({ [key]: value })
+              },
+              style: inputStyle
+            })
+          )
+          const checkboxField = (key, label) => h(
+            'label',
+            { style: rowStyle },
+            h('input', {
+              type: 'checkbox',
+              checked: state.general[key] === true,
+              onChange: () => patchGeneral({ [key]: state.general[key] !== true })
+            }),
+            h('span', { style: { fontSize: 12.5 } }, label)
+          )
+          return h(
+            'div',
+            { style: { display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 12 } },
+            h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, t('generalHint')),
+            checkboxField('allowCrossWorkspace', t('allowCrossWorkspace')),
+            checkboxField('markSender', t('markSender')),
+            numberField('waitTimeoutMs', t('waitTimeout'), 1000, 600000, 1000),
+            numberField('wakeGraceMs', t('wakeGrace'), 0, 30000, 500),
+            numberField('maxListedSessions', t('maxListed'), 1, 100, 1),
+            numberField('maxChars', t('maxChars'), 1, 1000000, 100),
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+              h('button', {
+                type: 'button',
+                disabled: busy,
+                onClick: () => Promise.resolve().then(() => saveGeneral()),
+                style: {
+                  border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))',
+                  background: 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.12))',
+                  color: 'var(--dsw-alias-label-primary)',
+                  borderRadius: 8,
+                  padding: '5px 14px',
+                  font: 'inherit',
+                  fontSize: 12.5,
+                  cursor: busy ? 'default' : 'pointer'
+                }
+              }, busy ? t('saving') : t('save')),
+              saved === '' ? null : h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-state-success-primary)' } }, saved),
+              error === '' ? null : h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' } }, error),
+              h('button', {
+                type: 'button',
+                onClick: () => { setError(''); load() },
+                style: { border: 'none', background: 'transparent', color: 'var(--dsw-alias-label-secondary)', font: 'inherit', fontSize: 12, cursor: 'pointer' }
+              }, t('retry'))
+            )
+          )
         }
         if (tab === 'providers') {
           return h(

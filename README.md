@@ -1,8 +1,21 @@
-# 会话工具（@qeggs-dev/dsh-session-utils）
+<div align="center">
+
+<h1>会话工具</h1>
+
+<p>以 git 方式操作 DeepSeek Harness 会话的 Agent 工具集</p>
+
+<p>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2f5fc4?style=flat-square"></a>
+  <a href="https://github.com/qeggs-dev/dsh-session-utils"><img alt="DSH plugin" src="https://img.shields.io/badge/DSH-plugin-2f5fc4?style=flat-square"></a>
+  <img alt="Version" src="https://img.shields.io/badge/version-0.2.0-informational?style=flat-square">
+  <img alt="GitHub stars" src="https://img.shields.io/github/stars/qeggs-dev/dsh-session-utils?style=flat-square">
+</p>
+
+<img src="docs/banner.png" alt="会话树与工具面板" width="100%">
+
+</div>
 
 > English: a git-like Session control toolkit for DeepSeek Harness agents — list, inspect, create, send to, wait for, fork, archive, and move Sessions; address subagents with nested or flattened paths; regex-search Session history; and copy the current Session ID from the composer.
-
-以 git 方式操作 Session 的一组 Agent 工具，外加输入框左侧的「会话 ID」复制按钮。
 
 ## 能力
 

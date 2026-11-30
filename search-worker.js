@@ -84,10 +84,15 @@ for (const job of jobs) {
     const chunks = collectChunks(events, mode)
     const matches = []
     let count = 0
+    let full = false
     for (const chunk of chunks) {
+      if (full) break
       for (const hit of findAll(regex, chunk.text)) {
+        if (count >= maxMatches) {
+          full = true
+          break
+        }
         count += 1
-        if (matches.length >= maxMatches) continue
         matches.push({
           ...(chunk.seq === undefined ? {} : { seq: chunk.seq }),
           type: chunk.type,

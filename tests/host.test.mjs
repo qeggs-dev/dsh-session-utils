@@ -2089,7 +2089,7 @@ test('session_search stops once the match budget is reached', async () => {
     h.exec
   )
   assert.equal(capped.stoppedEarly, true)
-  assert.ok(capped.total >= 2)
+  assert.equal(capped.total, 2)
 
   const unlimited = await h.tools.get('session_search').execute(
     { description: 'test', pattern: 'alpha', mode: 'user_input', max_matches: 0, max_sessions: 1 },

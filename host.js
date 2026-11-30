@@ -2391,6 +2391,7 @@ export function apply(ctx, config = {}) {
         ? 0
         : Math.min(positiveInteger(input.max_matches, configuredMaxMatches), MAX_COLLECTED_MATCHES)
       const budget = maxMatches === 0 ? Infinity : maxMatches
+      const sessionCap = budget === Infinity ? MAX_COLLECTED_MATCHES : Math.min(budget, MAX_COLLECTED_MATCHES)
       const archived = archivedSet()
       const owner = new Map()
       for (const workspace of ctx.workspaceRegistry.list()) {
@@ -2447,7 +2448,7 @@ export function apply(ctx, config = {}) {
           mode,
           pattern: typeof input.pattern === 'string' ? input.pattern : '',
           caseSensitive: input.case_sensitive === true,
-          maxMatches: MAX_COLLECTED_MATCHES,
+          maxMatches: sessionCap,
           signal: exec.signal,
           onResult: (result) => {
             perSession[result.index] = result
@@ -2484,10 +2485,15 @@ export function apply(ctx, config = {}) {
           const chunks = collectChunks(Array.isArray(inspection.events) ? inspection.events : [], mode)
           const matches = []
           let count = 0
+          let full = false
           for (const chunk of chunks) {
+            if (full) break
             for (const hit of findAll(regex, chunk.text)) {
+              if (count >= sessionCap) {
+                full = true
+                break
+              }
               count += 1
-              if (matches.length >= MAX_COLLECTED_MATCHES) continue
               matches.push({
                 ...(chunk.seq === undefined ? {} : { seq: chunk.seq }),
                 type: chunk.type,

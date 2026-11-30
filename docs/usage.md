@@ -101,7 +101,7 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 - 标题走 `sessionController.rename`，模型走 `sessionController.selectModel`（与 GUI 同一条路径），preset 走 `agentPresets.select`；
 - `previousTitle` 优先取日志里最新的 `session/title` 事件，没有再看 projection；
 - 子智能体会话拒绝（显式 `<父>/<子>` 寻址除外）；工作区边界与其它写操作一致；
-- 非完全权限的发起方每次调用一次授权，弹窗里列出要改的字段。
+- 应用顺序：model → agent_preset → title；某个字段失败时前面的字段已经生效（模型不可用会在改标题之前报错）；`n- 非完全权限的发起方每次调用一次授权，弹窗里列出要改的字段。
 
 ## session_exists
 

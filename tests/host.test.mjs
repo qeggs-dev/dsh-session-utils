@@ -2141,7 +2141,7 @@ test('session_set_info can apply title, model, and agent preset in one call', as
     reasoning_effort: 'high',
     agent_preset: 'cordis'
   }, h.exec)
-  assert.deepEqual(result.applied, ['title', 'model', 'agentPreset'])
+  assert.deepEqual(result.applied, ['model', 'agentPreset', 'title'])
   assert.equal(result.title, 'Renamed')
   assert.equal(result.model, 'deepseek-pro')
   assert.equal(result.reasoningEffort, 'high')

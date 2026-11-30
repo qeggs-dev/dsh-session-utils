@@ -3172,17 +3172,8 @@ export function apply(ctx, config = {}) {
       )
 
       const result = { ok: true, sessionId: targetId, applied: [] }
-      if (wantsTitle) {
-        let renamed
-        try {
-          renamed = await ctx.sessionController.rename({ sessionId: targetId, title })
-        } catch (error) {
-          throw new Error(`Setting the title of session ${targetId} failed: ${messageOf(error)}`)
-        }
-        result.title = typeof renamed?.title === 'string' && renamed.title.trim().length > 0 ? renamed.title.trim() : title
-        if (previousTitle !== undefined) result.previousTitle = previousTitle
-        result.applied.push('title')
-      }
+      // Model and preset first: an unavailable model is the most likely failure,
+      // and failing here must not leave the title half-applied.
       if (wantsModel) {
         let fallback
         try {
@@ -3218,6 +3209,17 @@ export function apply(ctx, config = {}) {
           throw new Error(`Switching the agent preset of session ${targetId} failed: ${messageOf(error)}`)
         }
         result.applied.push('agentPreset')
+      }
+      if (wantsTitle) {
+        let renamed
+        try {
+          renamed = await ctx.sessionController.rename({ sessionId: targetId, title })
+        } catch (error) {
+          throw new Error(`Setting the title of session ${targetId} failed: ${messageOf(error)}`)
+        }
+        result.title = typeof renamed?.title === 'string' && renamed.title.trim().length > 0 ? renamed.title.trim() : title
+        if (previousTitle !== undefined) result.previousTitle = previousTitle
+        result.applied.push('title')
       }
       return result
     }

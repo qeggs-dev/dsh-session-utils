@@ -163,6 +163,7 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 | `include_subagents` | false | 也搜子智能体会话 |
 | `limit` | 20 | 返回哪些匹配：数字 `N` = 取前 N 条；对象 `{s, e}` 是**含两端**的切片，省略 `s` 从头、省略 `e` 到末尾，负数从末尾倒数（`-1` 是最后一条，所以 `{s: 0, e: -1}` 是全部）。只影响返回内容，`total` 始终是扫描到的全部匹配数 |
 | `max_sessions` | 50 | 最多扫描多少个会话（按最近活跃排序，上限 500） |
+| `max_matches` | 500 | 总匹配预算：找到这么多条就停止扫描并返回；达到时 `stoppedEarly=true`，`total` 是停止前已找到的数量；0 = 不限（最多仍收集 20000 条） |
 | `concurrency` | CPU 核心数 | 并行读取 / 匹配的并发数（1–16） |
 
 `mode` 与事件/内容块的对应关系：

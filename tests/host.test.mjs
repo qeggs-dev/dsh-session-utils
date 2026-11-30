@@ -2073,3 +2073,28 @@ test('the settings page can turn the session_access approval off', async () => {
   )
   assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0)
 })
+
+test('session_search stops once the match budget is reached', async () => {
+  const h = harness()
+  const events = Array.from({ length: 5 }, (_, index) => ({
+    type: 'user/message',
+    seq: index,
+    time: 1000 + index,
+    data: { source: { kind: 'user' }, content: [{ type: 'text', text: `alpha ${index}` }] }
+  }))
+  h.addSession('session-alpha', { events, summary: { updatedAt: 5000 } })
+
+  const capped = await h.tools.get('session_search').execute(
+    { description: 'test', pattern: 'alpha', mode: 'user_input', max_matches: 2, max_sessions: 1 },
+    h.exec
+  )
+  assert.equal(capped.stoppedEarly, true)
+  assert.ok(capped.total >= 2)
+
+  const unlimited = await h.tools.get('session_search').execute(
+    { description: 'test', pattern: 'alpha', mode: 'user_input', max_matches: 0, max_sessions: 1 },
+    h.exec
+  )
+  assert.equal(unlimited.stoppedEarly, false)
+  assert.equal(unlimited.total, 5)
+})

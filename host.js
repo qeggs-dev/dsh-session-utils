@@ -73,6 +73,8 @@ const DEFAULT_WAKE_GRACE_MS = 2000
 const DEFAULT_LIST_LIMIT = 30
 const MAX_LIST_LIMIT = 100
 const DEFAULT_SEARCH_MATCHES = 20
+/** Default match budget for one session_search: stop scanning once reached (0 = unlimited). */
+const DEFAULT_MAX_MATCHES = 500
 const MAX_SEARCH_MATCHES = 1000
 const MAX_COLLECTED_MATCHES = 20000
 const DEFAULT_SCAN_SESSIONS = 50
@@ -149,6 +151,7 @@ function loadConfigSchema() {
       wakeGraceMs: schema.number().default(DEFAULT_WAKE_GRACE_MS),
       maxListedSessions: schema.number().default(DEFAULT_LIST_LIMIT),
       maxChars: schema.number().default(DEFAULT_MAX_CHARS),
+      maxSearchMatches: schema.number().default(DEFAULT_MAX_MATCHES),
       approvalSkips: schema.string().default(''),
       approvalForce: schema.string().default('')
     })
@@ -391,6 +394,9 @@ export function apply(ctx, config = {}) {
   const wakeGraceMs = clampMs(config.wakeGraceMs, DEFAULT_WAKE_GRACE_MS, 0, 30000)
   const defaultListLimit = Math.min(positiveInteger(config.maxListedSessions, DEFAULT_LIST_LIMIT), MAX_LIST_LIMIT)
   const maxChars = positiveInteger(config.maxChars, DEFAULT_MAX_CHARS)
+  const configuredMaxMatches = Number.isFinite(config.maxSearchMatches) && config.maxSearchMatches >= 0
+    ? Math.min(Math.floor(config.maxSearchMatches), MAX_COLLECTED_MATCHES)
+    : DEFAULT_MAX_MATCHES
 
   /**
    * Per-tool approval overrides. An absent entry means the tool's default:
@@ -916,10 +922,17 @@ export function apply(ctx, config = {}) {
       target.size += job.size ?? 0
     }
     const workerUrl = new URL('./search-worker.js', import.meta.url)
-    const onAbort = () => {}
+    const workers = new Set()
+    let stopped = false
+    const stopAll = () => {
+      if (stopped) return
+      stopped = true
+      for (const worker of workers) worker.terminate().catch(() => {})
+    }
+    const onAbort = () => stopAll()
     options.signal?.addEventListener('abort', onAbort, { once: true })
     try {
-      await Promise.all(slices.filter((slice) => slice.jobs.length > 0).map(async (slice) => {
+      await Promise.all(slices.filter((slice) => slice.jobs.length > 0).map((slice) => new Promise((resolve) => {
         const worker = new Worker(workerUrl, {
           workerData: {
             jobs: slice.jobs,
@@ -929,29 +942,40 @@ export function apply(ctx, config = {}) {
             maxMatches: options.maxMatches
           }
         })
-        try {
-          const sliceResults = await new Promise((resolve, reject) => {
-            worker.once('message', resolve)
-            worker.once('error', reject)
-            worker.once('exit', (code) => {
-              if (code !== 0) reject(new Error(`search worker exited with code ${code}`))
-            })
-          })
-          if (Array.isArray(sliceResults)) {
-            for (const result of sliceResults) {
-              if (result !== null && typeof result === 'object' && typeof result.index === 'number' && result.error !== true) {
-                results.set(result.index, result)
-              }
-            }
-          }
-        } catch {
-          // Fallback: these Sessions are read on the main thread.
-        } finally {
-          await worker.terminate().catch(() => {})
+        workers.add(worker)
+        let settled = false
+        const finish = () => {
+          if (settled) return
+          settled = true
+          workers.delete(worker)
+          resolve()
         }
-      }))
+        worker.on('message', (message) => {
+          if (message === null || typeof message !== 'object') return
+          if (message.type === 'session') {
+            const result = message.result
+            if (result !== null && typeof result === 'object' && typeof result.index === 'number' && result.error !== true) {
+              results.set(result.index, result)
+              options.onResult?.(result)
+              if (options.shouldStop?.() === true) stopAll()
+            }
+            return
+          }
+          if (message.type === 'done') {
+            worker.terminate().catch(() => {})
+            finish()
+          }
+        })
+        worker.on('error', () => finish())
+        worker.on('exit', () => finish())
+        if (options.signal?.aborted) {
+          stopAll()
+          finish()
+        }
+      })))
     } finally {
       options.signal?.removeEventListener('abort', onAbort)
+      stopAll()
     }
     return results
   }
@@ -2226,7 +2250,8 @@ export function apply(ctx, config = {}) {
       'session_log（整个 session log：所有事件类型 + 原始 JSON）。' +
       '默认跨工作区、按最近活跃顺序扫描未归档会话；可用 workspace_id 限定工作区。' +
       '扫描默认按本机 CPU 可用核心数并行读取与匹配（concurrency 可调），结果按会话分组（树形：先会话标题 + id，再它下面的匹配），' +
-      '`limit` 只限制返回的条目数，`total` 始终是扫描到的全部匹配数。' +
+      '`limit` 只限制返回的条目数；`max_matches` 是总匹配预算（默认 500，0 = 不限），' +
+      '达到预算就停止扫描并返回（此时 `total` 是停止前已找到的数量，`stoppedEarly=true`）。' +
       '只读工具，不需要授权。',
     parameters: {
       type: 'object',
@@ -2283,6 +2308,12 @@ export function apply(ctx, config = {}) {
           minimum: 1,
           maximum: MAX_SEARCH_CONCURRENCY,
           description: `并行读取 / 匹配的并发数，默认取本机 CPU 可用核心数（1–${MAX_SEARCH_CONCURRENCY}）。`
+        },
+        max_matches: {
+          type: 'integer',
+          minimum: 0,
+          maximum: MAX_COLLECTED_MATCHES,
+          description: '总匹配预算：找到这么多条就停止扫描并返回；0 表示不限（最多仍收集 20000 条）。默认取插件配置 maxSearchMatches（500）。'
         }
       }
     },
@@ -2290,7 +2321,7 @@ export function apply(ctx, config = {}) {
       schema: {
         type: 'object',
         additionalProperties: false,
-        required: ['ok', 'pattern', 'mode', 'total', 'returned', 'truncated', 'range', 'capped', 'scanned', 'unreadable', 'durationMs', 'workers', 'sessions'],
+        required: ['ok', 'pattern', 'mode', 'total', 'returned', 'truncated', 'range', 'capped', 'stoppedEarly', 'scanned', 'unreadable', 'durationMs', 'workers', 'sessions'],
         properties: {
           ok: { type: 'boolean' },
           pattern: { type: 'string' },
@@ -2310,6 +2341,7 @@ export function apply(ctx, config = {}) {
             }
           },
           capped: { type: 'boolean' },
+          stoppedEarly: { type: 'boolean' },
           scanned: { type: 'integer' },
           unreadable: { type: 'integer' },
           sessions: {
@@ -2355,6 +2387,10 @@ export function apply(ctx, config = {}) {
       const mode = isSearchMode(input.mode) ? input.mode : 'session_log'
       const limit = Math.min(positiveInteger(input.limit, DEFAULT_SEARCH_MATCHES), MAX_SEARCH_MATCHES)
       const maxSessions = Math.min(positiveInteger(input.max_sessions, DEFAULT_SCAN_SESSIONS), MAX_SCAN_SESSIONS)
+      const maxMatches = input.max_matches === 0
+        ? 0
+        : Math.min(positiveInteger(input.max_matches, configuredMaxMatches), MAX_COLLECTED_MATCHES)
+      const budget = maxMatches === 0 ? Infinity : maxMatches
       const archived = archivedSet()
       const owner = new Map()
       for (const workspace of ctx.workspaceRegistry.list()) {
@@ -2391,6 +2427,9 @@ export function apply(ctx, config = {}) {
         MAX_SEARCH_CONCURRENCY
       )
       const perSession = new Array(scanned.length)
+      let foundCount = 0
+      let stoppedEarly = false
+      const shouldStop = () => budget !== Infinity && foundCount >= budget
 
       const locations = await Promise.all(scanned.map(async (summary) => {
         if (ctx.sessions.get(summary.sessionId) !== undefined) return undefined
@@ -2409,7 +2448,13 @@ export function apply(ctx, config = {}) {
           pattern: typeof input.pattern === 'string' ? input.pattern : '',
           caseSensitive: input.case_sensitive === true,
           maxMatches: MAX_COLLECTED_MATCHES,
-          signal: exec.signal
+          signal: exec.signal,
+          onResult: (result) => {
+            perSession[result.index] = result
+            if (typeof result.count === 'number') foundCount += result.count
+            if (shouldStop()) stoppedEarly = true
+          },
+          shouldStop
         })
         workerSessions = fromWorkers.size
         for (const [index, result] of fromWorkers) perSession[index] = result
@@ -2422,6 +2467,10 @@ export function apply(ctx, config = {}) {
           cursor += 1
           if (index >= scanned.length) return
           if (perSession[index] !== undefined) continue
+          if (shouldStop()) {
+            stoppedEarly = true
+            return
+          }
           const summary = scanned[index]
           let inspection
           try {
@@ -2449,6 +2498,8 @@ export function apply(ctx, config = {}) {
             }
           }
           perSession[index] = { title, workspace: owned?.title, count, matches }
+          foundCount += count
+          if (shouldStop()) stoppedEarly = true
         }
       }
       await Promise.all(
@@ -2523,6 +2574,7 @@ export function apply(ctx, config = {}) {
         truncated: total > window.length,
         range,
         capped,
+        stoppedEarly,
         scanned: inspected,
         unreadable,
         durationMs,

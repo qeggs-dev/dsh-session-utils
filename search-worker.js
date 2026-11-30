@@ -2,11 +2,14 @@
  * Worker side of `session_search`'s parallel scan.
  *
  * A session log is a concatenated Zstandard frame container holding JSONL
- * events. The main thread hands this worker a slice of
- * `{ index, path }` jobs; the worker decompresses, parses, projects the
- * requested `mode`, matches the pattern, and posts one result per job. Any
- * failure is reported as `{ index, error: true }` so the caller can fall back
- * to the persistence-backed read on the main thread.
+ * events. The main thread hands this worker a slice of `{ index, path }` jobs;
+ * the worker decompresses, parses, projects the requested `mode`, matches the
+ * pattern, and posts **one message per session** so the main thread can stop
+ * the whole search as soon as its match budget is reached. Any failure is
+ * reported as `{ index, error: true }` so the caller can fall back to the
+ * persistence-backed read on the main thread.
+ *
+ * Messages: `{ type: 'session', result }` per job, then `{ type: 'done' }`.
  *
  * @module @qeggs-dev/dsh-session-utils/search-worker
  */
@@ -74,7 +77,6 @@ function titleOf(events) {
 
 const { jobs, mode, pattern, caseSensitive, maxMatches } = workerData
 const regex = compilePattern(pattern, caseSensitive === true)
-const results = []
 
 for (const job of jobs) {
   try {
@@ -95,10 +97,10 @@ for (const job of jobs) {
         })
       }
     }
-    results.push({ index: job.index, title: titleOf(events), count, matches })
+    parentPort?.postMessage({ type: 'session', result: { index: job.index, title: titleOf(events), count, matches } })
   } catch {
-    results.push({ index: job.index, error: true })
+    parentPort?.postMessage({ type: 'session', result: { index: job.index, error: true } })
   }
 }
 
-parentPort?.postMessage(results)
+parentPort?.postMessage({ type: 'done' })

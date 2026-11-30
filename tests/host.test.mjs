@@ -7,7 +7,13 @@
  */
 
 import assert from 'node:assert/strict'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
+
+// Keep the settings file out of the real profile while tests run.
+process.env.DSH_PROFILE_DIR = mkdtempSync(join(tmpdir(), 'dsh-session-utils-test-'))
 
 import { apply, inject, name } from '../host.js'
 
@@ -1961,4 +1967,20 @@ test('approvalSkips turns off the prompt for one write tool only', async () => {
   )
   assert.equal(forked.ok, true)
   assert.equal(second.state.calls.filter((call) => call.kind === 'approval').length, 1)
+})
+
+test('approvalForce can require approval for a read tool', async () => {
+  const forced = harness({ mode: 'workspace-write', config: { approvalForce: 'session_info' } })
+  forced.addSession('session-target')
+  const info = await forced.tools.get('session_info').execute(
+    { description: 'test', session_id: 'session-target' },
+    forced.exec
+  )
+  assert.equal(info.ok, true)
+  assert.equal(forced.state.calls.filter((call) => call.kind === 'approval').length, 1)
+
+  const plain = harness({ mode: 'workspace-write' })
+  plain.addSession('session-target')
+  await plain.tools.get('session_info').execute({ description: 'test', session_id: 'session-target' }, plain.exec)
+  assert.equal(plain.state.calls.filter((call) => call.kind === 'approval').length, 0)
 })

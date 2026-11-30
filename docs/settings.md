@@ -4,21 +4,28 @@
 
 ## 权限
 
-按工具切换「非完全权限的会话里是否需要审批」：
+列表包含**全部工具**，每行一个开关：
 
-| 工具 | 默认 |
-|---|---|
-| `session_create` | 每次审批 |
-| `session_send`（发给别人） | 每次审批 |
-| `session_title` | 每次审批 |
-| `session_cancel_sleep` | 每次审批 |
-| `session_cancel_wait` | 每次审批 |
-| `session_archive` | 每次审批 |
-| `session_fork` | 每次审批 |
-| `session_move` | 每次审批 |
+| 分组 | 工具 | 默认 |
+|---|---|---|
+| 读 | `workspace_list` | 不审批 |
+| 读 | `session_exists` | 不审批 |
+| 读 | `session_info` | 不审批 |
+| 读 | `session_list` | 不审批 |
+| 读 | `session_subagent_list` | 不审批 |
+| 读 | `session_search` | 不审批 |
+| 写 | `session_create` | 每次审批 |
+| 写 | `session_send`（发给别人） | 每次审批 |
+| 写 | `session_title` | 每次审批 |
+| 写 | `session_cancel_sleep` | 每次审批 |
+| 写 | `session_cancel_wait` | 每次审批 |
+| 写 | `session_archive` | 每次审批 |
+| 写 | `session_fork` | 每次审批 |
+| 写 | `session_move` | 每次审批 |
 
-- 关掉开关后，该工具不再弹审批；`danger-full-access` 的会话本来就不弹（只读工具从不弹）。
-- 保存后立即生效，写入当前 profile 的 `session-utils.json`（`DSH_PROFILE_DIR` 下）；插件配置里的 `approvalSkips`（逗号分隔的工具名）是文件缺失时的兜底。
+- 把只读工具打开 = 每次调用前也要一次授权；把写工具关掉 = 不再弹审批（`danger-full-access` 的会话本来就不弹）。
+- 保存后立即生效，写入当前 profile 的 `session-utils.json`（`DSH_PROFILE_DIR` 下，`approval` 字段是 `{ 工具名: 布尔 }`）。
+- 插件配置里的 `approvalSkips`（逗号分隔、强制关闭）与 `approvalForce`（逗号分隔、强制打开）是 patch 层的兜底；旧版只写 `approvalSkips` 的文件会自动迁移。
 
 ## 提供方
 
@@ -30,4 +37,4 @@
 
 ## 关于
 
-显示插件版本与写工具数量；命名空间提供方的接口说明见 [providers.md](providers.md)。
+显示插件版本与工具数量；命名空间提供方的接口说明见 [providers.md](providers.md)。

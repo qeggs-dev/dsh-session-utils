@@ -92,8 +92,8 @@ const PER_MESSAGE_CHARS = 4000
 /** Upper bound for the audit `description` parameter. */
 const MAX_PURPOSE_CHARS = 500
 
-/** Write tools whose approval prompt can be toggled from the settings page. */
-const APPROVAL_TOOLS = Object.freeze([
+/** Tools that write; their approval prompt defaults to on. */
+const WRITE_TOOLS = Object.freeze([
   'session_create',
   'session_send',
   'session_title',
@@ -103,6 +103,19 @@ const APPROVAL_TOOLS = Object.freeze([
   'session_fork',
   'session_move'
 ])
+
+/** Read-only tools; their approval prompt defaults to off. */
+const READ_TOOLS = Object.freeze([
+  'workspace_list',
+  'session_exists',
+  'session_info',
+  'session_list',
+  'session_subagent_list',
+  'session_search'
+])
+
+/** Every tool the settings page can toggle. */
+const APPROVAL_TOOLS = Object.freeze([...READ_TOOLS, ...WRITE_TOOLS])
 
 /**
  * schemastery ships with the installation, not beside a linked plugin; resolve
@@ -121,7 +134,7 @@ function loadSchemastery() {
   }
 }
 
-/** Row config; `approvalSkips` is the comma-separated write tools that skip their prompt. */
+/** Row config; `approvalSkips` / `approvalForce` are comma-separated tool overrides. */
 function loadConfigSchema() {
   const schema = loadSchemastery()
   if (schema === undefined) return undefined
@@ -133,7 +146,8 @@ function loadConfigSchema() {
       wakeGraceMs: schema.number().default(DEFAULT_WAKE_GRACE_MS),
       maxListedSessions: schema.number().default(DEFAULT_LIST_LIMIT),
       maxChars: schema.number().default(DEFAULT_MAX_CHARS),
-      approvalSkips: schema.string().default('')
+      approvalSkips: schema.string().default(''),
+      approvalForce: schema.string().default('')
     })
   } catch {
     return undefined
@@ -375,13 +389,24 @@ export function apply(ctx, config = {}) {
   const defaultListLimit = Math.min(positiveInteger(config.maxListedSessions, DEFAULT_LIST_LIMIT), MAX_LIST_LIMIT)
   const maxChars = positiveInteger(config.maxChars, DEFAULT_MAX_CHARS)
 
-  /** Write tools whose approval prompt the settings page turned off. */
-  const approvalSkips = new Set(
-    String(config.approvalSkips ?? '')
-      .split(',')
-      .map((name) => name.trim())
-      .filter((name) => APPROVAL_TOOLS.includes(name))
-  )
+  /**
+   * Per-tool approval overrides. An absent entry means the tool's default:
+   * write tools ask, read tools never ask. The settings page stores the full
+   * map, and the two config strings remain as a patch-level fallback.
+   */
+  const approvalOverrides = new Map()
+  for (const name of String(config.approvalSkips ?? '').split(',').map((value) => value.trim())) {
+    if (APPROVAL_TOOLS.includes(name)) approvalOverrides.set(name, false)
+  }
+  for (const name of String(config.approvalForce ?? '').split(',').map((value) => value.trim())) {
+    if (APPROVAL_TOOLS.includes(name)) approvalOverrides.set(name, true)
+  }
+
+  /** Whether one tool asks for approval (write tools default to yes, reads to no). */
+  function requiresApproval(toolName) {
+    if (approvalOverrides.has(toolName)) return approvalOverrides.get(toolName) === true
+    return WRITE_TOOLS.includes(toolName)
+  }
 
   /** Resolve the profile directory that holds the settings file. */
   async function profileDirectory() {
@@ -1386,8 +1411,38 @@ export function apply(ctx, config = {}) {
   async function authorizeWrite(exec, toolName, reason, displayReason) {
     const agent = exec.agent
     if (callerMode(agent.session) === 'danger-full-access') return false
-    // The settings page may have turned this tool's prompt off.
-    if (approvalSkips.has(toolName)) return false
+    if (!requiresApproval(toolName)) return false
+    return requestApproval(exec, toolName, reason, displayReason)
+  }
+
+  /**
+   * Approval for a read tool, requested only when the settings page turned it
+   * on (read tools default to no prompt).
+   *
+   * @param {object} exec - tool run context carrying the caller Agent.
+   * @param {string} toolName - the read tool asking.
+   * @returns {Promise<boolean>} whether an approval was requested.
+   */
+  async function authorizeRead(exec, toolName) {
+    if (!requiresApproval(toolName)) return false
+    if (callerMode(exec.agent.session) === 'danger-full-access') return false
+    return requestApproval(exec, toolName, `read via ${toolName}`, {
+      en: `Run the read-only tool ${toolName} for this session?`,
+      zh: `为当前会话执行只读工具 ${toolName}？`
+    })
+  }
+
+  /**
+   * Request one approval and fail closed unless the person grants it.
+   *
+   * @param {object} exec - tool run context carrying the caller Agent.
+   * @param {string} toolName - the tool asking.
+   * @param {string} reason - short English reason recorded in the audit pair.
+   * @param {{ en: string, zh: string }} displayReason - localized dialog text.
+   * @returns {Promise<boolean>} true after the grant.
+   */
+  async function requestApproval(exec, toolName, reason, displayReason) {
+    const agent = exec.agent
     // The caller's own sentence is the audit record; carry it onto the card.
     const purpose = purposeOf(exec)
     const auditedReason = purpose === undefined ? reason : `${reason} · purpose: ${purpose}`
@@ -1419,8 +1474,8 @@ export function apply(ctx, config = {}) {
             : 'the user rejected the request'
       throw new Error(
         `Not approved (${why}); nothing was executed. ` +
-          'Write operations require the caller to be at danger-full-access; otherwise every one needs an explicit user grant. ' +
-          'Ask the user to switch this session to full access, or set approval to ask.'
+          'This tool requires an explicit user grant unless the caller is at danger-full-access. ' +
+          'Ask the user to switch this session to full access, or turn this tool\'s approval prompt off in the Session Utils settings.'
       )
     }
     return true
@@ -1622,6 +1677,7 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'workspace_list')
+      await authorizeRead(exec, 'workspace_list')
       const archived = archivedSet()
       const currentDir = callerDir(caller)
       const current = await workspaceOf(currentDir)
@@ -1744,6 +1800,7 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_info')
+      await authorizeRead(exec, 'session_info')
       const remote = remoteTarget(input.session_id, 'info')
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
@@ -1954,6 +2011,7 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_list')
+      await authorizeRead(exec, 'session_list')
       const limit = Math.min(positiveInteger(input.limit, defaultListLimit), MAX_LIST_LIMIT)
       const archived = archivedSet()
       const workspaces = ctx.workspaceRegistry.list()
@@ -2075,6 +2133,7 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_subagent_list')
+      await authorizeRead(exec, 'session_subagent_list')
       const remote = remoteTarget(input.session_id, 'subagents')
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
@@ -2288,6 +2347,7 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       callerSession(exec, 'session_search')
+      await authorizeRead(exec, 'session_search')
       const regex = compilePattern(typeof input.pattern === 'string' ? input.pattern : '', input.case_sensitive === true)
       const mode = isSearchMode(input.mode) ? input.mode : 'session_log'
       const limit = Math.min(positiveInteger(input.limit, DEFAULT_SEARCH_MATCHES), MAX_SEARCH_MATCHES)
@@ -2517,6 +2577,7 @@ export function apply(ctx, config = {}) {
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
+      await authorizeRead(exec, 'session_exists')
       const remote = remoteTarget(input.session_id, 'exists')
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
@@ -3983,16 +4044,25 @@ export function apply(ctx, config = {}) {
   }
   providerRegistry.register(LOCAL_NAMESPACE, localProvider, { title: 'This machine' })
 
-  // Load persisted approval skips once the profile directory is known.
+  // Load persisted approval overrides once the profile directory is known.
   void (async () => {
     try {
       const directory = await profileDirectory()
       if (directory === undefined) return
-      const persisted = readPersistedSettings(directory).approvalSkips
-      if (!Array.isArray(persisted)) return
-      approvalSkips.clear()
-      for (const name of persisted) {
-        if (APPROVAL_TOOLS.includes(name)) approvalSkips.add(name)
+      const saved = readPersistedSettings(directory)
+      if (saved.approval !== null && typeof saved.approval === 'object' && !Array.isArray(saved.approval)) {
+        approvalOverrides.clear()
+        for (const [name, value] of Object.entries(saved.approval)) {
+          if (APPROVAL_TOOLS.includes(name) && typeof value === 'boolean') approvalOverrides.set(name, value)
+        }
+        return
+      }
+      // Migrate the old write-only skip list.
+      if (Array.isArray(saved.approvalSkips)) {
+        approvalOverrides.clear()
+        for (const name of saved.approvalSkips) {
+          if (APPROVAL_TOOLS.includes(name)) approvalOverrides.set(name, false)
+        }
       }
     } catch {
       // Defaults stay when the file is unreadable.
@@ -4034,9 +4104,10 @@ export function apply(ctx, config = {}) {
     return Buffer.concat(chunks).toString('utf8')
   }
 
-  /** The approval toggle state the page renders. */
+  /** The approval toggle state the page renders (every registered tool). */
   function approvalState() {
-    return APPROVAL_TOOLS.map((name) => ({ name, approval: !approvalSkips.has(name) }))
+    const names = [...definitions.keys()].sort()
+    return names.map((name) => ({ name, approval: requiresApproval(name), write: WRITE_TOOLS.includes(name) }))
   }
 
   /** Public provider metadata (never the backend object). */
@@ -4049,13 +4120,13 @@ export function apply(ctx, config = {}) {
     }))
   }
 
-  /** Persist the approval skips in this profile's settings file. */
-  async function persistApprovalSkips(skips) {
+  /** Persist the approval overrides in this profile's settings file. */
+  async function persistApprovalOverrides(overrides) {
     const directory = await profileDirectory()
     if (directory === undefined) {
       throw new Error('The profile directory could not be resolved, so the approval policy cannot be saved.')
     }
-    writePersistedSettings(directory, { ...readPersistedSettings(directory), approvalSkips: skips })
+    writePersistedSettings(directory, { ...readPersistedSettings(directory), approval: overrides })
   }
 
   ctx.inject(['webServer'], (scope) => {
@@ -4136,23 +4207,31 @@ export function apply(ctx, config = {}) {
           sendSettingsJson(response, 400, { error: 'invalid JSON body' })
           return
         }
-        const skips = Array.isArray(body?.skips)
-          ? body.skips.filter((name) => typeof name === 'string' && APPROVAL_TOOLS.includes(name))
-          : undefined
-        if (skips === undefined) {
-          sendSettingsJson(response, 400, { error: 'skips must be an array of write tool names' })
+        let overrides
+        if (body?.approval !== null && typeof body?.approval === 'object' && !Array.isArray(body.approval)) {
+          overrides = {}
+          for (const [name, value] of Object.entries(body.approval)) {
+            if (APPROVAL_TOOLS.includes(name) && typeof value === 'boolean') overrides[name] = value
+          }
+        } else if (Array.isArray(body?.skips)) {
+          // Legacy payload: an array of write tools that skip their prompt.
+          overrides = {}
+          for (const name of body.skips) {
+            if (typeof name === 'string' && APPROVAL_TOOLS.includes(name)) overrides[name] = false
+          }
+        }
+        if (overrides === undefined) {
+          sendSettingsJson(response, 400, { error: 'approval must be an object of tool name to boolean' })
           return
         }
         try {
-          await persistApprovalSkips(skips)
+          await persistApprovalOverrides(overrides)
         } catch (error) {
           sendSettingsJson(response, 500, { error: messageOf(error) })
           return
         }
-        for (const name of APPROVAL_TOOLS) {
-          if (skips.includes(name)) approvalSkips.add(name)
-          else approvalSkips.delete(name)
-        }
+        approvalOverrides.clear()
+        for (const [name, value] of Object.entries(overrides)) approvalOverrides.set(name, value)
         sendSettingsJson(response, 200, { ok: true, approval: approvalState() })
       }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
     })

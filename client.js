@@ -92,7 +92,7 @@ window.__ModuleLoader__.load({
       permissions: '权限',
       providers: '提供方',
       about: '关于',
-      permissionsHint: '非完全权限的会话里，这些写操作默认每次都要审批；关掉开关后不再弹审批。完全权限的会话本来就不弹。',
+      permissionsHint: '列表包含全部工具：写工具默认需要审批，只读工具默认不需要。切换开关后保存即可；完全权限的会话本来就不弹。',
       save: '保存',
       saving: '保存中…',
       saved: '已保存，配置正在应用',
@@ -115,7 +115,7 @@ window.__ModuleLoader__.load({
       permissions: 'Permissions',
       providers: 'Providers',
       about: 'About',
-      permissionsHint: 'In sessions below danger-full-access every write tool asks for approval by default. Turning a switch off removes that prompt; full-access sessions never ask.',
+      permissionsHint: 'Every tool is listed: write tools ask for approval by default, read tools do not. Toggle and save; full-access sessions never ask.',
       save: 'Save',
       saving: 'Saving…',
       saved: 'Saved, applying',
@@ -206,11 +206,11 @@ window.__ModuleLoader__.load({
         setError('')
         setSaved('')
         try {
-          const skips = state.approval.filter((tool) => tool.approval === false).map((tool) => tool.name)
+          const approval = Object.fromEntries(state.approval.map((tool) => [tool.name, tool.approval !== false]))
           await settingsFetch(tokenRef, APPROVAL_URL, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ skips })
+            body: JSON.stringify({ approval })
           })
           setSaved(t('saved'))
           setTimeout(load, 1000)

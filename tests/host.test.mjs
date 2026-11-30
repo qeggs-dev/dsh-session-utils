@@ -1942,3 +1942,23 @@ test('a duplicate provider registration fails and keeps the built-in local provi
   assert.equal(registry.get('local'), local)
   assert.equal(registry.get('local').title, 'This machine')
 })
+
+test('approvalSkips turns off the prompt for one write tool only', async () => {
+  const h = harness({ mode: 'workspace-write', config: { approvalSkips: 'session_archive' } })
+  h.addSession('session-target')
+  const archived = await h.tools.get('session_archive').execute(
+    { description: 'test', session_id: 'session-target' },
+    h.exec
+  )
+  assert.equal(archived.ok, true)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0)
+
+  const second = harness({ mode: 'workspace-write', config: { approvalSkips: 'session_archive' } })
+  second.addSession('session-target')
+  const forked = await second.tools.get('session_fork').execute(
+    { description: 'test', session_id: 'session-target' },
+    second.exec
+  )
+  assert.equal(forked.ok, true)
+  assert.equal(second.state.calls.filter((call) => call.kind === 'approval').length, 1)
+})

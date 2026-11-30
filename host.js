@@ -31,7 +31,10 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { availableParallelism } from 'node:os'
+import { dirname, join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 
 import { SEARCH_MODES, collectChunks, compilePattern, findAll, isSearchMode, resolveSlice } from './search.js'
@@ -88,6 +91,95 @@ const DEFAULT_MAX_CHARS = 12000
 const PER_MESSAGE_CHARS = 4000
 /** Upper bound for the audit `description` parameter. */
 const MAX_PURPOSE_CHARS = 500
+
+/** Write tools whose approval prompt can be toggled from the settings page. */
+const APPROVAL_TOOLS = Object.freeze([
+  'session_create',
+  'session_send',
+  'session_title',
+  'session_cancel_sleep',
+  'session_cancel_wait',
+  'session_archive',
+  'session_fork',
+  'session_move'
+])
+
+/**
+ * schemastery ships with the installation, not beside a linked plugin; resolve
+ * it the way other globally installed plugins do.
+ */
+function loadSchemastery() {
+  try {
+    const installDir = process.env.DSH_INSTALL_DIR
+    const fromInstallation = installDir !== undefined && installDir !== ''
+      ? createRequire(join(installDir, 'package.json'))
+      : createRequire(import.meta.url)
+    const schema = fromInstallation('@deepseek-ai/schemastery')
+    return typeof schema?.object === 'function' ? schema : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Row config; `approvalSkips` is the comma-separated write tools that skip their prompt. */
+function loadConfigSchema() {
+  const schema = loadSchemastery()
+  if (schema === undefined) return undefined
+  try {
+    return schema.object({
+      allowCrossWorkspace: schema.boolean().default(false),
+      markSender: schema.boolean().default(true),
+      waitTimeoutMs: schema.number().default(DEFAULT_WAIT_MS),
+      wakeGraceMs: schema.number().default(DEFAULT_WAKE_GRACE_MS),
+      maxListedSessions: schema.number().default(DEFAULT_LIST_LIMIT),
+      maxChars: schema.number().default(DEFAULT_MAX_CHARS),
+      approvalSkips: schema.string().default('')
+    })
+  } catch {
+    return undefined
+  }
+}
+
+/** Validated row config schema (exported so the settings page can edit it). */
+export const Config = loadConfigSchema()
+
+/** The package version, shown on the settings page. */
+const PLUGIN_VERSION = (() => {
+  try {
+    return createRequire(import.meta.url)('./package.json').version
+  } catch {
+    return '0.0.0'
+  }
+})()
+
+/**
+ * File-backed settings for this profile.
+ *
+ * The settings service only projects profile-patch rows and this plugin is
+ * installed as a bundle include, so the page stores its small state next to
+ * the profile patch instead. The directory is resolved through the settings
+ * service's `prepareDocument()` (the profile patch path), with the
+ * `DSH_PROFILE_DIR` environment variable as a fallback.
+ */
+const SETTINGS_FILENAME = 'session-utils.json'
+
+/** Read the persisted settings object from one profile directory. */
+function readPersistedSettings(directory) {
+  try {
+    const parsed = JSON.parse(readFileSync(join(directory, SETTINGS_FILENAME), 'utf8'))
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+/** Replace the persisted settings object atomically. */
+function writePersistedSettings(directory, next) {
+  const target = join(directory, SETTINGS_FILENAME)
+  const temporary = `${target}.tmp`
+  writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+  renameSync(temporary, target)
+}
 
 /**
  * Read and validate the model-supplied `description` (the purpose of one call).
@@ -282,6 +374,30 @@ export function apply(ctx, config = {}) {
   const wakeGraceMs = clampMs(config.wakeGraceMs, DEFAULT_WAKE_GRACE_MS, 0, 30000)
   const defaultListLimit = Math.min(positiveInteger(config.maxListedSessions, DEFAULT_LIST_LIMIT), MAX_LIST_LIMIT)
   const maxChars = positiveInteger(config.maxChars, DEFAULT_MAX_CHARS)
+
+  /** Write tools whose approval prompt the settings page turned off. */
+  const approvalSkips = new Set(
+    String(config.approvalSkips ?? '')
+      .split(',')
+      .map((name) => name.trim())
+      .filter((name) => APPROVAL_TOOLS.includes(name))
+  )
+
+  /** Resolve the profile directory that holds the settings file. */
+  async function profileDirectory() {
+    const fromEnv = process.env.DSH_PROFILE_DIR
+    if (typeof fromEnv === 'string' && fromEnv !== '') return fromEnv
+    const settings = ctx.get('settings')
+    if (settings !== undefined && typeof settings.prepareDocument === 'function') {
+      try {
+        const patchPath = await settings.prepareDocument()
+        if (typeof patchPath === 'string' && patchPath !== '') return dirname(patchPath)
+      } catch {
+        // Fall through to the caller's failure path.
+      }
+    }
+    return undefined
+  }
 
   /**
    * Namespace registry exposed to other plugins as the `sessionProviders`
@@ -1270,6 +1386,8 @@ export function apply(ctx, config = {}) {
   async function authorizeWrite(exec, toolName, reason, displayReason) {
     const agent = exec.agent
     if (callerMode(agent.session) === 'danger-full-access') return false
+    // The settings page may have turned this tool's prompt off.
+    if (approvalSkips.has(toolName)) return false
     // The caller's own sentence is the audit record; carry it onto the card.
     const purpose = purposeOf(exec)
     const auditedReason = purpose === undefined ? reason : `${reason} · purpose: ${purpose}`
@@ -3864,4 +3982,207 @@ export function apply(ctx, config = {}) {
     cancelWait: (args, exec) => runLocalTool('session_cancel_wait', args, exec)
   }
   providerRegistry.register(LOCAL_NAMESPACE, localProvider, { title: 'This machine' })
+
+  // Load persisted approval skips once the profile directory is known.
+  void (async () => {
+    try {
+      const directory = await profileDirectory()
+      if (directory === undefined) return
+      const persisted = readPersistedSettings(directory).approvalSkips
+      if (!Array.isArray(persisted)) return
+      approvalSkips.clear()
+      for (const name of persisted) {
+        if (APPROVAL_TOOLS.includes(name)) approvalSkips.add(name)
+      }
+    } catch {
+      // Defaults stay when the file is unreadable.
+    }
+  })()
+
+  // ── settings page ───────────────────────────────────────────────────────
+
+  /**
+   * Token the settings page fetches before reading or writing state. Minted
+   * once per Host process; a foreign page cannot obtain it because the token
+   * route applies the browser admission the web carrier already owns.
+   */
+  const SETTINGS_TOKEN = randomUUID()
+  const SETTINGS_TOKEN_HEADER = 'x-dsh-session-utils'
+  const SETTINGS_BODY_LIMIT = 64 * 1024
+  const SETTINGS_ORIGIN = 'dsh-app://app'
+
+  /** Send one JSON response. */
+  function sendSettingsJson(response, status, body) {
+    const payload = JSON.stringify(body)
+    response.writeHead(status, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'content-length': Buffer.byteLength(payload)
+    })
+    response.end(payload)
+  }
+
+  /** Read a bounded request body. */
+  async function readSettingsBody(request) {
+    const chunks = []
+    let size = 0
+    for await (const chunk of request) {
+      size += chunk.byteLength
+      if (size > SETTINGS_BODY_LIMIT) throw new Error(`request body exceeds ${SETTINGS_BODY_LIMIT} bytes`)
+      chunks.push(chunk)
+    }
+    return Buffer.concat(chunks).toString('utf8')
+  }
+
+  /** The approval toggle state the page renders. */
+  function approvalState() {
+    return APPROVAL_TOOLS.map((name) => ({ name, approval: !approvalSkips.has(name) }))
+  }
+
+  /** Public provider metadata (never the backend object). */
+  function providerState() {
+    return providerRegistry.list().map((entry) => ({
+      namespace: entry.namespace,
+      title: entry.title,
+      capabilities: [...entry.capabilities],
+      builtIn: entry.namespace === LOCAL_NAMESPACE
+    }))
+  }
+
+  /** Persist the approval skips in this profile's settings file. */
+  async function persistApprovalSkips(skips) {
+    const directory = await profileDirectory()
+    if (directory === undefined) {
+      throw new Error('The profile directory could not be resolved, so the approval policy cannot be saved.')
+    }
+    writePersistedSettings(directory, { ...readPersistedSettings(directory), approvalSkips: skips })
+  }
+
+  ctx.inject(['webServer'], (scope) => {
+    const server = scope.webServer ?? scope.get('webServer')
+    if (server === undefined) return
+    let webOrigin
+    try {
+      webOrigin = server.getOrigin()
+    } catch {
+      webOrigin = undefined
+    }
+    const route = (path, handler) => scope.effect(
+      () => server.register({ kind: 'exact', path, handler }),
+      `session-utils: ${path}`
+    )
+    const originAllowed = (request) => {
+      const origin = request.headers.origin
+      if (origin === undefined) return true
+      return origin === SETTINGS_ORIGIN || (webOrigin !== undefined && origin === webOrigin)
+    }
+    const denyUnadmitted = (request, response) => {
+      const connection = ctx.get('connection')
+      if (connection === undefined || typeof connection.requestRejection !== 'function') return false
+      let rejection
+      try {
+        rejection = connection.requestRejection(request)
+      } catch {
+        rejection = 403
+      }
+      if (rejection === undefined) return false
+      sendSettingsJson(response, rejection, { error: 'forbidden' })
+      return true
+    }
+    const denyToken = (request, response) => {
+      if (request.headers[SETTINGS_TOKEN_HEADER] === SETTINGS_TOKEN) return false
+      sendSettingsJson(response, 403, { error: 'forbidden' })
+      return true
+    }
+
+    route('/session-utils/api/token', (request, response) => {
+      if (request.method !== 'GET') {
+        response.writeHead(405).end()
+        return
+      }
+      if (denyUnadmitted(request, response)) return
+      sendSettingsJson(response, 200, { token: SETTINGS_TOKEN })
+    })
+
+    route('/session-utils/api/state', (request, response) => {
+      if (request.method !== 'GET') {
+        response.writeHead(405).end()
+        return
+      }
+      if (denyUnadmitted(request, response) || denyToken(request, response)) return
+      sendSettingsJson(response, 200, {
+        ok: true,
+        version: PLUGIN_VERSION,
+        approval: approvalState(),
+        providers: providerState()
+      })
+    })
+
+    route('/session-utils/api/approval', (request, response) => {
+      if (request.method !== 'POST') {
+        response.writeHead(405).end()
+        return
+      }
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request) || denyToken(request, response)) {
+        sendSettingsJson(response, 403, { error: 'forbidden' })
+        return
+      }
+      readSettingsBody(request).then(async (text) => {
+        let body
+        try {
+          body = JSON.parse(text)
+        } catch {
+          sendSettingsJson(response, 400, { error: 'invalid JSON body' })
+          return
+        }
+        const skips = Array.isArray(body?.skips)
+          ? body.skips.filter((name) => typeof name === 'string' && APPROVAL_TOOLS.includes(name))
+          : undefined
+        if (skips === undefined) {
+          sendSettingsJson(response, 400, { error: 'skips must be an array of write tool names' })
+          return
+        }
+        try {
+          await persistApprovalSkips(skips)
+        } catch (error) {
+          sendSettingsJson(response, 500, { error: messageOf(error) })
+          return
+        }
+        for (const name of APPROVAL_TOOLS) {
+          if (skips.includes(name)) approvalSkips.add(name)
+          else approvalSkips.delete(name)
+        }
+        sendSettingsJson(response, 200, { ok: true, approval: approvalState() })
+      }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
+    })
+
+    route('/session-utils/api/providers/remove', (request, response) => {
+      if (request.method !== 'POST') {
+        response.writeHead(405).end()
+        return
+      }
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request) || denyToken(request, response)) {
+        sendSettingsJson(response, 403, { error: 'forbidden' })
+        return
+      }
+      readSettingsBody(request).then((text) => {
+        let body
+        try {
+          body = JSON.parse(text)
+        } catch {
+          sendSettingsJson(response, 400, { error: 'invalid JSON body' })
+          return
+        }
+        const namespace = typeof body?.namespace === 'string' ? body.namespace.trim().toLowerCase() : ''
+        if (namespace === '' || namespace === LOCAL_NAMESPACE) {
+          sendSettingsJson(response, 400, { error: 'the local namespace cannot be removed' })
+          return
+        }
+        const removed = providerRegistry.unregister(namespace)
+        sendSettingsJson(response, 200, { ok: true, removed, providers: providerState() })
+      }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
+    })
+  })
 }

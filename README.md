@@ -27,7 +27,7 @@
 - **检索与子代理**：`session_search`（8 种搜索范围）、`session_subagent_list`
 - **子代理寻址**：嵌套 `<根>/<子>/<孙>`，或平铺 `<根>/<后代>`；可带 `local:` 命名空间前缀
 - **命名空间提供方**：`local` 内置；其它插件可通过 `sessionProviders` 服务注册后端，`session_id` 写成 `ns:...` 即会路由过去
-- 写操作在非完全权限下逐次审批；结果统一为 JSON，错误统一为英文短句
+- **设置页**：设置 → 会话工具，横向三个标签页（权限审批开关 / 提供方管理 / 关于）`n- 写操作在非完全权限下逐次审批；结果统一为 JSON，错误统一为英文短句
 
 ## 快速开始
 
@@ -51,7 +51,7 @@ plugin_manager → install_bundle → github:qeggs-dev/dsh-session-utils
 | [docs/install.md](docs/install.md) | 安装步骤、生效方式、何时才需要重启 DSH |
 | [docs/usage.md](docs/usage.md) | 每个工具的参数、通用规则、子代理寻址与示例 |
 | [docs/providers.md](docs/providers.md) | 注册自己的命名空间后端（provider 接口与示例） |
-| [docs/configuration.md](docs/configuration.md) | 插件配置项 |
+| [docs/settings.md](docs/settings.md) | 设置页：权限审批开关、提供方管理 |`n| [docs/configuration.md](docs/configuration.md) | 插件配置项 |
 | [docs/boundaries.md](docs/boundaries.md) | 已知边界 |
 | [docs/verification.md](docs/verification.md) | 安装后的验证清单 |
 

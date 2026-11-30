@@ -7,8 +7,8 @@
 <p>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2f5fc4?style=flat-square"></a>
   <a href="https://github.com/qeggs-dev/dsh-session-utils"><img alt="DSH plugin" src="https://img.shields.io/badge/DSH-plugin-2f5fc4?style=flat-square"></a>
-  <img alt="Version" src="https://img.shields.io/badge/version-0.3.1-informational?style=flat-square">
-  <img alt="Tools" src="https://img.shields.io/badge/tools-16-2f5fc4?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.4.0-informational?style=flat-square">
+  <img alt="Tools" src="https://img.shields.io/badge/tools-18-2f5fc4?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/qeggs-dev/dsh-session-utils?style=flat-square">
   <img alt="Issues" src="https://img.shields.io/github/issues/qeggs-dev/dsh-session-utils?style=flat-square">
 </p>
@@ -25,6 +25,7 @@
 - **新建与整理**：`session_create`（可按照父会话派生子代理）、`session_title`、`session_fork`、`session_archive`、`session_move`
 - **协作**：`session_send`、`session_wait`、`session_cancel_sleep`、`session_cancel_wait`、`session_access`（修改目标会话权限）
 - **检索与子代理**：`session_search`（8 种搜索范围）、`session_subagent_list`
+- **备份与迁移**：`session_export`（打包成 zip）、`session_import`（从 zip 还原成新会话）
 - **子代理寻址**：嵌套 `<根>/<子>/<孙>`，或平铺 `<根>/<后代>`；可带 `<namespace>:` 前缀（`local` 为内置）
 - **命名空间提供方**：`local` 内置；其它插件可通过 `sessionProviders` 服务注册后端，`session_id` 写成 `ns:...` 即会路由过去
 - **设置页**：设置 → 会话工具，横向四个标签页（常规 / 权限 / 提供方 / 关于）

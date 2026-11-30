@@ -7,7 +7,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -2097,4 +2097,34 @@ test('session_search stops once the match budget is reached', async () => {
   )
   assert.equal(unlimited.stoppedEarly, false)
   assert.equal(unlimited.total, 5)
+})
+
+test('session_export writes a zip and session_import replays it into a new session', async () => {
+  const h = harness()
+  h.addSession('session-exported')
+  const target = join(tmpdir(), `session-utils-export-${Date.now()}.zip`)
+  const exported = await h.tools.get('session_export').execute(
+    { description: 'test', session_id: 'session-exported', path: target, overwrite: true },
+    h.exec
+  )
+  assert.equal(exported.ok, true)
+  assert.equal(exported.events, 5)
+  assert.ok(existsSync(target))
+  assert.ok(readFileSync(target).length > 0)
+
+  const imported = await h.tools.get('session_import').execute(
+    { description: 'test', path: target },
+    h.exec
+  )
+  assert.equal(imported.ok, true)
+  assert.equal(imported.sessionId, 'session-new')
+  assert.equal(imported.events, 5)
+  const live = h.state.live.get('session-new')
+  assert.deepEqual(live.appended.map((entry) => entry.type), [
+    'user/message',
+    'turn/start',
+    'assistant/message',
+    'turn/end',
+    'session/title'
+  ])
 })

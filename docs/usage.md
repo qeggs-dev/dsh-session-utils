@@ -354,6 +354,26 @@ names the wrong Session`）。只改这一个字段，不动对话内容。
 - 权限没变化时直接返回 `changed=false`，不弹审批；
 - 目标正在运行时先等这一轮结束；不能修改调用方自己。
 
+## session_export
+
+把一个会话（header + 全部事件）打包成 zip 写到磁盘，供 `session_import` 还原。
+
+参数：`session_id`（也接受 `<父>/<子>`）、`path`（可选；相对路径按调用方工作区解析，省略时写 `session-<id>.zip`）、
+`overwrite`（默认 false，目标已存在时需为 true）、`workspace_id`。
+
+zip 内只有一个 `session.json`：`format: "dsh-session-utils/session-export"`、`version: 1`、
+`exportedAt`、`header`、`title`、`events`（完整事件数组）。写操作，默认需要审批。
+
+## session_import
+
+从 zip 会话包创建一个新会话，并按顺序回放包里的全部事件。
+
+参数：`path`（必填；相对路径按调用方工作区解析）、`workspace_id`（导入到哪个工作区，省略用调用方工作区）。
+
+- 事件经 live Session 的 `append(tmp, type, data)` 回放，`surfaceOp` / `sourceEventSeqs` 一并带上；
+- 中途某个事件回放失败时，会归档这个不完整的会话并报错；
+- 返回新会话 id、标题与回放的事件数。写操作，默认需要审批。
+
 ## 客户端：复制会话 ID
 
 `conversation.input.left` 槽位里一个紧凑按钮：点击把当前 Session ID 写入剪贴板，

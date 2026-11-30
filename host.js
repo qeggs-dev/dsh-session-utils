@@ -32,14 +32,15 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { availableParallelism } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 
 import { SEARCH_MODES, collectChunks, compilePattern, findAll, isSearchMode, resolveSlice } from './search.js'
 import { LOCAL_NAMESPACE, PROVIDER_OPERATIONS, createSessionProviderRegistry, splitNamespacedRef } from './providers.js'
+import { createZip, readZip } from './archive.js'
 
 /** Cordis plugin name used by Loader diagnostics. */
 export const name = 'session-utils'
@@ -105,7 +106,9 @@ const WRITE_TOOLS = Object.freeze([
   'session_archive',
   'session_fork',
   'session_move',
-  'session_access'
+  'session_access',
+  'session_export',
+  'session_import'
 ])
 
 /** Read-only tools; their approval prompt defaults to off. */
@@ -4204,6 +4207,200 @@ export function apply(ctx, config = {}) {
         changed: true,
         approved,
         waitedMs
+      }
+    }
+  })
+
+  // ── session_export / session_import ─────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_export',
+    description:
+      '把一个会话（header + 全部事件）打包成 zip 导出到磁盘。' +
+      'zip 里是一个 `session.json`（format、version、header、title、events），可与 session_import 配合还原。' +
+      '写操作，默认需要审批；`path` 省略时写到调用方工作区的 `session-<id>.zip`，已存在时需 `overwrite=true`。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string', description: '要导出的会话 id（也接受 `<父会话 id>/<子代理 id>`）。' },
+        path: { type: 'string', description: 'zip 输出路径；相对路径按调用方工作区解析，省略时写 `session-<id>.zip`。' },
+        overwrite: { type: 'boolean', description: '目标文件已存在时是否覆盖，默认 false。' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'path', 'bytes', 'events'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          path: { type: 'string' },
+          bytes: { type: 'integer' },
+          events: { type: 'integer' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: general.waitTimeoutMs + 60000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_export')
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session to export.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_export')
+      const targetId = targetRef.id
+      const inspection = await inspectTarget(targetId, exec.signal)
+      await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
+      const events = Array.isArray(inspection.events) ? inspection.events : []
+      const title = titleFromEvents(events)
+      const baseDir = callerDir(caller)
+      const requestedPath = typeof input.path === 'string' ? input.path.trim() : ''
+      const targetPath = requestedPath.length === 0
+        ? join(baseDir, `session-${targetId}.zip`)
+        : (isAbsolute(requestedPath) ? requestedPath : join(baseDir, requestedPath))
+      await settleBeforeWrite(exec, targetId)
+      await authorizeWrite(
+        exec,
+        'session_export',
+        `export ${targetId} to ${targetPath}`,
+        {
+          en: `Export Session ${targetId}${title === undefined ? '' : ` "${title}"`} to ${targetPath}?`,
+          zh: `把会话 ${targetId}${title === undefined ? '' : `「${title}」`}导出到 ${targetPath}？`
+        }
+      )
+      if (input.overwrite !== true && existsSync(targetPath)) {
+        throw new Error(`File ${targetPath} already exists; pass overwrite=true to replace it.`)
+      }
+      const manifest = {
+        format: 'dsh-session-utils/session-export',
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        header: inspection.meta ?? {},
+        title,
+        events
+      }
+      const archive = createZip([{ name: 'session.json', data: Buffer.from(JSON.stringify(manifest), 'utf8') }])
+      mkdirSync(dirname(targetPath), { recursive: true })
+      writeFileSync(targetPath, archive)
+      return {
+        ok: true,
+        sessionId: targetId,
+        ...(title === undefined ? {} : { title }),
+        path: targetPath,
+        bytes: archive.length,
+        events: events.length
+      }
+    }
+  })
+
+  registerTool(ctx.tools, {
+    name: 'session_import',
+    description:
+      '从 zip 会话包导入：创建一个新会话，并按顺序回放导出的全部事件。' +
+      '包由 session_export 生成（内含 `session.json`）；`path` 必填，相对路径按调用方工作区解析。' +
+      '写操作，默认需要审批。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['path'],
+      properties: {
+        path: { type: 'string', description: '要导入的 zip 路径；相对路径按调用方工作区解析。' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'source', 'events'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          source: { type: 'string' },
+          events: { type: 'integer' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: general.waitTimeoutMs + 120000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_import')
+      const requestedPath = typeof input.path === 'string' ? input.path.trim() : ''
+      if (requestedPath.length === 0) throw new Error('path must not be empty: pass the zip to import.')
+      const sourcePath = isAbsolute(requestedPath) ? requestedPath : join(callerDir(caller), requestedPath)
+      if (!existsSync(sourcePath)) throw new Error(`Import file ${sourcePath} does not exist.`)
+      let files
+      try {
+        files = readZip(readFileSync(sourcePath))
+      } catch (error) {
+        throw new Error(`Import file ${sourcePath} is not a valid zip: ${messageOf(error)}`)
+      }
+      const manifestBuffer = files.get('session.json')
+      if (manifestBuffer === undefined) throw new Error(`Import file ${sourcePath} has no session.json entry.`)
+      let manifest
+      try {
+        manifest = JSON.parse(manifestBuffer.toString('utf8'))
+      } catch {
+        throw new Error(`Import file ${sourcePath} has an unreadable session.json.`)
+      }
+      if (manifest?.format !== 'dsh-session-utils/session-export' || manifest.version !== 1) {
+        throw new Error('Import file is not a version 1 Session Utils export.')
+      }
+      const events = Array.isArray(manifest.events) ? manifest.events : []
+      const header = manifest.header !== null && typeof manifest.header === 'object' ? manifest.header : {}
+      const namedWorkspace = await resolveWorkspaceArg(input)
+      const cwd = namedWorkspace === undefined ? callerDir(caller) : namedWorkspace.path
+      await authorizeWrite(
+        exec,
+        'session_import',
+        `import ${sourcePath}`,
+        {
+          en: `Import ${sourcePath} as a new Session in ${cwd}?`,
+          zh: `把 ${sourcePath} 导入为 ${cwd} 下的新会话？`
+        }
+      )
+      const created = await ctx.sessionController.create({
+        ...(namedWorkspace === undefined ? { cwd } : { workspaceId: namedWorkspace.id }),
+        ...(typeof header.agentPreset === 'string' ? { agentPreset: header.agentPreset } : {})
+      })
+      const sessionId = typeof created?.sessionId === 'string' ? created.sessionId : String(created?.sessionId ?? '')
+      if (sessionId.length === 0) throw new Error('sessionController.create returned no session id.')
+      const live = ctx.sessions.get(sessionId)
+      if (live === undefined) {
+        await ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }).catch(() => {})
+        throw new Error(`Session ${sessionId} was created, but its live Session object is unavailable; nothing was imported and the empty session was archived.`)
+      }
+      let replayed = 0
+      for (const event of events) {
+        if (event === null || typeof event !== 'object' || typeof event.type !== 'string') continue
+        const opts = event.surfaceOp === undefined && event.sourceEventSeqs === undefined
+          ? undefined
+          : {
+              ...(event.surfaceOp === undefined ? {} : { surfaceOp: event.surfaceOp }),
+              ...(event.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: event.sourceEventSeqs })
+            }
+        try {
+          live.append(event.type, event.data, opts)
+        } catch (error) {
+          await ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true }).catch(() => {})
+          throw new Error(`Import failed at event ${String(replayed + 1)} (${event.type}): ${messageOf(error)}; the partial session was archived.`)
+        }
+        replayed += 1
+      }
+      const title = typeof manifest.title === 'string' ? manifest.title : titleFromEvents(events)
+      return {
+        ok: true,
+        sessionId,
+        ...(title === undefined ? {} : { title }),
+        source: sourcePath,
+        events: replayed
       }
     }
   })

@@ -106,12 +106,6 @@ const WRITE_TOOLS = Object.freeze([
   'session_access'
 ])
 
-/**
- * Tools whose approval prompt is always on: the settings page cannot turn it
- * off and `danger-full-access` does not skip it.
- */
-const ALWAYS_APPROVAL_TOOLS = Object.freeze(['session_access'])
-
 /** Read-only tools; their approval prompt defaults to off. */
 const READ_TOOLS = Object.freeze([
   'workspace_list',

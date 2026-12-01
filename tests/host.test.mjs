@@ -123,9 +123,15 @@ function harness(options = {}) {
    * @param {'idle' | 'running'} [status] - reported status.
    */
   function agentFor(id, status = 'idle') {
-    return {
+    const agent = {
       id,
       status,
+      cancel(cause, options) {
+        state.calls.push({ kind: 'agentCancel', id, cause, options })
+        agent.status = 'idle'
+        const listener = state.listeners.get('api-session/status')
+        if (listener !== undefined) listener(id, false)
+      },
       followup(message) {
         state.delivered.push({ id, mode: 'queue', message })
       },
@@ -133,6 +139,7 @@ function harness(options = {}) {
         state.delivered.push({ id, mode: 'steer', message })
       }
     }
+    return agent
   }
 
   const tools = new Map()
@@ -219,6 +226,10 @@ function harness(options = {}) {
       async selectModel(request) {
         state.calls.push({ kind: 'selectModel', request })
         return { selected: request }
+      },
+      async cancel(request) {
+        state.calls.push({ kind: 'cancel', request })
+        return { accepted: true }
       },
       async rename(request) {
         state.calls.push({ kind: 'rename', request })
@@ -1864,7 +1875,7 @@ test('the built-in local provider is registered with every operation', async () 
   const local = registry.get('local')
   assert.equal(local.title, 'This machine')
   assert.equal(typeof local.provider.resolve, 'function')
-  for (const operation of ['exists', 'info', 'list', 'subagents', 'search', 'active', 'sort', 'create', 'setInfo', 'send', 'wait', 'fork', 'archive', 'move', 'cancelSleep', 'cancelWait', 'access']) {
+  for (const operation of ['exists', 'info', 'list', 'subagents', 'search', 'active', 'stop', 'cancel', 'create', 'setInfo', 'send', 'wait', 'fork', 'archive', 'move', 'cancelSleep', 'cancelWait', 'access']) {
     assert.equal(typeof local.provider[operation], 'function', operation)
   }
 })
@@ -2184,36 +2195,45 @@ test('session_active attributes a running subagent to its root session', async (
   assert.deepEqual(result.sessions[0].runningSessions, ['session-child'])
 })
 
-test('session_sort moves a session to the top and session_list follows it', async () => {
+test('session_stop cancels the running turn and discards the inbox', async () => {
   const h = harness()
-  h.addSession('session-a', { summary: { updatedAt: 100 } })
-  h.addSession('session-b', { summary: { updatedAt: 200 } })
-  h.addSession('session-c', { summary: { updatedAt: 300 } })
-  const moved = await h.tools.get('session_sort').execute(
-    { description: 'test', session_id: 'session-a', index: 'top' },
-    h.exec
-  )
-  assert.equal(moved.index, 0)
-  const list = await h.tools.get('session_list').execute({ description: 'test' }, h.exec)
-  assert.equal(list.sessions[0].sessionId, 'session-a')
+  h.addSession('session-source')
+  h.state.agents.set('session-source', h.agentFor('session-source', 'running'))
+  const result = await h.tools.get('session_stop').execute({ description: 'test', session_id: 'session-source' }, h.exec)
+  assert.equal(result.stopped, true)
+  const call = h.state.calls.find((entry) => entry.kind === 'agentCancel')
+  assert.ok(call, 'agent.cancel must be called')
+  assert.deepEqual(call.cause, { kind: 'user' })
+  assert.equal(call.options, undefined, 'stop must not pass keepInbox')
 })
 
-test('session_sort accepts bottom and numeric indexes', async () => {
+test('session_stop is a no-op for a session that is not running', async () => {
   const h = harness()
-  h.addSession('session-a', { summary: { updatedAt: 100 } })
-  h.addSession('session-b', { summary: { updatedAt: 200 } })
-  h.addSession('session-c', { summary: { updatedAt: 300 } })
-  const before = await h.tools.get('session_list').execute({ description: 'test' }, h.exec)
-  const bottom = await h.tools.get('session_sort').execute(
-    { description: 'test', session_id: 'session-a', index: 'bottom' },
-    h.exec
-  )
-  assert.equal(bottom.index, before.total - 1)
-  const second = await h.tools.get('session_sort').execute(
-    { description: 'test', session_id: 'session-c', index: 1 },
-    h.exec
-  )
-  assert.equal(second.index, 1)
+  h.addSession('session-source')
+  const result = await h.tools.get('session_stop').execute({ description: 'test', session_id: 'session-source' }, h.exec)
+  assert.equal(result.stopped, false)
+  assert.equal(result.running, false)
+  assert.equal(h.state.calls.some((entry) => entry.kind === 'agentCancel'), false)
+})
+
+test('session_cancel uses the controller cancel path (the Stop button)', async () => {
+  const h = harness()
+  h.addSession('session-source')
+  h.state.agents.set('session-source', h.agentFor('session-source', 'running'))
+  const result = await h.tools.get('session_cancel').execute({ description: 'test', session_id: 'session-source' }, h.exec)
+  assert.equal(result.cancelled, true)
+  assert.equal(result.accepted, true)
+  const call = h.state.calls.find((entry) => entry.kind === 'cancel')
+  assert.deepEqual(call.request, { sessionId: 'session-source' })
+})
+
+test('session_cancel is a no-op when the session is not running', async () => {
+  const h = harness()
+  h.addSession('session-source')
+  const result = await h.tools.get('session_cancel').execute({ description: 'test', session_id: 'session-source' }, h.exec)
+  assert.equal(result.cancelled, false)
+  assert.equal(result.accepted, false)
+  assert.equal(h.state.calls.some((entry) => entry.kind === 'cancel'), false)
 })
 
 test('session_list offset skips rows while total stays the filtered count', async () => {

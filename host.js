@@ -108,7 +108,8 @@ const WRITE_TOOLS = Object.freeze([
   'session_access',
   'session_export',
   'session_import',
-  'session_sort'
+  'session_stop',
+  'session_cancel'
 ])
 
 /** Read-only tools; their approval prompt defaults to off. */
@@ -406,14 +407,6 @@ export function apply(ctx, config = {}) {
     maxChars: positiveInteger(config.maxChars, DEFAULT_MAX_CHARS)
   }
 
-  /**
-   * Explicit Session-list order maintained by `session_sort`.
-   *
-   * DSH itself orders the list by activity (`updatedAt`), so a manual order is
-   * plugin state: it is persisted in this profile's `session-utils.json` and
-   * applied whenever this plugin lists Sessions.
-   */
-  let sessionOrder = []
 
   /**
    * Apply one partial settings patch, clamped into the accepted ranges.
@@ -2018,7 +2011,6 @@ export function apply(ctx, config = {}) {
     name: 'session_list',
     description:
       '列出所有未归档的会话（默认跨工作区、按最后活跃时间倒序）。active=true 时只返回正在运行的会话。' +
-      'session_sort 设置过显式顺序时，显式顺序优先，其余仍按最后活跃时间倒序。' +
       '每行带标题、所属工作区、id、运行/空闲、年龄，当前会话标 [你]。默认不列出子智能体会话（include_subagents=true 可包含）。' +
       '用 workspace 按工作区筛选（标题 / 路径 / id 都行），用 limit 限制条数。',
     parameters: {
@@ -2118,17 +2110,7 @@ export function apply(ctx, config = {}) {
         }
         matching.push(summary)
       }
-      const rank = new Map(sessionOrder.map((id, index) => [id, index]))
-      matching.sort((left, right) => {
-        const leftRank = rank.get(left.sessionId)
-        const rightRank = rank.get(right.sessionId)
-        if (leftRank !== undefined || rightRank !== undefined) {
-          if (leftRank === undefined) return 1
-          if (rightRank === undefined) return -1
-          return leftRank - rightRank
-        }
-        return (right.updatedAt ?? 0) - (left.updatedAt ?? 0)
-      })
+      matching.sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
       const selected = matching.slice(offset, offset + limit)
       const sessions = await Promise.all(selected.map(async (summary) => {
         const title = await titleOfSummary(summary, exec.signal)
@@ -2263,27 +2245,21 @@ export function apply(ctx, config = {}) {
     }
   })
 
-  // ── session_sort ────────────────────────────────────────────────────────
+  // ── session_stop ────────────────────────────────────────────────────────
 
   registerTool(ctx.tools, {
-    name: 'session_sort',
+    name: 'session_stop',
     description:
-      '调整会话在本插件列表里的显式顺序：把目标会话移动到指定索引（0 起），或 `top` / `bottom`。' +
-      '顺序保存在当前 profile 的 session-utils.json，session_list 优先按它排序；DSH 自己的会话列表仍按最后活跃时间排。' +
-      '写操作，默认需要审批；只允许操作同一工作区的会话（workspace_id 可单次授权）。',
+      '强停一个正在运行的会话（写操作，默认审批）：中止当前 turn，并按 Agent 的默认语义清空排队 / steering 输入——' +
+      '等同 `agent.cancel({ kind: "user" })`（keepInbox 为 false），不删除任何东西。' +
+      '停止后最多等 30 秒确认它进入 idle；目标本来没在运行就返回 stopped=false，不弹审批。' +
+      '与 session_cancel 的区别：cancel 等价于用户按停止按钮（保留待处理输入），stop 会丢掉排队工作。',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['session_id', 'index'],
+      required: ['session_id'],
       properties: {
-        session_id: { type: 'string', description: '要移动的会话 id（也接受 `<父会话 id>/<子代理 id>`）。' },
-        index: {
-          description: '目标位置：0 起的整数索引，或 `top` / `bottom`。',
-          anyOf: [
-            { type: 'integer', minimum: 0 },
-            { type: 'string', enum: ['top', 'bottom'] }
-          ]
-        },
+        session_id: { type: 'string', description: '要停止的会话 id（也接受 `<父会话 id>/<子代理 id>`）。' },
         workspace_id: WORKSPACE_ID_PARAM
       }
     },
@@ -2291,13 +2267,14 @@ export function apply(ctx, config = {}) {
       schema: {
         type: 'object',
         additionalProperties: false,
-        required: ['ok', 'sessionId', 'index', 'total'],
+        required: ['ok', 'sessionId', 'stopped', 'running'],
         properties: {
           ok: { type: 'boolean' },
           sessionId: { type: 'string' },
-          index: { type: 'integer' },
-          previousIndex: { type: 'integer' },
-          total: { type: 'integer' }
+          stopped: { type: 'boolean' },
+          running: { type: 'boolean' },
+          cancelled: { type: 'boolean' },
+          waitedMs: { type: 'integer' }
         }
       },
       render: (_args, value) => jsonBlock(value),
@@ -2305,66 +2282,115 @@ export function apply(ctx, config = {}) {
     timeoutMs: general.waitTimeoutMs + 60000,
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
-      const caller = callerSession(exec, 'session_sort')
-      const remote = remoteTarget(input.session_id, 'sort')
+      const caller = callerSession(exec, 'session_stop')
+      const remote = remoteTarget(input.session_id, 'stop')
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
-      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session to move.')
-      const requested = input.index
-      const validNumber = Number.isInteger(requested) && requested >= 0
-      const validName = requested === 'top' || requested === 'bottom'
-      if (!validNumber && !validName) {
-        throw new Error('index must be a non-negative integer, "top", or "bottom".')
-      }
-      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_sort')
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session to stop.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_stop')
       const targetId = targetRef.id
       const inspection = await inspectTarget(targetId, exec.signal)
       if (!targetRef.subagent) assertNotSubagent(inspection.meta, targetId)
       await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
-
-      const listed = await ctx.sessionController.list({}, exec.signal)
-      const items = Array.isArray(listed?.items) ? listed.items : []
-      const rank = new Map(sessionOrder.map((id, index) => [id, index]))
-      const current = items
-        .map((summary) => summary?.sessionId)
-        .filter((id) => typeof id === 'string')
-        .sort((left, right) => {
-          const leftRank = rank.get(left)
-          const rightRank = rank.get(right)
-          if (leftRank !== undefined || rightRank !== undefined) {
-            if (leftRank === undefined) return 1
-            if (rightRank === undefined) return -1
-            return leftRank - rightRank
-          }
-          return 0
-        })
-      const previousIndex = current.indexOf(targetId)
-      const next = current.filter((id) => id !== targetId)
-      const position = requested === 'top'
-        ? 0
-        : requested === 'bottom'
-          ? next.length
-          : Math.min(Math.max(0, Math.floor(requested)), next.length)
-      next.splice(position, 0, targetId)
-
+      if (statusOf(targetId) !== 'running') {
+        return { ok: true, sessionId: targetId, stopped: false, running: false }
+      }
+      const agent = ctx.agents.get(targetId)
+      if (agent === undefined) {
+        return { ok: true, sessionId: targetId, stopped: false, running: false }
+      }
       await authorizeWrite(
         exec,
-        'session_sort',
-        `move ${targetId} to index ${position}`,
+        'session_stop',
+        `stop ${targetId}`,
         {
-          en: `Move Session ${targetId} to index ${position} (${requested === 'bottom' ? 'bottom' : requested === 'top' ? 'top' : `#${position}`})?`,
-          zh: `把会话 ${targetId} 移动到第 ${position} 位（${requested === 'bottom' ? '末尾' : requested === 'top' ? '顶部' : `#${position}`}）？`
+          en: `Stop Session ${targetId} (abort its turn and discard queued work)?`,
+          zh: `强停会话 ${targetId}（中止当前 turn 并丢弃排队工作）？`
         }
       )
-      sessionOrder = next
-      await persistSessionOrder()
+      try {
+        agent.cancel({ kind: 'user' })
+      } catch (error) {
+        throw new Error(`Stopping session ${targetId} failed: ${messageOf(error)}`)
+      }
+      const settled = await waitUntilIdle(targetId, Math.min(general.waitTimeoutMs, 30000), exec.signal)
       return {
         ok: true,
         sessionId: targetId,
-        index: next.indexOf(targetId),
-        ...(previousIndex === -1 ? {} : { previousIndex }),
-        total: next.length
+        stopped: settled.matched,
+        running: !settled.matched,
+        cancelled: true,
+        waitedMs: settled.waitedMs
       }
+    }
+  })
+
+  // ── session_cancel ──────────────────────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_cancel',
+    description:
+      '取消一个会话正在跑的 turn，等价于用户按停止按钮（写操作，默认审批）：走 `sessionController.cancel({ sessionId })`，' +
+      '**保留**待处理 inbox（排队 / steering 输入不会被丢弃）。目标本来没在运行就返回 cancelled=false，不弹审批。' +
+      '需要丢弃排队工作请用 session_stop。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string', description: '要取消的会话 id（也接受 `<父会话 id>/<子代理 id>`）。' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'cancelled', 'accepted'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          cancelled: { type: 'boolean' },
+          accepted: { type: 'boolean' },
+          running: { type: 'boolean' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: general.waitTimeoutMs + 60000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_cancel')
+      const remote = remoteTarget(input.session_id, 'cancel')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session to cancel.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_cancel')
+      const targetId = targetRef.id
+      const inspection = await inspectTarget(targetId, exec.signal)
+      if (!targetRef.subagent) assertNotSubagent(inspection.meta, targetId)
+      await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
+      const running = statusOf(targetId) === 'running'
+      if (!running) {
+        return { ok: true, sessionId: targetId, cancelled: false, accepted: false, running: false }
+      }
+      await authorizeWrite(
+        exec,
+        'session_cancel',
+        `cancel ${targetId}`,
+        {
+          en: `Cancel the running turn of Session ${targetId} (the Stop button; queued input is kept)?`,
+          zh: `取消会话 ${targetId} 正在跑的 turn（等价停止按钮；保留排队输入）？`
+        }
+      )
+      let accepted = false
+      try {
+        const value = await ctx.sessionController.cancel({ sessionId: targetId })
+        accepted = value?.accepted === true
+      } catch (error) {
+        throw new Error(`Cancelling session ${targetId} failed: ${messageOf(error)}`)
+      }
+      return { ok: true, sessionId: targetId, cancelled: accepted, accepted, running: statusOf(targetId) === 'running' }
     }
   })
 
@@ -4754,7 +4780,8 @@ export function apply(ctx, config = {}) {
     archive: (args, exec) => runLocalTool('session_archive', args, exec),
     move: (args, exec) => runLocalTool('session_move', args, exec),
     active: (args, exec) => runLocalTool('session_active', args, exec),
-    sort: (args, exec) => runLocalTool('session_sort', args, exec),
+    stop: (args, exec) => runLocalTool('session_stop', args, exec),
+    cancel: (args, exec) => runLocalTool('session_cancel', args, exec),
     access: (args, exec) => runLocalTool('session_access', args, exec),
     cancelSleep: (args, exec) => runLocalTool('session_cancel_sleep', args, exec),
     cancelWait: (args, exec) => runLocalTool('session_cancel_wait', args, exec)
@@ -4768,9 +4795,6 @@ export function apply(ctx, config = {}) {
       if (directory === undefined) return
       const saved = readPersistedSettings(directory)
       applyGeneralSettings(saved.general)
-      if (Array.isArray(saved.order)) {
-        sessionOrder = saved.order.filter((id) => typeof id === 'string' && id.length > 0)
-      }
       if (saved.approval !== null && typeof saved.approval === 'object' && !Array.isArray(saved.approval)) {
         approvalOverrides.clear()
         for (const [name, value] of Object.entries(saved.approval)) {
@@ -4864,14 +4888,6 @@ export function apply(ctx, config = {}) {
     writePersistedSettings(directory, { ...readPersistedSettings(directory), general: { ...general } })
   }
 
-  /** Persist the explicit Session order in this profile's settings file. */
-  async function persistSessionOrder() {
-    const directory = await profileDirectory()
-    if (directory === undefined) {
-      throw new Error('The profile directory could not be resolved, so the Session order cannot be saved.')
-    }
-    writePersistedSettings(directory, { ...readPersistedSettings(directory), order: sessionOrder.slice() })
-  }
 
   ctx.inject(['webServer'], (scope) => {
     const server = scope.webServer ?? scope.get('webServer')

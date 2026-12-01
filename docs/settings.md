@@ -39,7 +39,8 @@
 | 写 | `session_fork` | 每次审批 |
 | 写 | `session_move` | 每次审批 |
 | 写 | `session_access` | 每次审批 |
-| 写 | `session_sort` | 每次审批 |
+| 写 | `session_stop` | 每次审批 |
+| 写 | `session_cancel` | 每次审批 |
 | 写 | `session_export` | 每次审批 |
 | 写 | `session_import` | 每次审批 |
 

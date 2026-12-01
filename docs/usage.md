@@ -12,7 +12,7 @@
    `session_wait` 因此直接拒绝等待自己；给自己 `session_send` 仍然可以，只是不等待。
 3. **写工具默认要提权，读工具默认不要**：发起方不是 `danger-full-access` 时，
    `session_create`、`session_send`（发给别人）、`session_set_info`、`session_cancel_sleep`、`session_cancel_wait`、
-   `session_archive`、`session_fork`、`session_move`、`session_access`、`session_sort`
+   `session_archive`、`session_fork`、`session_move`、`session_access`、`session_stop`、`session_cancel`
    **默认每次操作**都要一次用户授权——复用 DSH 自己的审批路径（`approval.request`：`ask` 弹窗、
    `never` 自动拒绝）。完全权限直接执行。只读的 `workspace_list` / `session_exists` / `session_info` /
    `session_list` / `session_subagent_list` / `session_search` / `session_active` / `session_wait` 默认从不要求授权；
@@ -143,18 +143,24 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 `summary.projections.values.title` → `sessionController.projections()` 的 `title` →
 扫描日志里的 `session/title` 事件。
 
-按最后活跃时间倒序；每行带 `[你]` 标记当前会话，id 可直接喂给其它工具。
-排序先看 `session_sort` 维护的显式顺序（`session-utils.json` 的 `order`），未列入的会话仍按最后活跃时间倒序；
-`offset` 在排序之后切片，`total` 始终是过滤后的总数。
+按最后活跃时间倒序；`offset` 在排序之后切片，`total` 始终是过滤后的总数。
+每行带 `[你]` 标记当前会话，id 可直接喂给其它工具。
 
-## session_sort
+## session_stop
 
-调整会话在本插件列表里的显式顺序（写操作，默认审批）：
+强停一个正在运行的会话（写操作，默认审批）：
 
-- 参数：`session_id`、`index`（0 起的整数，或 `top` / `bottom`）、`workspace_id`；
-- 顺序保存在 profile 的 `session-utils.json` 的 `order` 字段；`session_list` 优先按它排；
-- 返回 `{ ok, sessionId, index, previousIndex?, total }`；
-- DSH 自己的会话列表（GUI 侧栏）由活动时间决定，本工具的顺序只影响本插件的 `session_list`。
+- 走 `agent.cancel({ kind: 'user' })`（**不带** `keepInbox`）：中止当前 turn，并丢弃排队 / steering 输入；
+- 停止后最多等 30 秒确认进入 idle，返回 `{ ok, sessionId, stopped, running, cancelled?, waitedMs? }`；
+- 目标本来没在运行就返回 `stopped: false`，不弹审批。
+
+## session_cancel
+
+取消一个会话正在跑的 turn，**等价于用户按停止按钮**（写操作，默认审批）：
+
+- 走 `sessionController.cancel({ sessionId })`：只中止当前 turn，**保留**待处理 inbox；
+- 返回 `{ ok, sessionId, cancelled, accepted, running }`；
+- 目标本来没在运行就返回 `cancelled: false`，不弹审批。
 
 ## session_subagent_list
 

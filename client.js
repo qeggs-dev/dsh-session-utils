@@ -88,6 +88,25 @@ window.__ModuleLoader__.load({
     const REMOVE_URL = '/session-utils/api/providers/remove'
     const TOKEN_HEADER = 'x-dsh-session-utils'
 
+    /**
+     * Host endpoints behind the four ported composer controls. The gate state
+     * and the continue trigger live in this plugin's Host half now, so their
+     * paths moved under `/session-utils/api` and all of them carry the page
+     * token above.
+     */
+    const PAUSE_STATE_URL = '/session-utils/api/pause/state'
+    const PAUSE_SET_URL = '/session-utils/api/pause/set'
+    const WAIT_STATE_URL = '/session-utils/api/wait/state'
+    const WAIT_CANCEL_URL = '/session-utils/api/wait/cancel'
+    const CONTINUE_TRIGGER_URL = '/session-utils/api/continue/trigger'
+
+    /**
+     * Shared token cache for the composer controls. They poll on their own
+     * cadence, so one cache avoids re-minting the token per control; a 403
+     * clears it exactly as it does for the settings page.
+     */
+    const API_TOKEN = { current: '' }
+
     const SETTINGS = {
       section: '会话工具',
       general: '常规',
@@ -150,6 +169,157 @@ window.__ModuleLoader__.load({
       tools: 'tools'
     }
 
+    /* ------------------------------------------------------------------ */
+    /* Dictionaries of the ported composer controls                        */
+    /*                                                                     */
+    /* They are merged into the plugin's single `session-utils` namespace   */
+    /* and every key carries the source control's own prefix, so the four   */
+    /* original plugins' texts stay verbatim and cannot collide.            */
+    /* ------------------------------------------------------------------ */
+
+    /** The pause switch, ported from `@local/dsh-agent-stop`. */
+    const PAUSE_ZH = {
+      'pause.pause': '暂停',
+      'pause.arming': '暂停中',
+      'pause.held': '已挂起',
+      'pause.paused': '已暂停',
+      'pause.busy': '正在切换…',
+      'pause.failed': '切换失败',
+      'pause.switchName': '暂停 Agent 循环',
+      'pause.pauseHint': '暂停 Agent 循环：在下一执行步骤开始前挂起，当前回合保持开启',
+      'pause.armedHint': '正在暂停：当前步骤（含已启动的工具调用）执行完毕后挂起，当前回合保持开启',
+      'pause.heldHint': '循环已挂起于步骤边界，当前回合保持开启；点击继续执行',
+      'pause.idleHint': '已暂停：下一条消息将在其首个步骤边界处挂起；点击解除'
+    }
+
+    const PAUSE_EN = {
+      'pause.pause': 'Pause',
+      'pause.arming': 'Pausing',
+      'pause.held': 'Suspended',
+      'pause.paused': 'Paused',
+      'pause.busy': 'Switching…',
+      'pause.failed': 'Failed',
+      'pause.switchName': 'Pause agent loop',
+      'pause.pauseHint': 'Pause the agent loop: it is suspended before the next step, and the current turn stays open',
+      'pause.armedHint': 'Pausing: the current step, including tool calls already running, completes before the loop is suspended; the turn stays open',
+      'pause.heldHint': 'The loop is suspended at a step boundary and the turn stays open. Click to resume',
+      'pause.idleHint': 'Paused: the next message is suspended at its first step boundary. Click to release'
+    }
+
+    /** The split continue/acquiesce control, ported from `@local/dsh-continue-task`. */
+    const CONTINUE_ZH = {
+      'continue.continue': '继续',
+      'continue.acquiesce': '默许',
+      'continue.continueTitle': '让它接着做下去（不回答它刚才的问题）',
+      'continue.acquiesceTitle': '接受它刚才的提问 / 方案，按它说的执行',
+      'continue.busy': '发送中',
+      'continue.sent': '已发送',
+      'continue.failed': '失败'
+    }
+
+    const CONTINUE_EN = {
+      'continue.continue': 'Continue',
+      'continue.acquiesce': 'Approve',
+      'continue.continueTitle': 'Carry on with the work in progress (answers nothing it asked)',
+      'continue.acquiesceTitle': 'Accept what it last proposed and carry that out',
+      'continue.busy': 'Sending',
+      'continue.sent': 'Sent',
+      'continue.failed': 'Failed'
+    }
+
+    /** The blocking-wait interruption button, ported from `@local/dsh-job-wait`. */
+    const WAIT_ZH = {
+      'wait.button.label': '打断等待',
+      'wait.button.busy': '正在打断',
+      'wait.button.failed': '打断失败',
+      'wait.button.hint': '结束这次阻塞等待；正在等的东西继续跑',
+      'wait.button.hintMany': '结束这 {count} 个阻塞等待；正在等的东西继续跑'
+    }
+
+    const WAIT_EN = {
+      'wait.button.label': 'Interrupt wait',
+      'wait.button.busy': 'Interrupting',
+      'wait.button.failed': 'Interrupt failed',
+      'wait.button.hint': 'End this blocking wait; the work behind it keeps running',
+      'wait.button.hintMany': 'End these {count} blocking waits; the work behind them keeps running'
+    }
+
+    /** The dock's grand token total, ported from `@local/dsh-usage-total`. */
+    const USAGE_ZH = {
+      'usage.pill.total': '总计 {value}',
+      'usage.pill.aria': '总用量 {value} tok（主会话 + 子代理）',
+      'usage.dialog.title': 'Token 总用量',
+      'usage.dialog.main': '主会话',
+      'usage.dialog.subagents': '子代理（{count} 个）',
+      'usage.dialog.subagentsRunning': '子代理（{count} 个 · 运行中 {running}）',
+      'usage.dialog.total': '合计',
+      'usage.dialog.pending': '其中 {count} 个尚无用量记录',
+      'usage.dialog.note': '包含本会话与全部子代理，含嵌套子代理',
+      // The shared common vocabulary carries `number.thousand`/`number.million`
+      // but not the digit separator, so this namespace owns its own.
+      'usage.tokens.groupSeparator': ','
+    }
+
+    const USAGE_EN = {
+      'usage.pill.total': 'Total {value}',
+      'usage.pill.aria': 'Total usage {value} tok (main session + subagents)',
+      'usage.dialog.title': 'Total token usage',
+      'usage.dialog.main': 'Main session',
+      'usage.dialog.subagents': 'Subagents ({count})',
+      'usage.dialog.subagentsRunning': 'Subagents ({count} · {running} running)',
+      'usage.dialog.total': 'Total',
+      'usage.dialog.pending': '{count} without recorded usage yet',
+      'usage.dialog.note': 'Includes this session and all of its subagents, nested ones included',
+      'usage.tokens.groupSeparator': ','
+    }
+
+    /**
+     * The two digit-grouping words the platform keeps in its shared `common`
+     * namespace. The locale service resolves them for any namespace; this copy
+     * only serves the no-locale-service fallback below.
+     */
+    const FALLBACK_COMMON = {
+      'number.thousand': '{value}K',
+      'number.million': '{value}M'
+    }
+
+    /** Every string this plugin can serve without the locale service. */
+    const FALLBACK_ALL = Object.assign(
+      {},
+      FALLBACK,
+      SETTINGS,
+      PAUSE_ZH,
+      CONTINUE_ZH,
+      WAIT_ZH,
+      USAGE_ZH,
+      FALLBACK_COMMON
+    )
+
+    /**
+     * Interpolate `{name}` placeholders exactly like the locale service.
+     *
+     * @param {string} template - dictionary text.
+     * @param {object} [params] - placeholder values.
+     * @returns {string} the substituted text.
+     */
+    function interpolate(template, params) {
+      if (params === undefined || params === null) return template
+      return template.replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match))
+    }
+
+    /**
+     * Translate without the locale service: same key domain and fallback order
+     * (own namespace, then the shared `common` words, then the key itself).
+     *
+     * @param {string} key - dictionary key.
+     * @param {object} [params] - placeholder values.
+     * @returns {string} the substituted text.
+     */
+    function fallbackTranslate(key, params) {
+      const template = typeof FALLBACK_ALL[key] === 'string' ? FALLBACK_ALL[key] : key
+      return interpolate(template, params)
+    }
+
     /** Fetch JSON with the page token; a 403 clears the cached token. */
     function settingsFetch(tokenRef, url, init) {
       return (async () => {
@@ -170,6 +340,31 @@ window.__ModuleLoader__.load({
         if (!response.ok) throw new Error(typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`)
         return body
       })()
+    }
+
+    /**
+     * Read one of the composer controls' endpoints with the Host token.
+     *
+     * @param {string} url - path plus query string, same origin.
+     * @returns {Promise<object>} the parsed JSON body.
+     */
+    function apiGet(url) {
+      return settingsFetch(API_TOKEN, url, { cache: 'no-store' })
+    }
+
+    /**
+     * Post one JSON body to a composer control endpoint.
+     *
+     * @param {string} url - endpoint path, same origin.
+     * @param {object} body - request payload.
+     * @returns {Promise<object>} the parsed JSON body.
+     */
+    function apiPost(url, body) {
+      return settingsFetch(API_TOKEN, url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body)
+      })
     }
 
     const TAB_STYLE = (active) => ({
@@ -583,6 +778,908 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /* ------------------------------------------------------------------ */
+    /* Composer controls (ported from four standalone plugins)             */
+    /* ------------------------------------------------------------------ */
+
+    /** Stand-in for a slot that does not expose its session hook. */
+    function noSession() {
+      return undefined
+    }
+
+    /* --- Pause switch (from `@local/dsh-agent-stop`) -------------------- */
+
+    /** How often the switch re-reads the Host's gate while a turn runs. */
+    const PAUSE_POLL_MS = 1200
+    /** How long a failed flip stays visible before the switch retries cleanly. */
+    const PAUSE_FAILURE_MS = 2400
+
+    /** Ghost button matching the composer tool row. */
+    const PAUSE_CSS = [
+      '.session-utils-pause-button{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 9px;margin:0;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;line-height:18px;cursor:pointer;white-space:nowrap;transition:background-color .12s ease,color .12s ease}',
+      '.session-utils-pause-button:hover:not([aria-disabled="true"]){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}',
+      '.session-utils-pause-button:focus-visible{outline:var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));outline-offset:2px}',
+      '.session-utils-pause-button[aria-disabled="true"]{cursor:default;opacity:.7}',
+      '.session-utils-pause-button[data-state="paused"]{background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary)}',
+      '.session-utils-pause-button[data-phase="error"]{color:var(--dsw-alias-state-error-primary)}',
+      '.session-utils-pause-icon{flex:none;display:block}',
+      '.session-utils-pause-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary);animation:session-utils-pause-pulse 1.1s ease-in-out infinite}',
+      '.session-utils-pause-dot[data-tone="held"]{animation:none;opacity:1}',
+      '@keyframes session-utils-pause-pulse{0%,100%{opacity:.2}50%{opacity:1}}',
+      '@media (prefers-reduced-motion: reduce){.session-utils-pause-dot{animation:none;opacity:.9}}'
+    ].join('\n')
+
+    /** Draw the pause mark: two rounded bars. */
+    function PauseGlyph() {
+      return h('svg', {
+        viewBox: '0 0 16 16',
+        width: 13,
+        height: 13,
+        fill: 'currentColor',
+        'aria-hidden': true,
+        className: 'session-utils-pause-icon'
+      },
+        h('rect', { x: 4, y: 3, width: 3, height: 10, rx: 1.2 }),
+        h('rect', { x: 9, y: 3, width: 3, height: 10, rx: 1.2 }))
+    }
+
+    /**
+     * The pause switch: reads the Host's gate for this Session and flips it.
+     *
+     * The label distinguishes the states the switch can really be in, because
+     * they look identical otherwise:
+     *
+     * - `暂停` — the switch is off;
+     * - `暂停中` — on, but the current step has not reached its boundary yet;
+     * - `已挂起` — on and the Host reports a parked step boundary;
+     * - `已暂停` — on while the Session is not running, i.e. armed for the next
+     *   message (and what remains after Stop ended the current turn).
+     *
+     * `running` comes from the slot's own session hook, so "still working" is
+     * the host's fact, not a Client timer.
+     *
+     * @param {object} props - locale translator, the slot's Session id, and the
+     *   slot's session hooks (`useSession` reads the live snapshot, including
+     *   `running`).
+     * @returns {object | null} the switch, or null until the Host answers.
+     */
+    function PauseSwitch(props) {
+      const t = typeof props.t === 'function' ? props.t : fallbackTranslate
+      const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
+      // Called unconditionally: the slot provides this hook for every
+      // session-scoped entry, and hook order must not depend on the payload.
+      const useSession = typeof props.useSession === 'function' ? props.useSession : noSession
+      const running = useSession((state) => state?.running === true) === true
+
+      const [gate, setGate] = React.useState({ paused: false, held: 0 })
+      const [available, setAvailable] = React.useState(false)
+      const [phase, setPhase] = React.useState('idle')
+      // Whether the Host has answered at least once. One failed poll must not
+      // make the switch vanish; only a Host that never answers means this
+      // plugin's package half is not composed.
+      const reachable = React.useRef(false)
+      // A poll that lands mid-flip would overwrite the optimistic value with the
+      // pre-flip one, so clicks are the authority until the Host answers.
+      const flipping = React.useRef(false)
+      flipping.current = phase === 'busy'
+
+      // Reads are driven by `running`. A gate cannot change while a Session is
+      // idle — no step boundary can park — so an idle switch only needs one
+      // reconciliation read per transition (plus one at mount, which is how a
+      // latched pause survives a page reload). While a turn runs, the switch
+      // syncs at PAUSE_POLL_MS so `held` appears shortly after the boundary.
+      // Clicks refresh state from the Host's own answer, so they never wait for
+      // a poll.
+      React.useEffect(() => {
+        if (sessionId.length === 0) return undefined
+        let alive = true
+        let timer
+        const tick = () => {
+          apiGet(`${PAUSE_STATE_URL}?session=${encodeURIComponent(sessionId)}`).then((payload) => {
+            if (!alive) return
+            reachable.current = true
+            setAvailable(true)
+            if (flipping.current) return
+            setGate(() => ({
+              paused: payload?.paused === true,
+              // A hold only exists inside a running turn; an idle latch must not
+              // keep rendering the stale "suspended" state.
+              held: running && Number.isFinite(payload?.held) ? payload.held : 0
+            }))
+          }, () => {
+            if (!alive) return
+            // No Host endpoint (package half not composed): stay invisible
+            // rather than noisy.
+            if (!reachable.current) setAvailable(false)
+          }).then(() => {
+            if (alive && running) timer = setTimeout(tick, PAUSE_POLL_MS)
+          })
+        }
+        tick()
+        return () => {
+          alive = false
+          clearTimeout(timer)
+        }
+      }, [sessionId, running])
+
+      if (!available || sessionId.length === 0) return null
+      // The switch belongs to a turn that is running. While the Session is idle
+      // it stays visible only when it is still latched on, so a pause left over
+      // from Stop can always be switched off again — and an idle conversation
+      // does not carry a control it has no use for.
+      if (!running && !gate.paused) return null
+
+      const busy = phase === 'busy'
+      const failed = phase === 'error'
+      const held = gate.held > 0
+
+      const label = busy
+        ? t('pause.busy')
+        : failed
+          ? t('pause.failed')
+          : !gate.paused
+            ? t('pause.pause')
+            : held
+              ? t('pause.held')
+              : running
+                ? t('pause.arming')
+                : t('pause.paused')
+      const hint = !gate.paused
+        ? t('pause.pauseHint')
+        : held
+          ? t('pause.heldHint')
+          : running
+            ? t('pause.armedHint')
+            : t('pause.idleHint')
+
+      const onClick = () => {
+        if (busy) return
+        const next = !gate.paused
+        setPhase('busy')
+        // Optimistic: the switch must feel like a switch. The Host's answer
+        // replaces this state a moment later.
+        setGate((current) => ({ ...current, paused: next }))
+        apiPost(PAUSE_SET_URL, { sessionId, paused: next }).then(
+          (payload) => {
+            setGate((current) => ({
+              ...current,
+              paused: payload?.paused === true,
+              held: Number.isFinite(payload?.held) ? payload.held : 0
+            }))
+            setPhase('idle')
+          },
+          (error) => {
+            console.error('[session-utils] pause', error)
+            setGate((current) => ({ ...current, paused: !next }))
+            setPhase('error')
+            setTimeout(() => setPhase('idle'), PAUSE_FAILURE_MS)
+          }
+        )
+      }
+
+      return h(React.Fragment, null,
+        h('style', { key: 'session-utils-pause-style' }, PAUSE_CSS),
+        h('button', {
+          key: 'session-utils-pause-button',
+          type: 'button',
+          className: 'session-utils-pause-button',
+          'data-state': gate.paused ? 'paused' : 'active',
+          'data-phase': failed ? 'error' : 'idle',
+          'data-held': held ? 'true' : undefined,
+          'aria-pressed': gate.paused ? 'true' : 'false',
+          'aria-disabled': busy ? 'true' : undefined,
+          // Contains the visible text, so "click pause" works by voice; the
+          // explanation stays in `title` and the state in `aria-pressed`.
+          'aria-label': `${label} · ${t('pause.switchName')}`,
+          title: hint,
+          onClick
+        },
+          h(PauseGlyph),
+          h('span', { className: 'session-utils-pause-label', 'aria-live': 'polite' }, label),
+          gate.paused ? h('span', {
+            className: 'session-utils-pause-dot',
+            'data-tone': held ? 'held' : 'armed',
+            'aria-hidden': true
+          }) : null))
+    }
+
+    /* --- Continue / acquiesce split control (from `@local/dsh-continue-task`) -- */
+
+    /**
+     * Ask the Host to wake one Session with one of the two messages.
+     *
+     * @param {string} sessionId - Session shown by the control.
+     * @param {'continue' | 'acquiesce'} mode - which half was pressed.
+     * @returns {Promise<void>} resolves once the Host accepted the message.
+     */
+    async function requestNudge(sessionId, mode) {
+      const payload = await apiPost(CONTINUE_TRIGGER_URL, { sessionId, mode })
+      if (payload?.ok !== true) {
+        throw new Error(typeof payload?.error === 'string' ? payload.error : 'nudge request was refused')
+      }
+    }
+
+    /** A play mark inside a rounded frame: "carry on from here". */
+    function ContinueGlyph() {
+      return h(
+        'svg',
+        { viewBox: '0 0 16 16', width: 13, height: 13, 'aria-hidden': true, style: { display: 'block', flex: 'none' } },
+        h('rect', {
+          x: 1.7, y: 2.6, width: 12.6, height: 10.8, rx: 3,
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.4
+        }),
+        h('path', { d: 'M6.4 5.4 10.4 8l-4 2.6z', fill: 'currentColor', stroke: 'none' })
+      )
+    }
+
+    /** A check mark: the message reached the agent. */
+    function ContinueCheckGlyph() {
+      return h(
+        'svg',
+        { viewBox: '0 0 16 16', width: 13, height: 13, 'aria-hidden': true, style: { display: 'block', flex: 'none' } },
+        h('path', {
+          d: 'M3 8.4 6.2 11.6 13 4.6',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round'
+        })
+      )
+    }
+
+    /** Text colour for one half, from its own phase. */
+    function nudgeColor(state) {
+      if (state === 'failed') return 'var(--dsw-alias-state-error-primary)'
+      if (state === 'sent') return 'var(--dsw-alias-state-success-primary)'
+      return 'var(--dsw-alias-label-secondary)'
+    }
+
+    /**
+     * The split control: left is Continue (carry on with the work), right is
+     * Approve (accept what the agent last proposed). Two halves rather than one
+     * button because a single press was being read as consent to whatever the
+     * agent had just asked.
+     *
+     * @param {{ sessionId?: string, t?: (key: string, params?: object) => string }} props - slot props.
+     */
+    function ContinueNudge(props) {
+      const t = typeof props.t === 'function' ? props.t : fallbackTranslate
+      const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
+      // `side` is the half that owns the current phase; `state` is that phase.
+      const [phase, setPhase] = React.useState({ side: null, state: 'idle' })
+      const [hovered, setHovered] = React.useState(null)
+
+      React.useEffect(() => {
+        if (phase.state !== 'sent' && phase.state !== 'failed') return undefined
+        const timer = setTimeout(() => setPhase({ side: null, state: 'idle' }), 1800)
+        return () => clearTimeout(timer)
+      }, [phase])
+
+      const busy = phase.state === 'busy'
+      const inert = busy || sessionId.length === 0
+
+      const press = (mode) => (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        if (inert) return
+        setPhase({ side: mode, state: 'busy' })
+        Promise.resolve()
+          .then(() => requestNudge(sessionId, mode))
+          .then(() => setPhase({ side: mode, state: 'sent' }), (error) => {
+            console.error('[session-utils] continue', error)
+            setPhase({ side: mode, state: 'failed' })
+          })
+      }
+
+      /** One half's label: its own outcome while it owns the phase, else its name. */
+      const labelOf = (side, key) => {
+        if (phase.side !== side) return t(key)
+        if (phase.state === 'busy') return t('continue.busy')
+        if (phase.state === 'sent') return t('continue.sent')
+        if (phase.state === 'failed') return t('continue.failed')
+        return t(key)
+      }
+
+      const segment = (side, key, titleKey, glyph) => {
+        const state = phase.side === side ? phase.state : 'idle'
+        const label = labelOf(side, key)
+        const title = t(titleKey)
+        const active = hovered === side && !inert
+        return h(
+          'button',
+          {
+            type: 'button',
+            title,
+            'aria-label': title,
+            'aria-disabled': inert ? 'true' : undefined,
+            disabled: inert,
+            onClick: press(side),
+            onMouseEnter: () => setHovered(side),
+            onMouseLeave: () => setHovered((current) => (current === side ? null : current)),
+            style: {
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              height: 26,
+              padding: '0 7px',
+              border: 0,
+              borderLeft: side === 'acquiesce' ? '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))' : 0,
+              background: active ? 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.12))' : 'transparent',
+              color: nudgeColor(state),
+              font: 'inherit',
+              fontSize: 12,
+              lineHeight: 1,
+              cursor: inert ? 'default' : 'pointer',
+              opacity: busy && phase.side !== side ? 0.55 : 1,
+              userSelect: 'none',
+              whiteSpace: 'nowrap',
+              transition: 'background 120ms ease, color 120ms ease'
+            }
+          },
+          phase.side === side && phase.state === 'sent' ? h(ContinueCheckGlyph) : glyph(),
+          h('span', null, label)
+        )
+      }
+
+      return h(
+        'span',
+        {
+          role: 'group',
+          'aria-label': `${t('continue.continue')} / ${t('continue.acquiesce')}`,
+          style: {
+            display: 'inline-flex',
+            alignItems: 'stretch',
+            border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))',
+            borderRadius: 7,
+            overflow: 'hidden'
+          }
+        },
+        segment('continue', 'continue.continue', 'continue.continueTitle', ContinueGlyph),
+        segment('acquiesce', 'continue.acquiesce', 'continue.acquiesceTitle', ContinueCheckGlyph)
+      )
+    }
+
+    /* --- Interrupt wait (from `@local/dsh-job-wait`) -------------------- */
+
+    /** How often the toolbar checks whether this Session is blocked on a wait. */
+    const WAIT_POLL_MS = 1200
+    /** How long a failure stays on the button before it resets. */
+    const WAIT_FAILURE_MS = 2400
+
+    /** Ghost button matching the composer tool row. */
+    const WAIT_CSS = [
+      '.session-utils-wait-button{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 9px;margin:0;border:0;border-radius:7px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:18px;cursor:pointer;white-space:nowrap;transition:background-color .12s ease,color .12s ease}',
+      '.session-utils-wait-button:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}',
+      '.session-utils-wait-button:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}',
+      '.session-utils-wait-button:disabled{cursor:default;opacity:.7}',
+      '.session-utils-wait-button[data-phase="error"]{color:var(--dsw-alias-state-error-primary)}',
+      '.session-utils-wait-count{min-width:15px;height:15px;padding:0 4px;border-radius:8px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-size:10px;line-height:15px;text-align:center}',
+      '.session-utils-wait-icon{flex:none;display:block}',
+      '@media (max-width: 720px){.session-utils-wait-label{display:none}.session-utils-wait-button{padding:0 6px}}'
+    ].join('\n')
+
+    /**
+     * Render the "leave the wait" glyph: an open clock ring with an arrow
+     * escaping to the upper right.
+     * @param {{ className?: string }} props - optional className.
+     * @returns {object} the SVG element.
+     */
+    function SkipWaitIcon(props) {
+      return h('svg', {
+        viewBox: '0 0 24 24',
+        width: 16,
+        height: 16,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.9,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': true,
+        className: props.className
+      },
+        h('path', { d: 'M20.5 12a8.5 8.5 0 1 1-4.1-7.3' }),
+        h('path', { d: 'M12 7.8V12l3 1.9' }),
+        h('path', { d: 'M16.5 3.6h4.2v4.2' }),
+        h('path', { d: 'M20.7 3.6 15.6 8.7' }))
+    }
+
+    /**
+     * Toolbar control that exists only while this Session is blocked on a wait.
+     * @param {object} props - locale translator and the slot's session id.
+     * @returns {object | null} the button, or null when nothing is waiting.
+     */
+    function InterruptWaitButton(props) {
+      const t = typeof props.t === 'function' ? props.t : fallbackTranslate
+      const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
+      const [waits, setWaits] = React.useState([])
+      const [phase, setPhase] = React.useState('idle')
+
+      React.useEffect(() => {
+        if (sessionId.length === 0) return undefined
+        let alive = true
+        let timer
+        const tick = () => {
+          apiGet(`${WAIT_STATE_URL}?session=${encodeURIComponent(sessionId)}`).then((payload) => {
+            if (!alive) return
+            setWaits(Array.isArray(payload?.waits) ? payload.waits : [])
+          }, () => {
+            if (!alive) return
+            // No Host endpoint (package half not composed): stay invisible
+            // rather than noisy.
+            setWaits([])
+          }).then(() => {
+            if (alive) timer = setTimeout(tick, WAIT_POLL_MS)
+          })
+        }
+        tick()
+        return () => {
+          alive = false
+          clearTimeout(timer)
+        }
+      }, [sessionId])
+
+      const count = waits.length
+      if (count === 0) return null
+
+      const busy = phase === 'busy'
+      const hint = count === 1
+        ? t('wait.button.hint')
+        : interpolate(t('wait.button.hintMany'), { count })
+
+      const onClick = () => {
+        if (busy) return
+        setPhase('busy')
+        apiPost(WAIT_CANCEL_URL, { sessionId })
+          .then((payload) => {
+            if (payload?.ok !== true) {
+              throw new Error(typeof payload?.error === 'string' ? payload.error : 'interrupt request was refused')
+            }
+            setWaits([])
+            setPhase('idle')
+          })
+          .catch((error) => {
+            setPhase('error')
+            setTimeout(() => setPhase('idle'), WAIT_FAILURE_MS)
+            console.error('[session-utils] wait', error)
+          })
+      }
+
+      return h(React.Fragment, null,
+        h('style', { key: 'session-utils-wait-style' }, WAIT_CSS),
+        h('button', {
+          key: 'session-utils-wait-button',
+          type: 'button',
+          className: 'session-utils-wait-button',
+          'data-phase': phase,
+          disabled: busy,
+          'aria-busy': busy ? 'true' : undefined,
+          'aria-label': hint,
+          title: hint,
+          onClick
+        },
+          h(SkipWaitIcon, { className: 'session-utils-wait-icon' }),
+          h('span', { className: 'session-utils-wait-label' }, busy ? t('wait.button.busy') : phase === 'error' ? t('wait.button.failed') : t('wait.button.label')),
+          count > 1 ? h('span', { className: 'session-utils-wait-count' }, String(count)) : null))
+    }
+
+    /* --- Grand token total in the composer dock (from `@local/dsh-usage-total`) -- */
+
+    /** Portal seeded by the platform; a missing seed degrades to in-place rendering. */
+    let createPortal = null
+    try {
+      const reactDom = require('react-dom')
+      if (typeof reactDom?.createPortal === 'function') createPortal = reactDom.createPortal
+    } catch {
+      createPortal = null
+    }
+
+    /** The pill list this control joins; the shipped entries use 0 and 1. */
+    const DOCK_SLOT = 'conversation.composer.dock'
+    const USAGE_ENTRY_ID = 'session-utils-usage-total'
+    const USAGE_ENTRY_ORDER = 2
+
+    /** Chat settings namespace owned by the Chat target (`ui-chat`). */
+    const CHAT_SETTINGS_NAMESPACE = 'ui-chat'
+    /** Detail level that owns dialogs and token totals; the Host default. */
+    const DETAILED = 'detailed'
+
+    /** Panel sizing: content width, floored so rows stay aligned, capped to the viewport. */
+    const PANEL_MIN_WIDTH = 260
+    const PANEL_MAX_WIDTH = 360
+    const PANEL_MAX_HEIGHT = 340
+    /** Space the panel keeps from the viewport edges. */
+    const PANEL_INSET = 12
+
+    /** The pill copies the shipped statistics pill: same metrics, same surfaces. */
+    const USAGE_CSS = [
+      '.session-utils-usage-anchor{display:inline-flex;min-width:0;font-size:calc(var(--dsh-content-font-size-secondary, 13px) - 1px);line-height:calc(20px + var(--dsh-content-font-delta-secondary, 0px))}',
+      '.session-utils-usage-pill{display:inline-flex;align-items:center;gap:6px;box-sizing:border-box;max-width:100%;padding:1px 8px;border:none;border-radius:var(--dsw-radius-sm, 6px);background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-variant-numeric:tabular-nums;line-height:inherit;white-space:nowrap;cursor:pointer}',
+      '.session-utils-usage-pill svg{width:14px;height:14px;flex:none}',
+      '@media (hover:hover){.session-utils-usage-pill:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}}',
+      '.session-utils-usage-pill[aria-expanded="true"]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}',
+      '.session-utils-usage-pill:focus-visible{outline:var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary));outline-offset:2px}',
+      '.session-utils-usage-label{min-width:0;overflow:hidden;text-overflow:ellipsis}',
+      // Menu material, matching the shipped statistics dialog: the translucent
+      // specific-menu fill, the frost backdrop, and the panel elevation.
+      '.session-utils-usage-panel{position:fixed;z-index:1100;box-sizing:border-box;width:max-content;min-width:min(260px, calc(100vw - 24px));padding:16px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-lg, 12px);background:var(--dsw-specific-menu, var(--dsw-alias-bg-layer-1));backdrop-filter:var(--dsw-menu-backdrop-filter, blur(40px) saturate(150%));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter, blur(40px) saturate(150%));box-shadow:var(--dsw-elevation-panel, 0 12px 32px rgba(0,0,0,.18));color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}',
+      '.session-utils-usage-title{display:flex;align-items:baseline;justify-content:space-between;gap:16px;margin-bottom:8px;color:var(--dsw-alias-label-primary);font-weight:500}',
+      '.session-utils-usage-title-label{display:inline-flex;align-items:center;gap:6px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+      '.session-utils-usage-title-label svg{width:14px;height:14px;flex:none}',
+      '.session-utils-usage-title-value{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}',
+      '.session-utils-usage-rule{margin-bottom:10px;border-top:.5px solid var(--dsw-alias-border-l2)}',
+      '.session-utils-usage-details{display:grid;grid-template-columns:minmax(76px,auto) minmax(0,1fr);gap:6px 16px;margin:0;color:var(--dsw-alias-label-tertiary)}',
+      '.session-utils-usage-details dt,.session-utils-usage-details dd{min-width:0;margin:0}',
+      '.session-utils-usage-details dt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.session-utils-usage-details dd{color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+      '.session-utils-usage-details dd[data-total]{color:var(--dsw-alias-label-primary);font-weight:500}',
+      '.session-utils-usage-note{margin-top:6px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary)}'
+    ].join('\n')
+
+    /** The pill glyph: a summation sign, sized and coloured like a shipped pill icon. */
+    function SumIcon() {
+      return h(
+        'svg',
+        { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': 'true' },
+        h('path', {
+          d: 'M12.5 3.5H4.5L8 8l-3.5 4.5h8',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.4,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round'
+        })
+      )
+    }
+
+    /** Sum the four disjoint provider-usage buckets, or undefined when there is no reading. */
+    function usageTotal(usage) {
+      if (usage === null || typeof usage !== 'object') return undefined
+      const bucket = (value) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0)
+      return bucket(usage.uncachedInputTokens)
+        + bucket(usage.cacheReadTokens)
+        + bucket(usage.cacheWriteTokens)
+        + bucket(usage.outputTokens)
+    }
+
+    /**
+     * Walk the subagent tree below one Session.
+     * @param {string} rootId - the viewed Session.
+     * @param {object | undefined} byId - Session list rows keyed by id.
+     * @param {object | undefined} projections - per-Session projection snapshots.
+     * @returns {string[]} descendant Session ids in breadth-first order.
+     */
+    function descendantIds(rootId, byId, projections) {
+      const children = new Map()
+      const link = (parentId, childId) => {
+        if (typeof parentId !== 'string' || parentId === '' || typeof childId !== 'string' || childId === '') return
+        if (parentId === childId) return
+        const list = children.get(parentId)
+        if (list === undefined) children.set(parentId, [childId])
+        else if (!list.includes(childId)) list.push(childId)
+      }
+      for (const summary of Object.values(byId ?? {})) {
+        if (summary === null || typeof summary !== 'object') continue
+        if (summary.origin !== 'subagent') continue
+        link(summary.parentId, summary.id)
+      }
+      for (const [parentId, snapshot] of Object.entries(projections ?? {})) {
+        const catalog = snapshot !== null && typeof snapshot === 'object' && snapshot.values !== undefined
+          ? snapshot.values.subagentCatalog
+          : undefined
+        if (!Array.isArray(catalog)) continue
+        for (const entry of catalog) {
+          if (entry === null || typeof entry !== 'object' || entry.mode === 'external') continue
+          link(parentId, entry.id)
+        }
+      }
+      const seen = new Set([rootId])
+      const queue = [rootId]
+      const found = []
+      while (queue.length > 0) {
+        const parentId = queue.shift()
+        for (const childId of children.get(parentId) ?? []) {
+          if (seen.has(childId)) continue
+          seen.add(childId)
+          found.push(childId)
+          queue.push(childId)
+        }
+      }
+      return found
+    }
+
+    /**
+     * Fold the viewed Session and its descendants into one display total.
+     * @param {object} input - viewed Session id, list rows, projection snapshots, main usage.
+     * @returns {{sessions: number, running: number, recorded: number, mainTokens: number, subagentTokens: number, total: number} | null}
+     *   the aggregate, or null when no subagent Session exists.
+     */
+    function summarizeUsage(input) {
+      const { sessionId, byId, projections, mainUsage } = input
+      if (typeof sessionId !== 'string' || sessionId === '') return null
+      const ids = descendantIds(sessionId, byId, projections)
+      if (ids.length === 0) return null
+
+      let running = 0
+      let recorded = 0
+      let subagentTokens = 0
+      for (const id of ids) {
+        const summary = byId?.[id]
+        if (summary !== null && typeof summary === 'object' && summary.running === true) running += 1
+        const summaryUsage = summary !== null && typeof summary === 'object'
+          && summary.projectionValues !== undefined
+          ? summary.projectionValues.tokenUsage
+          : undefined
+        const snapshotUsage = projections?.[id]?.values?.tokenUsage
+        const total = usageTotal(summaryUsage) ?? usageTotal(snapshotUsage)
+        if (total === undefined) continue
+        recorded += 1
+        subagentTokens += total
+      }
+
+      const mainTokens = usageTotal(mainUsage) ?? 0
+      return {
+        sessions: ids.length,
+        running,
+        recorded,
+        mainTokens,
+        subagentTokens,
+        total: mainTokens + subagentTokens
+      }
+    }
+
+    /** Compact token count with the platform's own number vocabulary. */
+    function formatTokens(value, t) {
+      const scaled = (next) => (next >= 100 ? String(Math.round(next)) : String(Math.round(next * 10) / 10))
+      const safe = Math.max(0, Math.round(value))
+      if (safe < 1_000) return String(safe)
+      if (safe < 1_000_000) return t('number.thousand', { value: scaled(safe / 1_000) })
+      return t('number.million', { value: scaled(safe / 1_000_000) })
+    }
+
+    /** Exact integer token count with this namespace's digit grouping. */
+    function formatExactTokens(value, t) {
+      const digits = String(Math.max(0, Math.round(value)))
+      const groups = []
+      for (let end = digits.length; end > 0; end -= 3) {
+        groups.unshift(digits.slice(Math.max(0, end - 3), end))
+      }
+      return groups.join(t('usage.tokens.groupSeparator'))
+    }
+
+    /**
+     * A live snapshot of the accepted performance-and-usage detail level.
+     * @param {string} initial - the value to serve before Host settings arrive.
+     * @returns {{getSnapshot: () => string, subscribe: (listener: () => void) => () => void, set: (next: string) => void}}
+     *   the observable the slot hook reads.
+     */
+    function createModeStore(initial) {
+      let value = initial
+      const listeners = new Set()
+      return {
+        getSnapshot() { return value },
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => { listeners.delete(listener) }
+        },
+        set(next) {
+          if (next === value) return
+          value = next
+          for (const listener of [...listeners]) listener()
+        }
+      }
+    }
+
+    /**
+     * One pill below the composer that opens the main-session / subagent split.
+     * It exists only while 性能与用量 is Detailed, because Compact deliberately
+     * keeps its two small readings and no dialogs.
+     *
+     * Every number comes from projections the Client already holds, so there is
+     * no Host request, no polling, and no extra model work:
+     *
+     * - this Session: the `tokenUsage` projection (`useProjection`);
+     * - descendants: each Session list row's `tokenUsage` summary
+     *   (`useSessions(state => state.byId)`);
+     * - membership: the union of the list rows' `parentId` chain and every
+     *   `subagentCatalog` projection.
+     *
+     * @param {object} props - dock standard props plus this registration's hook seat.
+     * @returns {object | null} the reading and its panel, or null when there is nothing to add.
+     */
+    function UsageTotalPill(props) {
+      const t = typeof props.t === 'function' ? props.t : fallbackTranslate
+      const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
+      const useSessions = props.useSessions
+      const useProjection = props.useProjection
+
+      const mode = props.usePerformanceUsage((value) => value)
+      const mainUsage = useProjection('tokenUsage')
+      const byId = useSessions((state) => state.byId)
+      const projections = useSessions((state) => state.projectionsBySession)
+
+      const summary = React.useMemo(
+        () => summarizeUsage({ sessionId, byId, projections, mainUsage }),
+        [sessionId, byId, projections, mainUsage]
+      )
+
+      const [open, setOpen] = React.useState(false)
+      const [box, setBox] = React.useState(null)
+      const rootRef = React.useRef(null)
+      const panelRef = React.useRef(null)
+
+      const visible = mode === DETAILED && summary !== null && summary.total > 0
+
+      // A different Session, a detail-level change, or a total that dropped to
+      // zero retires the panel instead of leaving a reading that no longer
+      // describes what the dock shows.
+      React.useEffect(() => { setOpen(false) }, [sessionId, mode])
+      React.useEffect(() => { if (!visible && open) setOpen(false) }, [visible, open])
+
+      /** Anchor box above the pill, falling back to below when the viewport is short. */
+      const place = React.useCallback(() => {
+        const rect = rootRef.current === null ? null : rootRef.current.getBoundingClientRect()
+        if (rect === null) return null
+        const maxWidth = Math.max(PANEL_MIN_WIDTH, Math.min(PANEL_MAX_WIDTH, window.innerWidth - PANEL_INSET * 2))
+        const left = Math.max(PANEL_INSET, Math.min(rect.left, window.innerWidth - maxWidth - PANEL_INSET))
+        const spaceAbove = rect.top - PANEL_INSET
+        const spaceBelow = window.innerHeight - rect.bottom - PANEL_INSET
+        const maxHeight = Math.max(120, Math.min(PANEL_MAX_HEIGHT, Math.max(spaceAbove, spaceBelow)))
+        if (spaceAbove >= 160 || spaceAbove >= spaceBelow) {
+          return { left, maxWidth, maxHeight, bottom: window.innerHeight - rect.top + 8 }
+        }
+        return { left, maxWidth, maxHeight, top: rect.bottom + 8 }
+      }, [])
+
+      // Dismiss on outside click or Escape. Scroll and resize re-anchor the
+      // panel instead of closing it: a streaming Turn scrolls the conversation
+      // constantly, and the composer itself can resize as the draft grows.
+      React.useEffect(() => {
+        if (!open) return undefined
+        const onPointerDown = (event) => {
+          if (rootRef.current !== null && rootRef.current.contains(event.target)) return
+          if (panelRef.current !== null && panelRef.current.contains(event.target)) return
+          setOpen(false)
+        }
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') setOpen(false)
+        }
+        document.addEventListener('mousedown', onPointerDown)
+        document.addEventListener('keydown', onKeyDown)
+        return () => {
+          document.removeEventListener('mousedown', onPointerDown)
+          document.removeEventListener('keydown', onKeyDown)
+        }
+      }, [open])
+
+      // Keep the fixed-position panel glued to the pill while the page scrolls.
+      React.useEffect(() => {
+        if (!open) return undefined
+        let frame = 0
+        const sync = () => {
+          frame = 0
+          const rect = rootRef.current === null ? null : rootRef.current.getBoundingClientRect()
+          if (rect === null) return
+          if (rect.bottom < 0 || rect.top > window.innerHeight) {
+            setOpen(false)
+            return
+          }
+          const next = place()
+          if (next === null) return
+          setBox((previous) => (
+            previous !== null
+              && previous.left === next.left
+              && previous.maxWidth === next.maxWidth
+              && previous.maxHeight === next.maxHeight
+              && previous.top === next.top
+              && previous.bottom === next.bottom
+              ? previous
+              : next
+          ))
+        }
+        const schedule = () => {
+          if (frame === 0) frame = requestAnimationFrame(sync)
+        }
+        const onScroll = (event) => {
+          if (event.target instanceof Node && panelRef.current !== null && panelRef.current.contains(event.target)) return
+          schedule()
+        }
+        document.addEventListener('scroll', onScroll, true)
+        window.addEventListener('resize', schedule)
+        return () => {
+          document.removeEventListener('scroll', onScroll, true)
+          window.removeEventListener('resize', schedule)
+          if (frame !== 0) cancelAnimationFrame(frame)
+        }
+      }, [open, place])
+
+      if (!visible) return null
+
+      const totalText = formatTokens(summary.total, t)
+      const exactTotal = formatExactTokens(summary.total, t)
+      const pending = summary.sessions - summary.recorded
+
+      const toggle = () => {
+        if (open) {
+          setOpen(false)
+          return
+        }
+        setBox(place() ?? {
+          left: PANEL_INSET, top: 8, maxWidth: PANEL_MAX_WIDTH, maxHeight: PANEL_MAX_HEIGHT
+        })
+        setOpen(true)
+      }
+
+      const panel = open && box !== null
+        ? h(
+          'div',
+          {
+            className: 'session-utils-usage-panel',
+            role: 'dialog',
+            'aria-label': t('usage.dialog.title'),
+            ref: panelRef,
+            // Shipped menus tag their surface so the theme can pick the stroke
+            // colour that belongs to the menu material.
+            'data-menu-material': '',
+            style: {
+              left: box.left,
+              maxWidth: box.maxWidth,
+              maxHeight: box.maxHeight,
+              ...(box.bottom === undefined ? { top: box.top } : { bottom: box.bottom })
+            }
+          },
+          h(
+            'div',
+            { className: 'session-utils-usage-title' },
+            h('span', { className: 'session-utils-usage-title-label' }, SumIcon(), t('usage.dialog.title')),
+            h('span', { className: 'session-utils-usage-title-value' }, exactTotal)
+          ),
+          h('div', { className: 'session-utils-usage-rule', 'aria-hidden': 'true' }),
+          h(
+            'dl',
+            { className: 'session-utils-usage-details' },
+            h('dt', null, t('usage.dialog.main')),
+            h('dd', null, formatExactTokens(summary.mainTokens, t)),
+            h('dt', null, summary.running > 0
+              ? t('usage.dialog.subagentsRunning', { count: summary.sessions, running: summary.running })
+              : t('usage.dialog.subagents', { count: summary.sessions })),
+            h('dd', null, formatExactTokens(summary.subagentTokens, t)),
+            h('dt', null, t('usage.dialog.total')),
+            h('dd', { 'data-total': '' }, exactTotal)
+          ),
+          pending > 0 ? h('div', { className: 'session-utils-usage-note' }, t('usage.dialog.pending', { count: pending })) : null,
+          h('div', { className: 'session-utils-usage-note' }, t('usage.dialog.note'))
+        )
+        : null
+
+      const portalled = panel !== null && createPortal !== null ? createPortal(panel, document.body) : panel
+      // Styles belong in the document head: a <style> child of the dock would
+      // otherwise sit inside the composer's flex row and in its text content.
+      const styles = createPortal !== null
+        ? createPortal(h('style', { key: 'session-utils-usage-style' }, USAGE_CSS), document.head)
+        : h('style', { key: 'session-utils-usage-style' }, USAGE_CSS)
+
+      return h(
+        React.Fragment,
+        null,
+        styles,
+        h(
+          'span',
+          { className: 'session-utils-usage-anchor', 'data-composer-stat': USAGE_ENTRY_ID, ref: rootRef },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'session-utils-usage-pill',
+              'aria-haspopup': 'dialog',
+              'aria-expanded': open ? 'true' : 'false',
+              'aria-label': t('usage.pill.aria', { value: totalText }),
+              onClick: toggle
+            },
+            SumIcon(),
+            h('span', { className: 'session-utils-usage-label' }, t('usage.pill.total', { value: totalText }))
+          )
+        ),
+        portalled
+      )
+    }
+
     return {
       inject: ['slots'],
       apply(ctx) {
@@ -600,8 +1697,10 @@ window.__ModuleLoader__.load({
             copied: 'Copied',
             failed: 'Copy failed'
           }
-          Object.assign(dict, SETTINGS)
-          Object.assign(en, SETTINGS_EN)
+          // One namespace, four prefixed key groups: the ported controls keep
+          // their original texts without owning a namespace each.
+          Object.assign(dict, SETTINGS, PAUSE_ZH, CONTINUE_ZH, WAIT_ZH, USAGE_ZH)
+          Object.assign(en, SETTINGS_EN, PAUSE_EN, CONTINUE_EN, WAIT_EN, USAGE_EN)
           ctx.effect(() => locale.register('session-utils', 'zh', dict))
           ctx.effect(() => locale.register('session-utils', 'zh-CN', dict))
           ctx.effect(() => locale.register('session-utils', 'en', en))
@@ -609,20 +1708,61 @@ window.__ModuleLoader__.load({
         }
         const t = locale !== undefined && typeof locale.bind === 'function'
           ? locale.bind('session-utils')
-          : undefined
+          : fallbackTranslate
 
-        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
-          name: 'conversation.input.left',
-          id: 'session-utils-id-copy',
-          order: 10
-        }, (props) => h(SessionIdCopy, { ...props, ...(t === undefined ? {} : { t }) })))
+        /** Every control receives this plugin's translator, overriding the slot's own. */
+        const withT = (props) => ({ ...props, t })
+
+        /** Register one compact control at the left of the composer tool row. */
+        const control = (id, order, Component) => {
+          ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+            name: 'conversation.input.left',
+            id,
+            order
+          }, (props) => h(Component, withT(props))))
+        }
+
+        control('session-utils-id-copy', 10, SessionIdCopy)
+        // Two-segment nudge, ported from `@local/dsh-continue-task`.
+        control('session-utils-continue', 20, ContinueNudge)
+        // Blocking-wait interruption, ported from `@local/dsh-job-wait`.
+        control('session-utils-wait', 30, InterruptWaitButton)
+        // Agent-loop pause switch, ported from `@local/dsh-agent-stop`.
+        control('session-utils-pause', 40, PauseSwitch)
 
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
           id: 'session-utils',
           order: 22,
-          label: () => (t === undefined ? SETTINGS.section : t('section'))
-        }, (props) => h(SettingsPage, { ...props, ...(t === undefined ? {} : { t }) })))
+          label: () => t('section')
+        }, (props) => h(SettingsPage, withT(props))))
+
+        // Grand token total, ported from `@local/dsh-usage-total`. Its detail
+        // level lives in the Chat plugin's settings namespace, so registration
+        // waits for `configForms` rather than reading it once during apply: a
+        // provider whose own apply is deferred would otherwise leave the pill
+        // silently absent.
+        ctx.inject(['configForms'], (scope) => {
+          const forms = scope.get('configForms')
+          if (forms === undefined) return
+          const mode = createModeStore(DETAILED)
+          scope.effect(() => {
+            const settings = forms.get(CHAT_SETTINGS_NAMESPACE)
+            const adopt = () => {
+              const accepted = settings.getSnapshot().value?.performanceUsage
+              mode.set(accepted === 'compact' ? 'compact' : DETAILED)
+            }
+            const unsubscribe = settings.subscribe(adopt)
+            adopt()
+            return unsubscribe
+          }, 'session-utils: performance usage preference')
+          scope.effect(() => ctx.slots.inject(DOCK_SLOT, () => ctx.slots.register({
+            name: DOCK_SLOT,
+            id: USAGE_ENTRY_ID,
+            order: USAGE_ENTRY_ORDER,
+            inject: () => ({ hooks: { performanceUsage: mode } })
+          }, (props) => h(UsageTotalPill, withT(props)))), 'session-utils: usage total pill')
+        })
       }
     }
   }

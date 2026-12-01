@@ -41,6 +41,8 @@ import { Worker } from 'node:worker_threads'
 import { SEARCH_MODES, collectChunks, compilePattern, findAll, isSearchMode, resolveSlice } from './search.js'
 import { LOCAL_NAMESPACE, PROVIDER_OPERATIONS, createSessionProviderRegistry, splitNamespacedRef } from './providers.js'
 import { createZip, readZip } from './archive.js'
+import { createPauseGate } from './pause.js'
+import { createWaitHub, attachJobProvider, attachAgentWaitProvider } from './wait-hub.js'
 
 /** Cordis plugin name used by Loader diagnostics. */
 export const name = 'session-utils'
@@ -2573,7 +2575,8 @@ export function apply(ctx, config = {}) {
       const reason = typeof input.reason === 'string' && input.reason.trim().length > 0
         ? input.reason.trim()
         : `cancelled by session_jump_wait (${caller.id})`
-      const cancelledCount = control.cancel({ ...(kind === undefined ? {} : { kind }), sessionId: targetId }, reason)
+      const outcome = control.cancel({ ...(kind === undefined ? {} : { kind }), sessionId: targetId }, reason)
+      const cancelledCount = typeof outcome === 'number' ? outcome : (outcome?.cancelledCount ?? 0)
       return {
         ok: true,
         sessionId: targetId,
@@ -4551,7 +4554,8 @@ export function apply(ctx, config = {}) {
           : `cancelled by session_cancel_wait (${caller.id})`
         let cancelledCount
         try {
-          cancelledCount = control.cancel({ sessionId: targetId, ...(kind.length === 0 ? {} : { kind }) }, reason)
+          const outcome = control.cancel({ sessionId: targetId, ...(kind.length === 0 ? {} : { kind }) }, reason)
+          cancelledCount = typeof outcome === 'number' ? outcome : (outcome?.cancelledCount ?? 0)
         } catch (error) {
           throw new Error(`Cancelling waits failed: ${messageOf(error)}`)
         }
@@ -5335,6 +5339,18 @@ export function apply(ctx, config = {}) {
     writePersistedSettings(directory, { ...readPersistedSettings(directory), approval: overrides })
   }
 
+  const pauseGate = createPauseGate()
+  const waitHub = createWaitHub()
+  ctx.provide('agentStop', pauseGate)
+  ctx.provide('waitControl', waitHub)
+  attachJobProvider(ctx, waitHub)
+  attachAgentWaitProvider(ctx, waitHub)
+  ctx.on('agent/pre-step', async (payload, next) => {
+    await pauseGate.wait(payload?.agent?.id, payload?.signal)
+    return next()
+  })
+  ctx.effect(() => () => pauseGate.releaseAll())
+
   /** Persist the live general settings in this profile's settings file. */
   async function persistGeneralSettings() {
     const directory = await profileDirectory()
@@ -5479,6 +5495,111 @@ export function apply(ctx, config = {}) {
           return
         }
         sendSettingsJson(response, 200, { ok: true, general: { ...general } })
+      }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
+    })
+
+    route('/session-utils/api/pause/state', (request, response) => {
+      if (request.method !== 'GET') return response.writeHead(405).end()
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request)) return sendSettingsJson(response, 403, { error: 'forbidden' })
+      let id
+      try {
+        id = new URL(request.url ?? '/', 'http://localhost').searchParams.get('session') ?? undefined
+      } catch {
+        id = undefined
+      }
+      sendSettingsJson(response, 200, {
+        ok: true,
+        token: SETTINGS_TOKEN,
+        ...(id === undefined
+          ? { pausedSessions: pauseGate.pausedSessions() }
+          : { sessionId: id, paused: pauseGate.isPaused(id), held: pauseGate.heldCount(id) })
+      })
+    })
+
+    route('/session-utils/api/pause/set', (request, response) => {
+      if (request.method !== 'POST') return response.writeHead(405).end()
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request) || denyToken(request, response)) return sendSettingsJson(response, 403, { error: 'forbidden' })
+      readSettingsBody(request).then((text) => {
+        const body = JSON.parse(text)
+        if (typeof body?.sessionId !== 'string' || body.sessionId.length === 0) {
+          return sendSettingsJson(response, 400, { error: 'sessionId is required' })
+        }
+        if (body.paused === true) pauseGate.pause(body.sessionId)
+        else pauseGate.resume(body.sessionId)
+        sendSettingsJson(response, 200, {
+          ok: true,
+          token: SETTINGS_TOKEN,
+          sessionId: body.sessionId,
+          paused: pauseGate.isPaused(body.sessionId),
+          held: pauseGate.heldCount(body.sessionId)
+        })
+      }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
+    })
+
+    route('/session-utils/api/wait/state', (request, response) => {
+      if (request.method !== 'GET') return response.writeHead(405).end()
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request)) return sendSettingsJson(response, 403, { error: 'forbidden' })
+      let id
+      try {
+        id = new URL(request.url ?? '/', 'http://localhost').searchParams.get('session') ?? undefined
+      } catch {
+        id = undefined
+      }
+      const waits = waitHub.active().filter((entry) => id === undefined || entry.sessionId === id)
+      sendSettingsJson(response, 200, {
+        ok: true,
+        token: SETTINGS_TOKEN,
+        providers: waitHub.providers,
+        agentWaitHooked: waitHub.agentWaitHooked,
+        waits
+      })
+    })
+
+    route('/session-utils/api/wait/cancel', (request, response) => {
+      if (request.method !== 'POST') return response.writeHead(405).end()
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request) || denyToken(request, response)) return sendSettingsJson(response, 403, { error: 'forbidden' })
+      readSettingsBody(request).then((text) => {
+        const body = JSON.parse(text)
+        const selector = {}
+        for (const key of ['sessionId', 'jobId', 'id']) {
+          if (typeof body?.[key] === 'string' && body[key].length > 0) selector[key] = body[key]
+        }
+        if (body?.all === true) selector.all = true
+        if (typeof body?.kind === 'string' && body.kind.length > 0) selector.kind = body.kind
+        if (Object.keys(selector).length === 0) {
+          return sendSettingsJson(response, 400, { error: 'one of sessionId, jobId, id, all is required' })
+        }
+        const reason = typeof body?.reason === 'string' && body.reason.length > 0 ? body.reason : 'cancelled from the toolbar'
+        const outcome = waitHub.cancel(selector, reason)
+        sendSettingsJson(response, 200, { ok: true, ...outcome })
+      }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
+    })
+
+    route('/session-utils/api/continue/trigger', (request, response) => {
+      if (request.method !== 'POST') return response.writeHead(405).end()
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request) || denyToken(request, response)) return sendSettingsJson(response, 403, { error: 'forbidden' })
+      readSettingsBody(request).then((text) => {
+        const body = JSON.parse(text)
+        const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : ''
+        const mode = body?.mode === 'acquiesce' ? 'acquiesce' : body?.mode === 'continue' ? 'continue' : undefined
+        if (sessionId.length === 0 || mode === undefined) {
+          return sendSettingsJson(response, 400, { error: 'sessionId and mode (continue|acquiesce) are required' })
+        }
+        const agent = ctx.agents.get(sessionId)
+        if (agent === undefined) return sendSettingsJson(response, 409, { error: `Session ${sessionId} is not loaded` })
+        const messageId = randomUUID()
+        agent.followup({
+          id: messageId,
+          role: 'user',
+          content: [{ type: 'text', text: mode === 'continue' ? CONTINUE_MESSAGE : ACQUIESCE_MESSAGE }],
+          source: { kind: 'cordis-host-runner' }
+        })
+        sendSettingsJson(response, 200, { ok: true, sessionId, mode, messageId })
       }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
     })
 

@@ -109,7 +109,9 @@ const WRITE_TOOLS = Object.freeze([
   'session_export',
   'session_import',
   'session_stop',
-  'session_cancel'
+  'session_cancel',
+  'session_acquiesce_and_continue',
+  'session_jump_wait'
 ])
 
 /** Read-only tools; their approval prompt defaults to off. */
@@ -121,6 +123,8 @@ const READ_TOOLS = Object.freeze([
   'session_subagent_list',
   'session_search',
   'session_active',
+  'session_last_step',
+  'session_total_usage',
   'session_wait'
 ])
 
@@ -2391,6 +2395,454 @@ export function apply(ctx, config = {}) {
         throw new Error(`Cancelling session ${targetId} failed: ${messageOf(error)}`)
       }
       return { ok: true, sessionId: targetId, cancelled: accepted, accepted, running: statusOf(targetId) === 'running' }
+    }
+  })
+
+  // ── session_acquiesce_and_continue ──────────────────────────────────────
+
+  const CONTINUE_MESSAGE = [
+    '<continue_task mode="continue">',
+    'The user pressed the left half (Continue) of the split button in the UI. They want the task carried on.',
+    'Resume the work in progress from where it stopped; do not treat this as a new request.',
+    '</continue_task>'
+  ].join('\n')
+
+  const ACQUIESCE_MESSAGE = [
+    '<continue_task mode="acquiesce">',
+    'The user pressed the right half (Acquiesce) of the split button in the UI. They accept what you last asked them.',
+    'This acquiesces only to what you had already raised. It is not permission to widen the scope, change the approach, or take a different action.',
+    'If you had not actually raised anything awaiting a decision, say so in one line and stop; do not invent something to accept.',
+    '</continue_task>'
+  ].join('\n')
+
+  registerTool(ctx.tools, {
+    name: 'session_acquiesce_and_continue',
+    description:
+      'Trigger one half of the Continue/Acquiesce split button for a target Session: deliver the fixed plugin message through agent.followup with a plugin source. ' +
+      'mode="continue" resumes the task in progress; mode="acquiesce" accepts only what the agent last raised. ' +
+      'The target must be loaded (a cold Session has no Agent to receive the message). ' +
+      'Sending to yourself needs no approval; sending to another Session is a write operation that asks by default. Archived and plain subagent targets are rejected.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['mode'],
+      properties: {
+        mode: { type: 'string', enum: ['continue', 'acquiesce'], description: 'Which half was pressed.' },
+        session_id: { type: 'string', description: 'Target Session; omit to target the caller itself.' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'mode', 'messageId'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          mode: { type: 'string' },
+          messageId: { type: 'string' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: general.waitTimeoutMs + 60000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_acquiesce_and_continue')
+      const mode = input.mode === 'acquiesce' ? 'acquiesce' : input.mode === 'continue' ? 'continue' : undefined
+      if (mode === undefined) throw new Error('mode must be "continue" or "acquiesce".')
+      const remote = remoteTarget(input.session_id, 'acquiesceAndContinue')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      const targetRef = rawTarget.length === 0 ? { id: caller.id, subagent: false } : await resolveSessionRef(rawTarget, exec.signal, 'session_acquiesce_and_continue')
+      const targetId = targetRef.id
+      const inspection = await inspectTarget(targetId, exec.signal)
+      if (!targetRef.subagent) assertNotSubagent(inspection.meta, targetId)
+      if (archivedSet().has(targetId)) throw new Error(`Session ${targetId} is archived; unarchive it before continuing.`)
+      await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
+      const agent = ctx.agents.get(targetId)
+      if (agent === undefined) {
+        throw new Error(`Session ${targetId} is not loaded, so the plugin message cannot be delivered; open it first.`)
+      }
+      if (caller.id !== targetId) {
+        await authorizeWrite(
+          exec,
+          'session_acquiesce_and_continue',
+          `deliver ${mode} to ${targetId}`,
+          {
+            en: `Deliver the "${mode}" plugin message to Session ${targetId}?`,
+            zh: `给会话 ${targetId} 投递「${mode === 'continue' ? '继续' : '同意'}」插件消息？`
+          }
+        )
+      }
+      const messageId = randomUUID()
+      try {
+        agent.followup({
+          id: messageId,
+          role: 'user',
+          content: [{ type: 'text', text: mode === 'continue' ? CONTINUE_MESSAGE : ACQUIESCE_MESSAGE }],
+          source: { kind: 'cordis-host-runner' }
+        })
+      } catch (error) {
+        throw new Error(`Delivering the ${mode} message to ${targetId} failed: ${messageOf(error)}`)
+      }
+      return { ok: true, sessionId: targetId, mode, messageId }
+    }
+  })
+
+  // ── session_jump_wait ───────────────────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_jump_wait',
+    description:
+      'End every wait the target Session is currently blocked on, through the unified waitControl registry ' +
+      '(same semantics as the toolbar jump-wait button: the wait returns normally and its turn continues). ' +
+      'Optional kind narrows to one provider (job / agent-wait / sleep / session-wait). ' +
+      'Refuses the caller itself; a wait-less target returns cancelled=false without asking for approval. Write tool, asks by default.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string', description: 'Session whose blocking wait should end.' },
+        kind: { type: 'string', description: 'Optional provider kind to limit the cancellation to.' },
+        reason: { type: 'string', description: 'Optional reason written into the wait result.' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'cancelled', 'cancelledCount', 'waits'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          cancelled: { type: 'boolean' },
+          cancelledCount: { type: 'integer' },
+          waits: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['kind', 'id'],
+              properties: {
+                kind: { type: 'string' },
+                id: { type: 'string' },
+                jobId: { type: 'string' },
+                requestedMs: { type: 'number' },
+                elapsedMs: { type: 'number' }
+              }
+            }
+          }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: general.waitTimeoutMs + 60000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_jump_wait')
+      const remote = remoteTarget(input.session_id, 'jumpWait')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the waiting session.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_jump_wait')
+      const targetId = targetRef.id
+      if (targetId === caller.id) throw new Error('Cannot cancel the caller\'s own wait: it is blocking this tool call.')
+      const inspection = await inspectTarget(targetId, exec.signal)
+      if (!targetRef.subagent) assertNotSubagent(inspection.meta, targetId)
+      await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
+      const control = ctx.get('waitControl')
+      if (control === undefined) throw new Error('No waitControl service is mounted, so there is nothing to cancel.')
+      const kind = typeof input.kind === 'string' && input.kind.trim().length > 0 ? input.kind.trim() : undefined
+      const before = control.active().filter((entry) => entry.sessionId === targetId && (kind === undefined || entry.kind === kind))
+      if (before.length === 0) {
+        return { ok: true, sessionId: targetId, cancelled: false, cancelledCount: 0, waits: [] }
+      }
+      await authorizeWrite(
+        exec,
+        'session_jump_wait',
+        `jump ${targetId} (${before.length} wait${before.length === 1 ? '' : 's'})`,
+        {
+          en: `End ${before.length} blocking wait${before.length === 1 ? '' : 's'} of Session ${targetId}?`,
+          zh: `结束会话 ${targetId} 正在阻塞的 ${before.length} 个等待？`
+        }
+      )
+      const reason = typeof input.reason === 'string' && input.reason.trim().length > 0
+        ? input.reason.trim()
+        : `cancelled by session_jump_wait (${caller.id})`
+      const cancelledCount = control.cancel({ ...(kind === undefined ? {} : { kind }), sessionId: targetId }, reason)
+      return {
+        ok: true,
+        sessionId: targetId,
+        cancelled: cancelledCount > 0,
+        cancelledCount,
+        waits: before.map((entry) => ({
+          kind: entry.kind,
+          id: entry.id,
+          ...(entry.jobId === undefined ? {} : { jobId: entry.jobId }),
+          ...(typeof entry.requestedMs === 'number' ? { requestedMs: entry.requestedMs } : {}),
+          ...(typeof entry.elapsedMs === 'number' ? { elapsedMs: entry.elapsedMs } : {})
+        }))
+      }
+    }
+  })
+
+  // ── session_last_step ───────────────────────────────────────────────────
+
+  /** One event's model-facing summary (≤300 chars). */
+  function summarizeStepEvent(event) {
+    const data = event?.data
+    const type = typeof event?.type === 'string' ? event.type : 'unknown'
+    let text = ''
+    if (type === 'assistant/message' || type === 'user/message') {
+      text = textOf(data?.message?.content ?? data?.content)
+    } else if (type === 'tool/call') {
+      const name = typeof data?.name === 'string' ? data.name : 'tool'
+      const args = typeof data?.arguments === 'string' ? data.arguments : ''
+      text = `${name} ${preview(args, 120)}`
+    } else if (type === 'tool/result') {
+      text = textOf(data?.message?.content)
+    }
+    if (text.length === 0) text = type
+    return text.length > 300 ? `${text.slice(0, 297)}…` : text
+  }
+
+  registerTool(ctx.tools, {
+    name: 'session_last_step',
+    description:
+      'Read the last events of a Session log: offset=0 returns the newest `length` events; offset>0 skips that many newest events and returns up to `length` before them. ' +
+      'Items come back oldest→newest with a short summary each. Only reads the log (live snapshot or persistence). Read-only, no approval.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        session_id: { type: 'string', description: 'Session to inspect; omit to use the caller.' },
+        offset: { type: 'integer', minimum: 0, description: 'How many newest events to skip; default 0.' },
+        length: { type: 'integer', minimum: 1, maximum: 50, description: 'How many events to return, 1–50; default 1.' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'total', 'offset', 'length', 'items'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          total: { type: 'integer' },
+          offset: { type: 'integer' },
+          length: { type: 'integer' },
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['seq', 'type', 'summary'],
+              properties: {
+                seq: { type: 'number' },
+                type: { type: 'string' },
+                time: { type: 'number' },
+                summary: { type: 'string' }
+              }
+            }
+          }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 60000,
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_last_step')
+      await authorizeRead(exec, 'session_last_step')
+      const remote = remoteTarget(input.session_id, 'lastStep')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      const targetRef = rawTarget.length === 0 ? { id: caller.id, subagent: false } : await resolveSessionRef(rawTarget, exec.signal, 'session_last_step')
+      const targetId = targetRef.id
+      const inspection = await inspectTarget(targetId, exec.signal)
+      await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
+      const events = Array.isArray(inspection.events) ? inspection.events : []
+      const offset = Math.max(0, Math.floor(Number(input.offset) || 0))
+      const length = Math.min(50, Math.max(1, Math.floor(Number(input.length) || 1)))
+      const end = Math.max(0, events.length - offset)
+      const start = Math.max(0, end - length)
+      const slice = events.slice(start, end)
+      return {
+        ok: true,
+        sessionId: targetId,
+        ...(titleFromEvents(events) === undefined ? {} : { title: titleFromEvents(events) }),
+        total: events.length,
+        offset,
+        length,
+        items: slice.map((event) => ({
+          seq: event.seq,
+          type: event.type,
+          ...(typeof event.time === 'number' ? { time: event.time } : {}),
+          summary: summarizeStepEvent(event)
+        }))
+      }
+    }
+  })
+
+  // ── session_total_usage ─────────────────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_total_usage',
+    description:
+      'Sum recorded token usage for a Session and its descendants. A root Session covers its whole tree; a subagent target covers only itself and its own descendants (not its parent or siblings). ' +
+      'Usage comes from assistant/message events; unreadable Sessions are counted, not silently skipped. Read-only, no approval.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        session_id: { type: 'string', description: 'Session to total; omit to use the caller.' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'scope', 'totals', 'perSession'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          scope: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['mode', 'sessions', 'readable', 'unreadable'],
+            properties: {
+              mode: { type: 'string' },
+              sessions: { type: 'integer' },
+              readable: { type: 'integer' },
+              unreadable: { type: 'integer' },
+              truncated: { type: 'boolean' }
+            }
+          },
+          totals: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalTokens'],
+            properties: {
+              inputTokens: { type: 'integer' },
+              outputTokens: { type: 'integer' },
+              cacheReadTokens: { type: 'integer' },
+              cacheWriteTokens: { type: 'integer' },
+              totalTokens: { type: 'integer' }
+            }
+          },
+          perSession: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['sessionId', 'events', 'turns', 'totalTokens'],
+              properties: {
+                sessionId: { type: 'string' },
+                title: { type: 'string' },
+                events: { type: 'integer' },
+                turns: { type: 'integer' },
+                inputTokens: { type: 'integer' },
+                outputTokens: { type: 'integer' },
+                cacheReadTokens: { type: 'integer' },
+                cacheWriteTokens: { type: 'integer' },
+                totalTokens: { type: 'integer' }
+              }
+            }
+          }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 180000,
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_total_usage')
+      await authorizeRead(exec, 'session_total_usage')
+      const remote = remoteTarget(input.session_id, 'totalUsage')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      const targetRef = rawTarget.length === 0 ? { id: caller.id, subagent: false } : await resolveSessionRef(rawTarget, exec.signal, 'session_total_usage')
+      const targetId = targetRef.id
+      const inspection = await inspectTarget(targetId, exec.signal)
+      await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
+      const listed = await ctx.sessionController.list({}, exec.signal)
+      const items = Array.isArray(listed?.items) ? listed.items : []
+      const byId = new Map(items.map((summary) => [summary.sessionId, summary]))
+      const children = new Map()
+      for (const summary of items) {
+        if (typeof summary.parentSessionId !== 'string') continue
+        if (!children.has(summary.parentSessionId)) children.set(summary.parentSessionId, [])
+        children.get(summary.parentSessionId).push(summary.sessionId)
+      }
+      const targetSummary = byId.get(targetId)
+      const mode = targetSummary?.origin === 'subagent' || targetRef.subagent ? 'subagent' : 'root'
+      const MAX = 200
+      const ids = []
+      const queue = [targetId]
+      const seen = new Set()
+      while (queue.length > 0 && ids.length <= MAX) {
+        const id = queue.shift()
+        if (seen.has(id)) continue
+        seen.add(id)
+        ids.push(id)
+        for (const child of children.get(id) ?? []) queue.push(child)
+      }
+      const truncated = ids.length > MAX
+      const selected = ids.slice(0, MAX)
+      const totals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }
+      const perSession = []
+      let readable = 0
+      let unreadable = 0
+      for (const id of selected) {
+        let events
+        try {
+          const found = await inspectTarget(id, exec.signal)
+          events = Array.isArray(found.events) ? found.events : []
+          readable += 1
+        } catch {
+          unreadable += 1
+          continue
+        }
+        const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }
+        let turns = 0
+        for (const event of events) {
+          if (event.type === 'turn/end') turns += 1
+          if (event.type !== 'assistant/message') continue
+          const found = event.data?.usage
+          if (found === null || typeof found !== 'object') continue
+          for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens']) {
+            const value = Number(found[key])
+            if (Number.isFinite(value) && value > 0) usage[key] += value
+          }
+        }
+        usage.totalTokens = usage.inputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheWriteTokens
+        for (const key of Object.keys(totals)) totals[key] += usage[key]
+        const summary = byId.get(id)
+        const title = summary === undefined ? undefined : await titleOfSummary(summary, exec.signal)
+        perSession.push({
+          sessionId: id,
+          ...(title === undefined ? {} : { title }),
+          events: events.length,
+          turns,
+          ...usage
+        })
+      }
+      return {
+        ok: true,
+        sessionId: targetId,
+        scope: { mode, sessions: selected.length, readable, unreadable, ...(truncated ? { truncated } : {}) },
+        totals,
+        perSession
+      }
     }
   })
 
@@ -4782,6 +5234,10 @@ export function apply(ctx, config = {}) {
     active: (args, exec) => runLocalTool('session_active', args, exec),
     stop: (args, exec) => runLocalTool('session_stop', args, exec),
     cancel: (args, exec) => runLocalTool('session_cancel', args, exec),
+    acquiesceAndContinue: (args, exec) => runLocalTool('session_acquiesce_and_continue', args, exec),
+    jumpWait: (args, exec) => runLocalTool('session_jump_wait', args, exec),
+    lastStep: (args, exec) => runLocalTool('session_last_step', args, exec),
+    totalUsage: (args, exec) => runLocalTool('session_total_usage', args, exec),
     access: (args, exec) => runLocalTool('session_access', args, exec),
     cancelSleep: (args, exec) => runLocalTool('session_cancel_sleep', args, exec),
     cancelWait: (args, exec) => runLocalTool('session_cancel_wait', args, exec)

@@ -2247,3 +2247,93 @@ test('session_list offset skips rows while total stays the filtered count', asyn
   assert.equal(page.sessions.length, 1)
   assert.equal(page.sessions[0].sessionId, all.sessions[1].sessionId)
 })
+
+test('session_acquiesce_and_continue delivers the fixed plugin message to the caller', async () => {
+  const h = harness()
+  h.addSession(SELF_ID)
+  const result = await h.tools.get('session_acquiesce_and_continue').execute(
+    { description: 'test', mode: 'continue' },
+    h.exec
+  )
+  assert.equal(result.ok, true)
+  assert.equal(result.sessionId, SELF_ID)
+  const delivery = h.state.delivered.find((entry) => entry.id === SELF_ID)
+  assert.ok(delivery, 'the caller agent must receive the message')
+  assert.equal(delivery.message.source.kind, 'cordis-host-runner')
+  assert.match(textOfBlocks(delivery.message.content), /mode="continue"/)
+})
+
+test('session_jump_wait cancels the target waits through waitControl', async () => {
+  const h = harness({ mode: 'workspace-write' })
+  h.addSession('session-source')
+  const cancelled = []
+  h.state.services.waitControl = {
+    active: () => [{ kind: 'job', id: 'job-1', sessionId: 'session-source', jobId: 'bg-1' }],
+    cancel: (selector, reason) => { cancelled.push({ selector, reason }); return 1 }
+  }
+  h.state.approvalOutcome = 'allowed-once'
+  const result = await h.tools.get('session_jump_wait').execute(
+    { description: 'test', session_id: 'session-source' },
+    h.exec
+  )
+  assert.equal(result.cancelled, true)
+  assert.equal(result.cancelledCount, 1)
+  assert.equal(cancelled[0].selector.sessionId, 'session-source')
+})
+
+test('session_jump_wait is a no-op without waits and asks nothing', async () => {
+  const h = harness()
+  h.addSession('session-source')
+  h.state.services.waitControl = { active: () => [], cancel: () => 0 }
+  const result = await h.tools.get('session_jump_wait').execute(
+    { description: 'test', session_id: 'session-source' },
+    h.exec
+  )
+  assert.equal(result.cancelled, false)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0)
+})
+
+test('session_last_step returns the newest events and pages backwards', async () => {
+  const h = harness()
+  h.addSession('session-source')
+  const newest = await h.tools.get('session_last_step').execute(
+    { description: 'test', session_id: 'session-source', offset: 0, length: 2 },
+    h.exec
+  )
+  assert.equal(newest.items.length, 2)
+  assert.deepEqual(newest.items.map((item) => item.seq), [3, 4])
+  const older = await h.tools.get('session_last_step').execute(
+    { description: 'test', session_id: 'session-source', offset: 2, length: 2 },
+    h.exec
+  )
+  assert.deepEqual(older.items.map((item) => item.seq), [1, 2])
+})
+
+test('session_total_usage sums a root tree and, for a subagent, only its own subtree', async () => {
+  const h = harness()
+  h.addSession('session-root', {
+    events: [
+      { type: 'assistant/message', seq: 0, time: 1, data: { message: { content: [] }, usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 1 } } },
+      { type: 'turn/end', seq: 1, time: 2, data: { turn: 1, reason: { kind: 'completed' } } }
+    ]
+  })
+  h.addSession('session-child', {
+    meta: { parentSession: 'session-root', origin: 'subagent' },
+    summary: { parentSessionId: 'session-root', origin: 'subagent' },
+    events: [
+      { type: 'assistant/message', seq: 0, time: 1, data: { message: { content: [] }, usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 } } }
+    ]
+  })
+  const root = await h.tools.get('session_total_usage').execute({ description: 'test', session_id: 'session-root' }, h.exec)
+  assert.equal(root.scope.mode, 'root')
+  assert.equal(root.totals.inputTokens, 110)
+  assert.equal(root.totals.totalTokens, 168)
+  const child = await h.tools.get('session_total_usage').execute({ description: 'test', session_id: 'session-child' }, h.exec)
+  assert.equal(child.scope.mode, 'subagent')
+  assert.equal(child.totals.inputTokens, 100)
+  assert.equal(child.perSession.length, 1)
+})
+
+function textOfBlocks(blocks) {
+  return (Array.isArray(blocks) ? blocks : []).filter((block) => block?.type === 'text').map((block) => block.text).join('\n')
+}

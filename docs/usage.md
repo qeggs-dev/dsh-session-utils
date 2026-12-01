@@ -12,10 +12,10 @@
    `session_wait` 因此直接拒绝等待自己；给自己 `session_send` 仍然可以，只是不等待。
 3. **写工具默认要提权，读工具默认不要**：发起方不是 `danger-full-access` 时，
    `session_create`、`session_send`（发给别人）、`session_set_info`、`session_cancel_sleep`、`session_cancel_wait`、
-   `session_archive`、`session_fork`、`session_move`、`session_access`
+   `session_archive`、`session_fork`、`session_move`、`session_access`、`session_sort`
    **默认每次操作**都要一次用户授权——复用 DSH 自己的审批路径（`approval.request`：`ask` 弹窗、
    `never` 自动拒绝）。完全权限直接执行。只读的 `workspace_list` / `session_exists` / `session_info` /
-   `session_list` / `session_subagent_list` / `session_search` / `session_wait` 默认从不要求授权；
+   `session_list` / `session_subagent_list` / `session_search` / `session_active` / `session_wait` 默认从不要求授权；
    给自己 `session_send` 也不要求（消息没有离开本会话）。设置页可以按工具关闭写工具的审批，
    也可以给读工具打开审批。
 4. **所有写操作只对已存在的会话生效**：`session_send` 先按 id 冷读目标，不存在直接报「找不到会话」，
@@ -115,6 +115,14 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 
 典型用途：`session_fork` / `session_move` 拿到新 id 后确认它真的可读；`session_send` 之前先确认目标 id 有效。
 
+## session_active
+
+只读。返回当前正在运行的会话（默认跨工作区，可用 `workspace_id` 限定）：
+
+- 一个会话自己的 Agent 在跑，或它的任意后代子代理在跑，都算这个会话「在运行」；
+- 运行中的子代理归到它的**根会话**，`via` 列出正在运行的后代 id，`runningSessions` 是含根在内的全部运行 id；
+- 返回 `{ ok, total, sessions: [{ sessionId, title?, workspace?, running: true, self, via, runningSessions }] }`。
+
 ## session_info
 
 只读。不填 `session_id` 时返回**调用方自己**（子代理拿到的是自己的数据），也接受任意 id 或 `<父>/<子>`。
@@ -127,7 +135,7 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 ## session_list
 
 参数：`active`（boolean）、`workspace`（标题 / 路径 / id）、`workspace_id`（与 `workspace` 等价）、
-`limit`（默认 30，上限 100）、`include_subagents`（默认 false）。
+`limit`（默认 30，上限 100）、`offset`（跳过前多少行，默认 0）、`include_subagents`（默认 false）。
 
 数据来自 `sessionController.list()`（`SessionSummary`：`running` / `blank` / `updatedAt` /
 `cwd` / `origin` / `parentSessionId`），工作区归属来自 `workspaceRegistry.list()` 的
@@ -136,6 +144,17 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 扫描日志里的 `session/title` 事件。
 
 按最后活跃时间倒序；每行带 `[你]` 标记当前会话，id 可直接喂给其它工具。
+排序先看 `session_sort` 维护的显式顺序（`session-utils.json` 的 `order`），未列入的会话仍按最后活跃时间倒序；
+`offset` 在排序之后切片，`total` 始终是过滤后的总数。
+
+## session_sort
+
+调整会话在本插件列表里的显式顺序（写操作，默认审批）：
+
+- 参数：`session_id`、`index`（0 起的整数，或 `top` / `bottom`）、`workspace_id`；
+- 顺序保存在 profile 的 `session-utils.json` 的 `order` 字段；`session_list` 优先按它排；
+- 返回 `{ ok, sessionId, index, previousIndex?, total }`；
+- DSH 自己的会话列表（GUI 侧栏）由活动时间决定，本工具的顺序只影响本插件的 `session_list`。
 
 ## session_subagent_list
 

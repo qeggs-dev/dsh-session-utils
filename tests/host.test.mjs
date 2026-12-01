@@ -1864,7 +1864,7 @@ test('the built-in local provider is registered with every operation', async () 
   const local = registry.get('local')
   assert.equal(local.title, 'This machine')
   assert.equal(typeof local.provider.resolve, 'function')
-  for (const operation of ['exists', 'info', 'list', 'subagents', 'search', 'create', 'setInfo', 'send', 'wait', 'fork', 'archive', 'move', 'cancelSleep', 'cancelWait', 'access']) {
+  for (const operation of ['exists', 'info', 'list', 'subagents', 'search', 'active', 'sort', 'create', 'setInfo', 'send', 'wait', 'fork', 'archive', 'move', 'cancelSleep', 'cancelWait', 'access']) {
     assert.equal(typeof local.provider[operation], 'function', operation)
   }
 })
@@ -2167,4 +2167,63 @@ test('session_set_info requires at least one metadata field', async () => {
     () => h.tools.get('session_set_info').execute({ description: 'test', session_id: 'session-source' }, h.exec),
     /needs at least one of/
   )
+})
+
+test('session_active attributes a running subagent to its root session', async () => {
+  const h = harness()
+  h.addSession('session-root', { summary: { updatedAt: 100 } })
+  h.addSession('session-child', {
+    meta: { parentSession: 'session-root', origin: 'subagent' },
+    summary: { parentSessionId: 'session-root', origin: 'subagent', updatedAt: 200 }
+  })
+  h.setAgentStatus('session-child', 'running')
+  const result = await h.tools.get('session_active').execute({ description: 'test' }, h.exec)
+  assert.equal(result.total, 1)
+  assert.equal(result.sessions[0].sessionId, 'session-root')
+  assert.deepEqual(result.sessions[0].via, ['session-child'])
+  assert.deepEqual(result.sessions[0].runningSessions, ['session-child'])
+})
+
+test('session_sort moves a session to the top and session_list follows it', async () => {
+  const h = harness()
+  h.addSession('session-a', { summary: { updatedAt: 100 } })
+  h.addSession('session-b', { summary: { updatedAt: 200 } })
+  h.addSession('session-c', { summary: { updatedAt: 300 } })
+  const moved = await h.tools.get('session_sort').execute(
+    { description: 'test', session_id: 'session-a', index: 'top' },
+    h.exec
+  )
+  assert.equal(moved.index, 0)
+  const list = await h.tools.get('session_list').execute({ description: 'test' }, h.exec)
+  assert.equal(list.sessions[0].sessionId, 'session-a')
+})
+
+test('session_sort accepts bottom and numeric indexes', async () => {
+  const h = harness()
+  h.addSession('session-a', { summary: { updatedAt: 100 } })
+  h.addSession('session-b', { summary: { updatedAt: 200 } })
+  h.addSession('session-c', { summary: { updatedAt: 300 } })
+  const before = await h.tools.get('session_list').execute({ description: 'test' }, h.exec)
+  const bottom = await h.tools.get('session_sort').execute(
+    { description: 'test', session_id: 'session-a', index: 'bottom' },
+    h.exec
+  )
+  assert.equal(bottom.index, before.total - 1)
+  const second = await h.tools.get('session_sort').execute(
+    { description: 'test', session_id: 'session-c', index: 1 },
+    h.exec
+  )
+  assert.equal(second.index, 1)
+})
+
+test('session_list offset skips rows while total stays the filtered count', async () => {
+  const h = harness()
+  h.addSession('session-p1', { summary: { updatedAt: 300 } })
+  h.addSession('session-p2', { summary: { updatedAt: 200 } })
+  h.addSession('session-p3', { summary: { updatedAt: 100 } })
+  const all = await h.tools.get('session_list').execute({ description: 'test' }, h.exec)
+  const page = await h.tools.get('session_list').execute({ description: 'test', offset: 1, limit: 1 }, h.exec)
+  assert.equal(page.total, all.total)
+  assert.equal(page.sessions.length, 1)
+  assert.equal(page.sessions[0].sessionId, all.sessions[1].sessionId)
 })

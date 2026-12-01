@@ -107,7 +107,8 @@ const WRITE_TOOLS = Object.freeze([
   'session_move',
   'session_access',
   'session_export',
-  'session_import'
+  'session_import',
+  'session_sort'
 ])
 
 /** Read-only tools; their approval prompt defaults to off. */
@@ -118,6 +119,7 @@ const READ_TOOLS = Object.freeze([
   'session_list',
   'session_subagent_list',
   'session_search',
+  'session_active',
   'session_wait'
 ])
 
@@ -403,6 +405,15 @@ export function apply(ctx, config = {}) {
     maxListedSessions: Math.min(positiveInteger(config.maxListedSessions, DEFAULT_LIST_LIMIT), MAX_LIST_LIMIT),
     maxChars: positiveInteger(config.maxChars, DEFAULT_MAX_CHARS)
   }
+
+  /**
+   * Explicit Session-list order maintained by `session_sort`.
+   *
+   * DSH itself orders the list by activity (`updatedAt`), so a manual order is
+   * plugin state: it is persisted in this profile's `session-utils.json` and
+   * applied whenever this plugin lists Sessions.
+   */
+  let sessionOrder = []
 
   /**
    * Apply one partial settings patch, clamped into the accepted ranges.
@@ -2007,6 +2018,7 @@ export function apply(ctx, config = {}) {
     name: 'session_list',
     description:
       '列出所有未归档的会话（默认跨工作区、按最后活跃时间倒序）。active=true 时只返回正在运行的会话。' +
+      'session_sort 设置过显式顺序时，显式顺序优先，其余仍按最后活跃时间倒序。' +
       '每行带标题、所属工作区、id、运行/空闲、年龄，当前会话标 [你]。默认不列出子智能体会话（include_subagents=true 可包含）。' +
       '用 workspace 按工作区筛选（标题 / 路径 / id 都行），用 limit 限制条数。',
     parameters: {
@@ -2027,6 +2039,11 @@ export function apply(ctx, config = {}) {
           minimum: 1,
           maximum: MAX_LIST_LIMIT,
           description: `最多返回多少行，默认 ${general.maxListedSessions}，上限 ${MAX_LIST_LIMIT}。`
+        },
+        offset: {
+          type: 'integer',
+          minimum: 0,
+          description: '跳过前多少行（分页偏移），默认 0；total 始终是过滤后的总数。'
         },
         include_subagents: {
           type: 'boolean',
@@ -2073,6 +2090,7 @@ export function apply(ctx, config = {}) {
       const caller = callerSession(exec, 'session_list')
       await authorizeRead(exec, 'session_list')
       const limit = Math.min(positiveInteger(input.limit, general.maxListedSessions), MAX_LIST_LIMIT)
+      const offset = Math.max(0, Math.floor(Number(input.offset) || 0))
       const archived = archivedSet()
       const workspaces = ctx.workspaceRegistry.list()
       const owner = new Map()
@@ -2100,8 +2118,18 @@ export function apply(ctx, config = {}) {
         }
         matching.push(summary)
       }
-      matching.sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
-      const selected = matching.slice(0, limit)
+      const rank = new Map(sessionOrder.map((id, index) => [id, index]))
+      matching.sort((left, right) => {
+        const leftRank = rank.get(left.sessionId)
+        const rightRank = rank.get(right.sessionId)
+        if (leftRank !== undefined || rightRank !== undefined) {
+          if (leftRank === undefined) return 1
+          if (rightRank === undefined) return -1
+          return leftRank - rightRank
+        }
+        return (right.updatedAt ?? 0) - (left.updatedAt ?? 0)
+      })
+      const selected = matching.slice(offset, offset + limit)
       const sessions = await Promise.all(selected.map(async (summary) => {
         const title = await titleOfSummary(summary, exec.signal)
         const owned = owner.get(summary.sessionId)
@@ -2119,6 +2147,224 @@ export function apply(ctx, config = {}) {
         }
       }))
       return { ok: true, total: matching.length, sessions }
+    }
+  })
+
+  // ── session_active ──────────────────────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_active',
+    description:
+      '返回当前正在运行的会话（只读）：一个会话自己的 Agent 在跑，或它的任意子代理在跑，都算这个会话在运行。' +
+      '子代理归到它的根会话，`via` 列出正在运行的后代 id。默认跨工作区，可用 workspace_id 限定。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'total', 'sessions'],
+        properties: {
+          ok: { type: 'boolean' },
+          total: { type: 'integer' },
+          sessions: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['sessionId', 'running', 'self', 'via', 'runningSessions'],
+              properties: {
+                sessionId: { type: 'string' },
+                title: { type: 'string' },
+                workspace: { type: 'string' },
+                running: { type: 'boolean' },
+                self: { type: 'boolean' },
+                via: { type: 'array', items: { type: 'string' } },
+                runningSessions: { type: 'array', items: { type: 'string' } }
+              }
+            }
+          }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 60000,
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_active')
+      await authorizeRead(exec, 'session_active')
+      const filter = await resolveWorkspaceArg(input)
+      const archived = archivedSet()
+      const workspaces = ctx.workspaceRegistry.list()
+      const owner = new Map()
+      for (const workspace of workspaces) {
+        for (const id of workspace.sessionIds) if (!owner.has(id)) owner.set(id, workspace)
+      }
+      const listed = await ctx.sessionController.list({}, exec.signal)
+      const items = Array.isArray(listed?.items) ? listed.items : []
+      const byId = new Map()
+      for (const summary of items) {
+        if (summary !== null && typeof summary === 'object' && typeof summary.sessionId === 'string') {
+          byId.set(summary.sessionId, summary)
+        }
+      }
+      const runningIds = items
+        .filter((summary) => ctx.agents.get(summary?.sessionId)?.status === 'running')
+        .map((summary) => summary.sessionId)
+      // Attribute every running Session to its root ancestor: a running
+      // subagent means its parent conversation is active.
+      const roots = new Map()
+      for (const id of runningIds) {
+        let cursor = byId.get(id)
+        const seen = new Set([id])
+        while (
+          cursor !== undefined &&
+          typeof cursor.parentSessionId === 'string' &&
+          byId.has(cursor.parentSessionId) &&
+          !seen.has(cursor.parentSessionId)
+        ) {
+          seen.add(cursor.parentSessionId)
+          cursor = byId.get(cursor.parentSessionId)
+        }
+        const rootId = cursor?.sessionId ?? id
+        if (!roots.has(rootId)) roots.set(rootId, [])
+        roots.get(rootId).push(id)
+      }
+      const sessions = []
+      for (const [rootId, ids] of roots) {
+        const summary = byId.get(rootId)
+        if (summary === undefined || archived.has(rootId)) continue
+        if (filter !== undefined) {
+          const owned = owner.get(rootId)
+          const sameRegistered = owned !== undefined && owned.id === filter.id
+          const samePath = normalizeDir(summary.cwd) === normalizeDir(filter.path)
+          if (!sameRegistered && !samePath) continue
+        }
+        const title = await titleOfSummary(summary, exec.signal)
+        const owned = owner.get(rootId)
+        sessions.push({
+          sessionId: rootId,
+          ...(title === undefined ? {} : { title }),
+          ...(owned === undefined ? {} : { workspace: owned.title }),
+          running: true,
+          self: rootId === caller.id,
+          via: ids.filter((id) => id !== rootId),
+          runningSessions: ids.slice()
+        })
+      }
+      sessions.sort((left, right) => (byId.get(right.sessionId)?.updatedAt ?? 0) - (byId.get(left.sessionId)?.updatedAt ?? 0))
+      return { ok: true, total: sessions.length, sessions }
+    }
+  })
+
+  // ── session_sort ────────────────────────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_sort',
+    description:
+      '调整会话在本插件列表里的显式顺序：把目标会话移动到指定索引（0 起），或 `top` / `bottom`。' +
+      '顺序保存在当前 profile 的 session-utils.json，session_list 优先按它排序；DSH 自己的会话列表仍按最后活跃时间排。' +
+      '写操作，默认需要审批；只允许操作同一工作区的会话（workspace_id 可单次授权）。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id', 'index'],
+      properties: {
+        session_id: { type: 'string', description: '要移动的会话 id（也接受 `<父会话 id>/<子代理 id>`）。' },
+        index: {
+          description: '目标位置：0 起的整数索引，或 `top` / `bottom`。',
+          anyOf: [
+            { type: 'integer', minimum: 0 },
+            { type: 'string', enum: ['top', 'bottom'] }
+          ]
+        },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'index', 'total'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          index: { type: 'integer' },
+          previousIndex: { type: 'integer' },
+          total: { type: 'integer' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: general.waitTimeoutMs + 60000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_sort')
+      const remote = remoteTarget(input.session_id, 'sort')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session to move.')
+      const requested = input.index
+      const validNumber = Number.isInteger(requested) && requested >= 0
+      const validName = requested === 'top' || requested === 'bottom'
+      if (!validNumber && !validName) {
+        throw new Error('index must be a non-negative integer, "top", or "bottom".')
+      }
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_sort')
+      const targetId = targetRef.id
+      const inspection = await inspectTarget(targetId, exec.signal)
+      if (!targetRef.subagent) assertNotSubagent(inspection.meta, targetId)
+      await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
+
+      const listed = await ctx.sessionController.list({}, exec.signal)
+      const items = Array.isArray(listed?.items) ? listed.items : []
+      const rank = new Map(sessionOrder.map((id, index) => [id, index]))
+      const current = items
+        .map((summary) => summary?.sessionId)
+        .filter((id) => typeof id === 'string')
+        .sort((left, right) => {
+          const leftRank = rank.get(left)
+          const rightRank = rank.get(right)
+          if (leftRank !== undefined || rightRank !== undefined) {
+            if (leftRank === undefined) return 1
+            if (rightRank === undefined) return -1
+            return leftRank - rightRank
+          }
+          return 0
+        })
+      const previousIndex = current.indexOf(targetId)
+      const next = current.filter((id) => id !== targetId)
+      const position = requested === 'top'
+        ? 0
+        : requested === 'bottom'
+          ? next.length
+          : Math.min(Math.max(0, Math.floor(requested)), next.length)
+      next.splice(position, 0, targetId)
+
+      await authorizeWrite(
+        exec,
+        'session_sort',
+        `move ${targetId} to index ${position}`,
+        {
+          en: `Move Session ${targetId} to index ${position} (${requested === 'bottom' ? 'bottom' : requested === 'top' ? 'top' : `#${position}`})?`,
+          zh: `把会话 ${targetId} 移动到第 ${position} 位（${requested === 'bottom' ? '末尾' : requested === 'top' ? '顶部' : `#${position}`}）？`
+        }
+      )
+      sessionOrder = next
+      await persistSessionOrder()
+      return {
+        ok: true,
+        sessionId: targetId,
+        index: next.indexOf(targetId),
+        ...(previousIndex === -1 ? {} : { previousIndex }),
+        total: next.length
+      }
     }
   })
 
@@ -4507,6 +4753,8 @@ export function apply(ctx, config = {}) {
     fork: (args, exec) => runLocalTool('session_fork', args, exec),
     archive: (args, exec) => runLocalTool('session_archive', args, exec),
     move: (args, exec) => runLocalTool('session_move', args, exec),
+    active: (args, exec) => runLocalTool('session_active', args, exec),
+    sort: (args, exec) => runLocalTool('session_sort', args, exec),
     access: (args, exec) => runLocalTool('session_access', args, exec),
     cancelSleep: (args, exec) => runLocalTool('session_cancel_sleep', args, exec),
     cancelWait: (args, exec) => runLocalTool('session_cancel_wait', args, exec)
@@ -4520,6 +4768,9 @@ export function apply(ctx, config = {}) {
       if (directory === undefined) return
       const saved = readPersistedSettings(directory)
       applyGeneralSettings(saved.general)
+      if (Array.isArray(saved.order)) {
+        sessionOrder = saved.order.filter((id) => typeof id === 'string' && id.length > 0)
+      }
       if (saved.approval !== null && typeof saved.approval === 'object' && !Array.isArray(saved.approval)) {
         approvalOverrides.clear()
         for (const [name, value] of Object.entries(saved.approval)) {
@@ -4611,6 +4862,15 @@ export function apply(ctx, config = {}) {
       throw new Error('The profile directory could not be resolved, so the settings cannot be saved.')
     }
     writePersistedSettings(directory, { ...readPersistedSettings(directory), general: { ...general } })
+  }
+
+  /** Persist the explicit Session order in this profile's settings file. */
+  async function persistSessionOrder() {
+    const directory = await profileDirectory()
+    if (directory === undefined) {
+      throw new Error('The profile directory could not be resolved, so the Session order cannot be saved.')
+    }
+    writePersistedSettings(directory, { ...readPersistedSettings(directory), order: sessionOrder.slice() })
   }
 
   ctx.inject(['webServer'], (scope) => {

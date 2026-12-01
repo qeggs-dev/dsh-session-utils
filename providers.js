@@ -31,6 +31,8 @@ export const PROVIDER_OPERATIONS = Object.freeze([
   'list',
   'subagents',
   'search',
+  'active',
+  'sort',
   'create',
   'setInfo',
   'send',

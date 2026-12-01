@@ -7,8 +7,8 @@
 <p>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2f5fc4?style=flat-square"></a>
   <a href="https://github.com/qeggs-dev/dsh-session-utils"><img alt="DSH plugin" src="https://img.shields.io/badge/DSH-plugin-2f5fc4?style=flat-square"></a>
-  <img alt="Version" src="https://img.shields.io/badge/version-0.4.1-informational?style=flat-square">
-  <img alt="Tools" src="https://img.shields.io/badge/tools-18-2f5fc4?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.5.0-informational?style=flat-square">
+  <img alt="Tools" src="https://img.shields.io/badge/tools-20-2f5fc4?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/qeggs-dev/dsh-session-utils?style=flat-square">
   <img alt="Issues" src="https://img.shields.io/github/issues/qeggs-dev/dsh-session-utils?style=flat-square">
 </p>
@@ -21,7 +21,7 @@
 
 ## 能力
 
-- **工作区与会话**：`workspace_list`、`session_list`、`session_exists`、`session_info`
+- **工作区与会话**：`workspace_list`、`session_list`（支持 offset）、`session_sort`、`session_active`、`session_exists`、`session_info`
 - **新建与整理**：`session_create`（可按照父会话派生子代理）、`session_set_info`（改标题/模型/preset）、`session_fork`、`session_archive`、`session_move`
 - **协作**：`session_send`、`session_wait`、`session_cancel_sleep`、`session_cancel_wait`、`session_access`（修改目标会话权限）
 - **检索与子代理**：`session_search`（8 种搜索范围）、`session_subagent_list`

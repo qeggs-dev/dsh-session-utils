@@ -8,7 +8,7 @@
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2f5fc4?style=flat-square"></a>
   <a href="https://github.com/qeggs-dev/dsh-session-utils"><img alt="DSH plugin" src="https://img.shields.io/badge/DSH-plugin-2f5fc4?style=flat-square"></a>
   <img alt="Version" src="https://img.shields.io/badge/version-0.8.0-informational?style=flat-square">
-  <img alt="Tools" src="https://img.shields.io/badge/tools-29-2f5fc4?style=flat-square">
+  <img alt="Tools" src="https://img.shields.io/badge/tools-30-2f5fc4?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/qeggs-dev/dsh-session-utils?style=flat-square">
   <img alt="Issues" src="https://img.shields.io/github/issues/qeggs-dev/dsh-session-utils?style=flat-square">
 </p>
@@ -26,7 +26,7 @@
 - **协作**：`session_send`、`session_wait`、`session_stop`、`session_cancel`、`session_cancel_sleep`、`session_cancel_wait`、`session_access`（修改目标会话权限）
 - **检索与子代理**：`session_search`（8 种搜索范围）、`session_subagent_list`
 - **备份与迁移**：`session_export`（打包成 zip）、`session_import`（从 zip 还原成新会话）
-- **工作区任务板**：`workspace_team_task_create/get/list/update`，同工作区会话共享任务（数据在 DSH storages，不进仓库）
+- **工作区任务板**：`workspace_team_task_create/get/list/update/archive`，同工作区会话共享任务（数据在 DSH storages，不进仓库）
 - **子代理寻址**：嵌套 `<根>/<子>/<孙>`，或平铺 `<根>/<后代>`；可带 `<namespace>:` 前缀（`local` 为内置）
 - **命名空间提供方**：`local` 内置；其它插件可通过 `sessionProviders` 服务注册后端，`session_id` 写成 `ns:...` 即会路由过去
 - **设置页**：设置 → 会话工具，横向四个标签页（常规 / 权限 / 提供方 / 关于）

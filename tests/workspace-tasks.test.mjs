@@ -172,3 +172,18 @@ test('the per-board task cap is enforced', async () => {
   await createTask(board, 'session-a', 'C')
   await assert.rejects(() => createTask(board, 'session-a', 'D'), /TASK_LIMIT_REACHED/)
 })
+
+test('archive hides the task from the default list but keeps it readable', async () => {
+  const { board } = setup()
+  const created = await createTask(board, 'session-a', 'Archive me')
+  const archived = await board.archive(BOARD, 'session-a', created.id)
+  assert.equal(archived.alreadyArchived, false)
+  assert.equal(archived.task.archived, true)
+  assert.equal(archived.task.revision, 2)
+  assert.equal(board.get(BOARD, created.id).subject, 'Archive me')
+  assert.equal(board.list(BOARD, {}).tasks.length, 0)
+  assert.equal(board.list(BOARD, { include_archived: true }).tasks.length, 1)
+  const again = await board.archive(BOARD, 'session-a', created.id)
+  assert.equal(again.alreadyArchived, true)
+  assert.equal(again.task.revision, 2, 'archiving twice must not bump the revision')
+})

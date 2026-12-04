@@ -399,6 +399,7 @@ names the wrong Session`）。只改这一个字段，不动对话内容。
 | `workspace_team_task_get` | 只读 | 按 `task_id`（`wt-000001`）读取 |
 | `workspace_team_task_list` | 只读 | 按 `status` / `owner` / `unowned` / `ready` / `include_deleted` 过滤，`cursor` + `limit` 分页 |
 | `workspace_team_task_update` | 写（默认审批） | `expected_revision` 做 CAS；`action`：claim / release / complete / reopen / edit / set_dependencies / reassign / delete |
+| `workspace_team_task_archive` | 写（默认审批） | 归档：默认列表不再显示，记录保留；`get` 仍可读，`include_archived` 可列出 |
 
 - 认领需 `ready`（pending 且 blockers 全部完成）；完成需要 owner 或创建者；删除是墓碑，之后 get 报 `TASK_NOT_FOUND`、id 不复用；
 - 任务板总开关在 设置 → 会话工具 → 常规 的「启用工作区任务板」，关闭后四个工具返回 `TASK_DISABLED`。

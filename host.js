@@ -117,7 +117,8 @@ const WRITE_TOOLS = Object.freeze([
   'session_acquiesce_and_continue',
   'session_jump_wait',
   'workspace_team_task_create',
-  'workspace_team_task_update'
+  'workspace_team_task_update',
+  'workspace_team_task_archive'
 ])
 
 /** Read-only tools; their approval prompt defaults to off. */
@@ -5277,7 +5278,9 @@ export function apply(ctx, config = {}) {
         createdBy: z.string(),
         updatedBy: z.string(),
         deletedAt: z.string().nullable(),
-        deletedBy: z.string().nullable()
+        deletedBy: z.string().nullable(),
+        archivedAt: z.string().nullable().optional(),
+        archivedBy: z.string().nullable().optional()
       })
       const metaSchema = z.object({ nextId: z.number().int().nonnegative() })
       const domain = await storageDomain.open(defineDomain({
@@ -5335,7 +5338,7 @@ export function apply(ctx, config = {}) {
   const TASK_VIEW_SCHEMA = {
     type: 'object',
     additionalProperties: false,
-    required: ['id', 'subject', 'details', 'status', 'blockedBy', 'ready', 'writeScopes', 'revision', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'],
+    required: ['id', 'subject', 'details', 'status', 'blockedBy', 'ready', 'writeScopes', 'revision', 'archived', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'],
     properties: {
       id: { type: 'string' },
       subject: { type: 'string' },
@@ -5357,6 +5360,7 @@ export function apply(ctx, config = {}) {
       blockedReason: { type: 'string' },
       writeScopes: { type: 'array', items: { type: 'string' } },
       revision: { type: 'integer' },
+      archived: { type: 'boolean' },
       createdAt: { type: 'string' },
       updatedAt: { type: 'string' },
       createdBy: { type: 'string' },
@@ -5482,6 +5486,7 @@ export function apply(ctx, config = {}) {
           unowned: { type: 'boolean', description: 'Only tasks with no owner; cannot combine with owner.' },
           ready: { type: 'boolean', description: 'Only ready tasks.' },
           include_deleted: { type: 'boolean', description: 'Include tombstones, default false.' },
+          include_archived: { type: 'boolean', description: 'Include archived tasks, default false.' },
           cursor: { type: 'string', description: 'Last task id of the previous page.' },
           limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Page size, default 20.' },
           workspace_id: WORKSPACE_ID_PARAM
@@ -5579,6 +5584,57 @@ export function apply(ctx, config = {}) {
           owner: input.owner
         })
         return { ok: true, workspace: { key: board.key, path: board.path, title: board.title }, action: String(input.action), task }
+      }
+    })
+
+    registerTool(ctx.tools, {
+      name: 'workspace_team_task_archive',
+      description:
+        'Archive one workspace-level task: hide it from the default list while keeping the record and its history. ' +
+        'get still reads it and include_archived lifts the filter; nothing is deleted. Write operation, asks by default.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['task_id'],
+        properties: {
+          task_id: { type: 'string', description: 'Task id to archive.' },
+          workspace_id: WORKSPACE_ID_PARAM
+        }
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['ok', 'workspace', 'alreadyArchived', 'task'],
+          properties: {
+            ok: { type: 'boolean' },
+            workspace: TASK_WORKSPACE_SCHEMA,
+            alreadyArchived: { type: 'boolean' },
+            task: TASK_VIEW_SCHEMA
+          }
+        },
+        render: (_args, value) => jsonBlock(value),
+      },
+      timeoutMs: general.waitTimeoutMs + 60000,
+      async execute(args, exec) {
+        if (general.workspaceTasksEnabled !== true) throw new Error('TASK_DISABLED the workspace task board is disabled in Settings > Session Utils > General.')
+        const input = args !== null && typeof args === 'object' ? args : {}
+        const caller = callerSession(exec, 'workspace_team_task_archive')
+        const taskId = typeof input.task_id === 'string' ? input.task_id.trim() : ''
+        if (taskId.length === 0) throw new Error('task_id must not be empty.')
+        const board = await resolveTaskBoard(input, caller)
+        await authorizeWrite(exec, 'workspace_team_task_archive', `archive ${taskId} on ${board.path}`, {
+          en: `Archive task ${taskId} on workspace ${board.path}?`,
+          zh: `归档工作区 ${board.path} 上的任务 ${taskId}？`
+        })
+        const service = await serviceFor()
+        const outcome = await service.archive(board, caller.id, taskId)
+        return {
+          ok: true,
+          workspace: { key: board.key, path: board.path, title: board.title },
+          alreadyArchived: outcome.alreadyArchived,
+          task: outcome.task
+        }
       }
     })
   } catch (error) {

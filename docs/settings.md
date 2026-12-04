@@ -47,6 +47,7 @@
 | 写 | `session_access` | 每次审批 |
 | 写 | `workspace_team_task_create` | 每次审批 |
 | 写 | `workspace_team_task_update` | 每次审批 |
+| 写 | `workspace_team_task_archive` | 每次审批 |
 | 写 | `session_stop` | 每次审批 |
 | 写 | `session_cancel` | 每次审批 |
 | 写 | `session_export` | 每次审批 |

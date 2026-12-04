@@ -111,6 +111,7 @@ export function createWorkspaceTaskBoard({ domain, maxTasksPerBoard = 500, resol
       ...(blockedReason === undefined ? {} : { blockedReason }),
       writeScopes: [...record.writeScopes],
       revision: record.revision,
+      archived: record.archivedAt !== null && record.archivedAt !== undefined,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
       createdBy: record.createdBy,
@@ -206,7 +207,9 @@ export function createWorkspaceTaskBoard({ domain, maxTasksPerBoard = 500, resol
       createdBy: callerId,
       updatedBy: callerId,
       deletedAt: null,
-      deletedBy: null
+      deletedBy: null,
+      archivedAt: null,
+      archivedBy: null
     }
     await tasks.put(recordKey(board, id), record)
     return view(record, all)
@@ -233,6 +236,7 @@ export function createWorkspaceTaskBoard({ domain, maxTasksPerBoard = 500, resol
     const limit = Math.min(100, Math.max(1, Number(input.limit) || 20))
     const all = boardTasks(board)
     const rows = [...all.values()]
+      .filter((record) => (input.include_archived === true ? true : record.archivedAt === null || record.archivedAt === undefined))
       .filter((record) => (input.include_deleted === true ? true : record.deletedAt === null))
       .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
       .filter((record) => (input.status === undefined || record.status === input.status))
@@ -344,5 +348,35 @@ export function createWorkspaceTaskBoard({ domain, maxTasksPerBoard = 500, resol
     return view(next, all)
   }
 
-  return { create, get, list, update }
+  /**
+   * Archive one task: keep the record, hide it from the default list.
+   *
+   * @param {{ path: string, key: string, title?: string }} board - board.
+   * @param {string} callerId - acting Session id.
+   * @param {string} id - task id.
+   * @returns {Promise<{ alreadyArchived: boolean, task: object }>} the outcome.
+   */
+  async function archive(board, callerId, id) {
+    const key = recordKey(board, id)
+    const all = boardTasks(board)
+    const current = all.get(id)
+    if (current === undefined || current.deletedAt !== null) {
+      throw taskError('TASK_NOT_FOUND', `task ${id} does not exist on this board.`)
+    }
+    if (current.archivedAt !== null && current.archivedAt !== undefined) {
+      return { alreadyArchived: true, task: view(current, all) }
+    }
+    const time = nowIso(now?.())
+    const next = await tasks.update(key, (record) => ({
+      ...record,
+      archivedAt: time,
+      archivedBy: callerId,
+      revision: record.revision + 1,
+      updatedAt: time,
+      updatedBy: callerId
+    }))
+    return { alreadyArchived: false, task: view(next, all) }
+  }
+
+  return { create, get, list, update, archive }
 }

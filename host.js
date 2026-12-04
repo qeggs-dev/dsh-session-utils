@@ -36,12 +36,14 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { createRequire } from 'node:module'
 import { availableParallelism } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
 
 import { SEARCH_MODES, collectChunks, compilePattern, findAll, isSearchMode, resolveSlice } from './search.js'
 import { LOCAL_NAMESPACE, PROVIDER_OPERATIONS, createSessionProviderRegistry, splitNamespacedRef } from './providers.js'
 import { createZip, readZip } from './archive.js'
 import { createPauseGate } from './pause.js'
+import { boardKeyOf, createWorkspaceTaskBoard } from './workspace-tasks.js'
 import { createWaitHub, attachJobProvider, attachAgentWaitProvider } from './wait-hub.js'
 
 /** Cordis plugin name used by Loader diagnostics. */
@@ -113,7 +115,9 @@ const WRITE_TOOLS = Object.freeze([
   'session_stop',
   'session_cancel',
   'session_acquiesce_and_continue',
-  'session_jump_wait'
+  'session_jump_wait',
+  'workspace_team_task_create',
+  'workspace_team_task_update'
 ])
 
 /** Read-only tools; their approval prompt defaults to off. */
@@ -127,7 +131,9 @@ const READ_TOOLS = Object.freeze([
   'session_active',
   'session_last_step',
   'session_total_usage',
-  'session_wait'
+  'session_wait',
+  'workspace_team_task_get',
+  'workspace_team_task_list'
 ])
 
 /** Every tool the settings page can toggle. */
@@ -162,6 +168,7 @@ function loadConfigSchema() {
       wakeGraceMs: schema.number().default(DEFAULT_WAKE_GRACE_MS),
       maxListedSessions: schema.number().default(DEFAULT_LIST_LIMIT),
       maxChars: schema.number().default(DEFAULT_MAX_CHARS),
+      maxTasksPerBoard: schema.number().default(500),
       approvalSkips: schema.string().default(''),
       approvalForce: schema.string().default('')
     })
@@ -5200,6 +5207,333 @@ export function apply(ctx, config = {}) {
         events: replayed
       }
     }
+  })
+
+  // ── workspace_team_task_* (workspace-level task board) ──────────────────
+
+  const TASK_DOMAIN_NAME = 'session_utils_workspace_tasks'
+  let taskDomainPromise
+  const maxTasksPerBoard = Math.max(1, Math.floor(Number(config.maxTasksPerBoard) || 500))
+
+  /** Load one module from the DSH installation (zod, storage-domain). */
+  function loadInstallModule(specifier) {
+    const resolved = installRequire.resolve(specifier)
+    return import(pathToFileURL(resolved).href)
+  }
+
+  /** Open (once) the storage domain backing every workspace board. */
+  function openTaskDomain(storageDomain) {
+    if (taskDomainPromise !== undefined) return taskDomainPromise
+    taskDomainPromise = (async () => {
+      const { z } = await loadInstallModule('zod')
+      const { defineDomain } = await loadInstallModule('@deepseek-ai/dsh-storage-domain')
+      const taskSchema = z.object({
+        id: z.string().regex(/^wt-\d{6}$/),
+        boardKey: z.string().length(16),
+        boardPath: z.string(),
+        subject: z.string().min(1).max(200),
+        details: z.string().max(8000),
+        status: z.enum(['pending', 'in_progress', 'completed']),
+        ownerId: z.string().nullable(),
+        ownerTitle: z.string().nullable(),
+        blockedBy: z.array(z.string()).max(32),
+        writeScopes: z.array(z.string()).max(32),
+        revision: z.number().int().positive(),
+        createdAt: z.string(),
+        updatedAt: z.string(),
+        createdBy: z.string(),
+        updatedBy: z.string(),
+        deletedAt: z.string().nullable(),
+        deletedBy: z.string().nullable()
+      })
+      const metaSchema = z.object({ nextId: z.number().int().nonnegative() })
+      const domain = await storageDomain.open(defineDomain({
+        name: TASK_DOMAIN_NAME,
+        version: 1,
+        layout: 'per-record',
+        invalidRecords: 'backup-and-skip',
+        tables: { tasks: { valueSchema: taskSchema }, meta: { valueSchema: metaSchema } }
+      }))
+      return domain
+    })().catch((error) => {
+      taskDomainPromise = undefined
+      throw new Error(`TASK_STORE_UNAVAILABLE ${messageOf(error)}`)
+    })
+    return taskDomainPromise
+  }
+
+  /** Resolve one task board from the explicit workspace or the caller's cwd. */
+  async function resolveTaskBoard(input, caller) {
+    const explicit = input.workspace_id !== undefined || input.workspace !== undefined
+      ? await resolveWorkspaceArg(input)
+      : undefined
+    if ((input.workspace_id !== undefined || input.workspace !== undefined) && explicit === undefined) {
+      throw new Error('WORKSPACE_UNRESOLVED the requested workspace could not be resolved.')
+    }
+    const directory = explicit?.path ?? callerDir(caller)
+    const canonical = boardKeyOf(directory)
+    return {
+      ...canonical,
+      title: typeof explicit?.title === 'string' && explicit.title.length > 0 ? explicit.title : (directory.split(/[\\/]/).filter(Boolean).pop() ?? directory)
+    }
+  }
+
+  /** Session lookup used by claim/reassign owner snapshots. */
+  async function resolveTaskSession(sessionId) {
+    const live = ctx.sessions.get(sessionId)
+    let cwd = live?.header?.cwd
+    if (cwd === undefined) {
+      try {
+        const inspection = await inspectTarget(sessionId)
+        cwd = inspection.meta?.cwd
+      } catch {
+        return undefined
+      }
+    }
+    let title
+    try {
+      title = await sessionTitleOf(sessionId, live)
+    } catch {
+      title = undefined
+    }
+    return { cwd, ...(title === undefined ? {} : { title }) }
+  }
+
+  const TASK_VIEW_SCHEMA = {
+    type: 'object',
+    additionalProperties: false,
+    required: ['id', 'subject', 'details', 'status', 'blockedBy', 'ready', 'writeScopes', 'revision', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'],
+    properties: {
+      id: { type: 'string' },
+      subject: { type: 'string' },
+      details: { type: 'string' },
+      status: { type: 'string' },
+      owner: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['sessionId', 'title'],
+        properties: { sessionId: { type: 'string' }, title: { type: 'string' } }
+      },
+      blockedBy: { type: 'array', items: { type: 'string' } },
+      ready: { type: 'boolean' },
+      blockedReason: { type: 'string' },
+      writeScopes: { type: 'array', items: { type: 'string' } },
+      revision: { type: 'integer' },
+      createdAt: { type: 'string' },
+      updatedAt: { type: 'string' },
+      createdBy: { type: 'string' },
+      updatedBy: { type: 'string' },
+      scopeWarnings: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['taskId', 'scopes'],
+          properties: { taskId: { type: 'string' }, scopes: { type: 'array', items: { type: 'string' } } }
+        }
+      }
+    }
+  }
+  const TASK_WORKSPACE_SCHEMA = {
+    type: 'object',
+    additionalProperties: false,
+    required: ['key', 'path'],
+    properties: { key: { type: 'string' }, path: { type: 'string' }, title: { type: 'string' } }
+  }
+  ctx.inject(['storageDomain'], (taskScope) => {
+    const serviceFor = async () => createWorkspaceTaskBoard({
+      domain: await openTaskDomain(taskScope.storageDomain),
+      maxTasksPerBoard,
+      resolveSession: resolveTaskSession
+    })
+
+    registerTool(taskScope.tools, {
+      name: 'workspace_team_task_create',
+      description:
+        'Workspace-level task board (independent of the built-in team_task_* tools): create one unowned pending task shared by every Session whose cwd is this workspace. ' +
+        'Task text uses `details` because `description` is this plugin\'s audit parameter. Requires approval by default.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['subject', 'details'],
+        properties: {
+          subject: { type: 'string', description: 'Concise task title.' },
+          details: { type: 'string', description: 'Complete task details and acceptance criteria.' },
+          blocked_by: { type: 'array', items: { type: 'string' }, description: 'Task ids on this board that must complete first.' },
+          write_scopes: { type: 'array', items: { type: 'string' }, description: 'Advisory workspace-relative paths this task expects to modify.' },
+          workspace_id: WORKSPACE_ID_PARAM
+        }
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['ok', 'workspace', 'task'],
+          properties: { ok: { type: 'boolean' }, workspace: TASK_WORKSPACE_SCHEMA, task: TASK_VIEW_SCHEMA }
+        },
+        render: (_args, value) => jsonBlock(value),
+      },
+      timeoutMs: general.waitTimeoutMs + 60000,
+      async execute(args, exec) {
+        const input = args !== null && typeof args === 'object' ? args : {}
+        const caller = callerSession(exec, 'workspace_team_task_create')
+        const subject = typeof input.subject === 'string' ? input.subject.trim() : ''
+        const details = typeof input.details === 'string' ? input.details : ''
+        if (subject.length === 0 || subject.length > 200) throw new Error('subject must be 1-200 characters.')
+        if (details.length > 8000) throw new Error('details must be at most 8000 characters.')
+        const board = await resolveTaskBoard(input, caller)
+        await authorizeWrite(exec, 'workspace_team_task_create', `create task on ${board.path}`, {
+          en: `Create task "${subject}" on workspace ${board.path}?`,
+          zh: `在工作区 ${board.path} 上创建任务「${subject}」？`
+        })
+        const service = await serviceFor()
+        const task = await service.create(board, caller.id, { subject, details, blocked_by: input.blocked_by, write_scopes: input.write_scopes })
+        return { ok: true, workspace: { key: board.key, path: board.path, title: board.title }, task }
+      }
+    })
+
+    registerTool(taskScope.tools, {
+      name: 'workspace_team_task_get',
+      description: 'Read one task from the workspace-level task board. Read-only, no approval.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['task_id'],
+        properties: {
+          task_id: { type: 'string', description: 'Task id (wt-000001 form).' },
+          workspace_id: WORKSPACE_ID_PARAM
+        }
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['ok', 'workspace', 'task'],
+          properties: { ok: { type: 'boolean' }, workspace: TASK_WORKSPACE_SCHEMA, task: TASK_VIEW_SCHEMA }
+        },
+        render: (_args, value) => jsonBlock(value),
+      },
+      timeoutMs: 60000,
+      isConcurrencySafe: () => true,
+      async execute(args, exec) {
+        const input = args !== null && typeof args === 'object' ? args : {}
+        const caller = callerSession(exec, 'workspace_team_task_get')
+        await authorizeRead(exec, 'workspace_team_task_get')
+        const board = await resolveTaskBoard(input, caller)
+        const service = await serviceFor()
+        return { ok: true, workspace: { key: board.key, path: board.path, title: board.title }, task: service.get(board, typeof input.task_id === 'string' ? input.task_id.trim() : '') }
+      }
+    })
+
+    registerTool(taskScope.tools, {
+      name: 'workspace_team_task_list',
+      description: 'List tasks on the workspace-level board (id order, readiness, owner, revisions, write-scope warnings). Read-only, no approval.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          status: { type: 'string', enum: ['pending', 'in_progress', 'completed'], description: 'Exact status filter.' },
+          owner: { type: 'string', description: 'Owner Session id filter; cannot combine with unowned.' },
+          unowned: { type: 'boolean', description: 'Only tasks with no owner; cannot combine with owner.' },
+          ready: { type: 'boolean', description: 'Only ready tasks.' },
+          include_deleted: { type: 'boolean', description: 'Include tombstones, default false.' },
+          cursor: { type: 'string', description: 'Last task id of the previous page.' },
+          limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Page size, default 20.' },
+          workspace_id: WORKSPACE_ID_PARAM
+        }
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['ok', 'workspace', 'tasks', 'total', 'limit', 'nextCursor'],
+          properties: {
+            ok: { type: 'boolean' },
+            workspace: TASK_WORKSPACE_SCHEMA,
+            tasks: { type: 'array', items: TASK_VIEW_SCHEMA },
+            total: { type: 'integer' },
+            limit: { type: 'integer' },
+            nextCursor: { type: ['string', 'null'] }
+          }
+        },
+        render: (_args, value) => jsonBlock(value),
+      },
+      timeoutMs: 60000,
+      isConcurrencySafe: () => true,
+      async execute(args, exec) {
+        const input = args !== null && typeof args === 'object' ? args : {}
+        const caller = callerSession(exec, 'workspace_team_task_list')
+        await authorizeRead(exec, 'workspace_team_task_list')
+        const board = await resolveTaskBoard(input, caller)
+        const service = await serviceFor()
+        const page = service.list(board, input)
+        return { ok: true, workspace: { key: board.key, path: board.path, title: board.title }, ...page }
+      }
+    })
+
+    registerTool(taskScope.tools, {
+      name: 'workspace_team_task_update',
+      description: 'Compare-and-set one action on a workspace-level task (claim/release/complete/reopen/edit/set_dependencies/reassign/delete). ' +
+        '`expected_revision` is the CAS precondition. Write operation, asks by default.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['task_id', 'expected_revision', 'action'],
+        properties: {
+          task_id: { type: 'string', description: 'Task id.' },
+          expected_revision: { type: 'integer', minimum: 1, description: 'Revision from get/list.' },
+          action: {
+            type: 'string',
+            enum: ['claim', 'release', 'complete', 'reopen', 'edit', 'set_dependencies', 'reassign', 'delete'],
+            description: 'Task transition.'
+          },
+          subject: { type: 'string', description: 'Replacement title for edit.' },
+          details: { type: 'string', description: 'Replacement details for edit.' },
+          blocked_by: { type: 'array', items: { type: 'string' }, description: 'Complete blocker list for set_dependencies.' },
+          write_scopes: { type: 'array', items: { type: 'string' }, description: 'Replacement write scopes for edit.' },
+          owner: { type: 'string', description: 'Target Session id for reassign; omit to unassign.' },
+          workspace_id: WORKSPACE_ID_PARAM
+        }
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['ok', 'workspace', 'action', 'task'],
+          properties: {
+            ok: { type: 'boolean' },
+            workspace: TASK_WORKSPACE_SCHEMA,
+            action: { type: 'string' },
+            task: TASK_VIEW_SCHEMA
+          }
+        },
+        render: (_args, value) => jsonBlock(value),
+      },
+      timeoutMs: general.waitTimeoutMs + 60000,
+      async execute(args, exec) {
+        const input = args !== null && typeof args === 'object' ? args : {}
+        const caller = callerSession(exec, 'workspace_team_task_update')
+        const taskId = typeof input.task_id === 'string' ? input.task_id.trim() : ''
+        if (taskId.length === 0) throw new Error('task_id must not be empty.')
+        const board = await resolveTaskBoard(input, caller)
+        await authorizeWrite(exec, 'workspace_team_task_update', `update ${taskId} (${String(input.action)}) on ${board.path}`, {
+          en: `Apply "${String(input.action)}" to task ${taskId} on workspace ${board.path}?`,
+          zh: `在工作区 ${board.path} 上对任务 ${taskId} 执行「${String(input.action)}」？`
+        })
+        const service = await serviceFor()
+        const task = await service.update(board, caller.id, {
+          task_id: taskId,
+          expected_revision: input.expected_revision,
+          action: input.action,
+          subject: input.subject,
+          details: input.details,
+          blocked_by: input.blocked_by,
+          write_scopes: input.write_scopes,
+          owner: input.owner
+        })
+        return { ok: true, workspace: { key: board.key, path: board.path, title: board.title }, action: String(input.action), task }
+      }
+    })
   })
 
   // ── built-in provider ───────────────────────────────────────────────────

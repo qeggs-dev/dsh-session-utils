@@ -388,6 +388,21 @@ names the wrong Session`）。只改这一个字段，不动对话内容。
 - 权限没变化时直接返回 `changed=false`，不弹审批；
 - 目标正在运行时先等这一轮结束；不能修改调用方自己。
 
+## workspace_team_task_*
+
+工作区级共享任务板（与内置 `team_task_*` 完全独立，数据存在 DSH 的 `storageDomain`，不进仓库）：
+同一个工作区目录下的所有会话看到同一块板；任务以工作区规范化路径为键，workspace 注册被删除重建后任务仍在。
+
+| 工具 | 权限 | 说明 |
+|---|---|---|
+| `workspace_team_task_create` | 写（默认审批） | `subject` / `details`（`description` 已被本插件的审计参数占用）、`blocked_by`、`write_scopes` |
+| `workspace_team_task_get` | 只读 | 按 `task_id`（`wt-000001`）读取 |
+| `workspace_team_task_list` | 只读 | 按 `status` / `owner` / `unowned` / `ready` / `include_deleted` 过滤，`cursor` + `limit` 分页 |
+| `workspace_team_task_update` | 写（默认审批） | `expected_revision` 做 CAS；`action`：claim / release / complete / reopen / edit / set_dependencies / reassign / delete |
+
+- 认领需 `ready`（pending 且 blockers 全部完成）；完成需要 owner 或创建者；删除是墓碑，之后 get 报 `TASK_NOT_FOUND`、id 不复用；
+- 任务板总开关在 设置 → 会话工具 → 常规 的「启用工作区任务板」，关闭后四个工具返回 `TASK_DISABLED`。
+
 ## session_export
 
 把一个会话（header + 全部事件）打包成 zip 写到磁盘，供 `session_import` 还原。

@@ -33,6 +33,8 @@
 | 读 | `session_subagent_list` | 不审批 |
 | 读 | `session_search` | 不审批 |
 | 读 | `session_active` | 不审批 |
+| 读 | `workspace_team_task_get` | 不审批 |
+| 读 | `workspace_team_task_list` | 不审批 |
 | 读 | `session_wait` | 不审批 |
 | 写 | `session_create` | 每次审批 |
 | 写 | `session_send`（发给别人） | 每次审批 |
@@ -43,6 +45,8 @@
 | 写 | `session_fork` | 每次审批 |
 | 写 | `session_move` | 每次审批 |
 | 写 | `session_access` | 每次审批 |
+| 写 | `workspace_team_task_create` | 每次审批 |
+| 写 | `workspace_team_task_update` | 每次审批 |
 | 写 | `session_stop` | 每次审批 |
 | 写 | `session_cancel` | 每次审批 |
 | 写 | `session_export` | 每次审批 |

@@ -5217,11 +5217,22 @@ export function apply(ctx, config = {}) {
 
   /** Load one module from the DSH installation (zod, storage-domain). */
   function loadInstallModule(specifier) {
-    const installDir = process.env.DSH_INSTALL_DIR
-    const require = installDir !== undefined && installDir !== ''
-      ? createRequire(join(installDir, 'package.json'))
-      : createRequire(import.meta.url)
-    return import(pathToFileURL(require.resolve(specifier)).href)
+    const candidates = []
+    if (process.env.DSH_INSTALL_DIR !== undefined && process.env.DSH_INSTALL_DIR !== '') {
+      candidates.push(join(process.env.DSH_INSTALL_DIR, 'package.json'))
+    }
+    const resources = join(dirname(process.execPath), 'resources', 'app.asar')
+    candidates.push(join(resources, 'dsh', 'package.json'))
+    candidates.push(join(resources, 'package.json'))
+    for (const manifest of candidates) {
+      try {
+        const require = createRequire(manifest)
+        return import(pathToFileURL(require.resolve(specifier)).href)
+      } catch {
+        // Try the next installation layout.
+      }
+    }
+    throw new Error(`cannot resolve ${specifier} from the DSH installation`)
   }
 
   /** Open (once) the storage domain backing every workspace board. */

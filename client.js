@@ -1809,6 +1809,22 @@ window.__ModuleLoader__.load({
           label: () => t('section')
         }, (props) => h(SettingsPage, withT(props))))
 
+        // Settings navigation glyph: a Session branch — one trunk with a fork,
+        // matching what this plugin manipulates.
+        function SessionUtilsIcon() {
+          return h('svg', { viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': true },
+            h('circle', { cx: 3.6, cy: 3.4, r: 1.7, fill: 'none', stroke: 'currentColor', strokeWidth: 1.3 }),
+            h('circle', { cx: 3.6, cy: 12.6, r: 1.7, fill: 'none', stroke: 'currentColor', strokeWidth: 1.3 }),
+            h('circle', { cx: 12.4, cy: 5.4, r: 1.7, fill: 'none', stroke: 'currentColor', strokeWidth: 1.3 }),
+            h('path', { d: 'M3.6 5.1v5.8', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' }),
+            h('path', { d: 'M5.2 4.6c1.7 2.2 4.1 1.3 5.6 1', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', fill: 'none' }))
+        }
+
+        ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+          name: 'settings.section.icon',
+          id: 'session-utils'
+        }, SessionUtilsIcon))
+
         // Grand token total, ported from `@local/dsh-usage-total`. Its detail
         // level lives in the Chat plugin's settings namespace, so registration
         // waits for `configForms` rather than reading it once during apply: a

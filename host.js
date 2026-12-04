@@ -5309,7 +5309,7 @@ export function apply(ctx, config = {}) {
       details: { type: 'string' },
       status: { type: 'string' },
       owner: {
-        anyOf: [
+        oneOf: [
           { type: 'null' },
           {
             type: 'object',
@@ -5463,7 +5463,7 @@ export function apply(ctx, config = {}) {
             tasks: { type: 'array', items: TASK_VIEW_SCHEMA },
             total: { type: 'integer' },
             limit: { type: 'integer' },
-            nextCursor: { anyOf: [{ type: 'string' }, { type: 'null' }] }
+            nextCursor: { oneOf: [{ type: 'string' }, { type: 'null' }] }
           }
         },
         render: (_args, value) => jsonBlock(value),

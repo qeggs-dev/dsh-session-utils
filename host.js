@@ -5309,10 +5309,15 @@ export function apply(ctx, config = {}) {
       details: { type: 'string' },
       status: { type: 'string' },
       owner: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['sessionId', 'title'],
-        properties: { sessionId: { type: 'string' }, title: { type: 'string' } }
+        anyOf: [
+          { type: 'null' },
+          {
+            type: 'object',
+            additionalProperties: false,
+            required: ['sessionId', 'title'],
+            properties: { sessionId: { type: 'string' }, title: { type: 'string' } }
+          }
+        ]
       },
       blockedBy: { type: 'array', items: { type: 'string' } },
       ready: { type: 'boolean' },
@@ -5458,7 +5463,7 @@ export function apply(ctx, config = {}) {
             tasks: { type: 'array', items: TASK_VIEW_SCHEMA },
             total: { type: 'integer' },
             limit: { type: 'integer' },
-            nextCursor: { type: ['string', 'null'] }
+            nextCursor: { anyOf: [{ type: 'string' }, { type: 'null' }] }
           }
         },
         render: (_args, value) => jsonBlock(value),

@@ -552,16 +552,16 @@ window.__ModuleLoader__.load({
                   style: {
                     flex: '0 0 auto',
                     minWidth: 46,
-                    height: 24,
-                    padding: '0 10px',
-                    border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))',
-                    background: 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.12))',
+                    height: 28,
+                    padding: '0 12px',
+                    border: '1px solid var(--dsw-alias-border-l1)',
+                    background: 'var(--dsw-alias-bg-layer-2)',
                     color: on
-                      ? 'var(--dsw-alias-state-success-primary)'
+                      ? 'var(--dsw-alias-label-primary)'
                       : 'var(--dsw-alias-label-secondary)',
                     borderRadius: 8,
                     font: 'inherit',
-                    fontSize: 12,
+                    fontSize: 12.5,
                     cursor: 'pointer'
                   }
                 },

@@ -114,6 +114,8 @@ window.__ModuleLoader__.load({
       providers: '提供方',
       about: '关于',
       generalHint: '这些值可以直接修改，保存后立即生效，并持久化到当前 profile 的 session-utils.json。',
+      switchOn: '开',
+      switchOff: '关',
       allowCrossWorkspace: '允许跨工作区操作（allowCrossWorkspace）',
       markSender: '发送消息时加「[来自会话 …]」前缀（markSender）',
       waitTimeout: '隐式等待上限 ms（waitTimeoutMs）',
@@ -149,6 +151,8 @@ window.__ModuleLoader__.load({
       providers: 'Providers',
       about: 'About',
       generalHint: 'These values apply immediately when saved and persist in this profile\'s session-utils.json.',
+      switchOn: 'On',
+      switchOff: 'Off',
       allowCrossWorkspace: 'Allow operations across workspaces (allowCrossWorkspace)',
       markSender: 'Prefix sent messages with "[from session …]" (markSender)',
       waitTimeout: 'Implicit wait cap in ms (waitTimeoutMs)',
@@ -530,7 +534,7 @@ window.__ModuleLoader__.load({
               style: inputStyle
             })
           )
-          // A switch, matching the other configuration rows: button + aria-checked.
+          // Reuse the page's standard button styling for the boolean toggle.
           const switchField = (key, label) => {
             const on = state.general[key] === true
             return h(
@@ -547,32 +551,21 @@ window.__ModuleLoader__.load({
                   onClick: () => patchGeneral({ [key]: !on }),
                   style: {
                     flex: '0 0 auto',
-                    position: 'relative',
-                    width: 34,
-                    height: 18,
-                    padding: 0,
-                    border: 'none',
-                    borderRadius: 9,
-                    background: on
-                      ? 'var(--dsw-alias-state-success-primary, #2e9e5b)'
-                      : 'var(--dsw-alias-border-l2, rgba(127,127,127,0.42))',
-                    cursor: 'pointer',
-                    transition: 'background 120ms'
+                    minWidth: 46,
+                    height: 24,
+                    padding: '0 10px',
+                    border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))',
+                    background: 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.12))',
+                    color: on
+                      ? 'var(--dsw-alias-state-success-primary)'
+                      : 'var(--dsw-alias-label-secondary)',
+                    borderRadius: 8,
+                    font: 'inherit',
+                    fontSize: 12,
+                    cursor: 'pointer'
                   }
                 },
-                h('span', {
-                  style: {
-                    position: 'absolute',
-                    top: 2,
-                    left: on ? 18 : 2,
-                    width: 14,
-                    height: 14,
-                    borderRadius: 7,
-                    background: '#fff',
-                    boxShadow: '0 1px 2px rgba(0,0,0,0.25)',
-                    transition: 'left 120ms'
-                  }
-                })
+                on ? t('switchOn') : t('switchOff')
               ),
               h('span', { style: { flex: 1, fontSize: 12.5 } }, label)
             )

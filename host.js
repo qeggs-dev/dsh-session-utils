@@ -34,7 +34,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { availableParallelism } from 'node:os'
+import { availableParallelism, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
@@ -5546,7 +5546,7 @@ export function apply(ctx, config = {}) {
     })
   } catch (error) {
     try {
-      writeFileSync(join(process.env.TEMP ?? '.', 'session-utils-task-error.txt'), String(error?.stack ?? error))
+      writeFileSync(join(tmpdir(), 'session-utils-task-error.txt'), String(error?.stack ?? error))
     } catch {}
   }
 

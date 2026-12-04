@@ -697,7 +697,7 @@ window.__ModuleLoader__.load({
           { style: { display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 12 } },
           h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, t('permissionsHint')),
           state.approval.map((tool) => h(
-            'label',
+            'div',
             {
               key: tool.name,
               style: {
@@ -706,15 +706,20 @@ window.__ModuleLoader__.load({
                 gap: 10,
                 padding: '9px 12px',
                 border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))',
-                borderRadius: 10,
-                cursor: 'pointer'
+                borderRadius: 10
               }
             },
-            h('input', {
-              type: 'checkbox',
-              checked: tool.approval !== false,
-              onChange: () => toggle(tool.name)
-            }),
+            OfficialSwitch !== undefined
+              ? h(OfficialSwitch, {
+                  checked: tool.approval !== false,
+                  label: tool.name,
+                  onChange: () => toggle(tool.name)
+                })
+              : h('input', {
+                  type: 'checkbox',
+                  checked: tool.approval !== false,
+                  onChange: () => toggle(tool.name)
+                }),
             h('span', { style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12.5, flex: 1 } }, tool.name),
             h('span', { style: { fontSize: 11.5, color: 'var(--dsw-alias-label-secondary)' } },
               tool.approval === false ? 'off' : 'ask')

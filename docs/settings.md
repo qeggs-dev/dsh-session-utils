@@ -14,6 +14,7 @@
 | `wakeGraceMs` | 2000 | 0–30000 ms；`session_wait` 等刚 send 的会话醒来的宽限 |
 | `maxListedSessions` | 30 | 1–100；`session_list` 默认返回行数 |
 | `maxChars` | 12000 | ≥1；`session_wait` 结果的字符预算 |
+| `workspaceTasksEnabled` | true | 布尔；工作区任务板总开关（关闭后 `workspace_team_task_*` 返回 `TASK_DISABLED`，数据保留） |
 
 这些值同时也是插件行 `config` 的默认值；`config` 只在没有保存过设置文件时生效。
 ## 权限

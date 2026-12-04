@@ -169,6 +169,7 @@ function loadConfigSchema() {
       maxListedSessions: schema.number().default(DEFAULT_LIST_LIMIT),
       maxChars: schema.number().default(DEFAULT_MAX_CHARS),
       maxTasksPerBoard: schema.number().default(500),
+      workspaceTasksEnabled: schema.boolean().default(true),
       approvalSkips: schema.string().default(''),
       approvalForce: schema.string().default('')
     })
@@ -417,7 +418,8 @@ export function apply(ctx, config = {}) {
     waitTimeoutMs: clampMs(config.waitTimeoutMs, DEFAULT_WAIT_MS, MIN_WAIT_MS, MAX_WAIT_MS),
     wakeGraceMs: clampMs(config.wakeGraceMs, DEFAULT_WAKE_GRACE_MS, 0, 30000),
     maxListedSessions: Math.min(positiveInteger(config.maxListedSessions, DEFAULT_LIST_LIMIT), MAX_LIST_LIMIT),
-    maxChars: positiveInteger(config.maxChars, DEFAULT_MAX_CHARS)
+    maxChars: positiveInteger(config.maxChars, DEFAULT_MAX_CHARS),
+    workspaceTasksEnabled: config.workspaceTasksEnabled !== false
   }
 
 
@@ -441,6 +443,9 @@ export function apply(ctx, config = {}) {
     }
     if (patch.maxChars !== undefined) {
       general.maxChars = positiveInteger(patch.maxChars, DEFAULT_MAX_CHARS)
+    }
+    if (typeof patch.workspaceTasksEnabled === 'boolean') {
+      general.workspaceTasksEnabled = patch.workspaceTasksEnabled
     }
   }
 
@@ -5400,6 +5405,7 @@ export function apply(ctx, config = {}) {
       timeoutMs: general.waitTimeoutMs + 60000,
       async execute(args, exec) {
         const input = args !== null && typeof args === 'object' ? args : {}
+        if (general.workspaceTasksEnabled !== true) throw new Error('TASK_DISABLED the workspace task board is disabled in Settings > Session Utils > General.')
         const caller = callerSession(exec, 'workspace_team_task_create')
         const subject = typeof input.subject === 'string' ? input.subject.trim() : ''
         const details = typeof input.details === 'string' ? input.details : ''
@@ -5441,6 +5447,7 @@ export function apply(ctx, config = {}) {
       isConcurrencySafe: () => true,
       async execute(args, exec) {
         const input = args !== null && typeof args === 'object' ? args : {}
+        if (general.workspaceTasksEnabled !== true) throw new Error('TASK_DISABLED the workspace task board is disabled in Settings > Session Utils > General.')
         const caller = callerSession(exec, 'workspace_team_task_get')
         await authorizeRead(exec, 'workspace_team_task_get')
         const board = await resolveTaskBoard(input, caller)
@@ -5486,6 +5493,7 @@ export function apply(ctx, config = {}) {
       isConcurrencySafe: () => true,
       async execute(args, exec) {
         const input = args !== null && typeof args === 'object' ? args : {}
+        if (general.workspaceTasksEnabled !== true) throw new Error('TASK_DISABLED the workspace task board is disabled in Settings > Session Utils > General.')
         const caller = callerSession(exec, 'workspace_team_task_list')
         await authorizeRead(exec, 'workspace_team_task_list')
         const board = await resolveTaskBoard(input, caller)
@@ -5536,6 +5544,7 @@ export function apply(ctx, config = {}) {
       timeoutMs: general.waitTimeoutMs + 60000,
       async execute(args, exec) {
         const input = args !== null && typeof args === 'object' ? args : {}
+        if (general.workspaceTasksEnabled !== true) throw new Error('TASK_DISABLED the workspace task board is disabled in Settings > Session Utils > General.')
         const caller = callerSession(exec, 'workspace_team_task_update')
         const taskId = typeof input.task_id === 'string' ? input.task_id.trim() : ''
         if (taskId.length === 0) throw new Error('task_id must not be empty.')

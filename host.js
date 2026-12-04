@@ -5340,14 +5340,19 @@ export function apply(ctx, config = {}) {
     required: ['key', 'path'],
     properties: { key: { type: 'string' }, path: { type: 'string' }, title: { type: 'string' } }
   }
-  ctx.inject(['storageDomain'], (taskScope) => {
+  {
+    const requireStorageDomain = () => {
+      const storageDomain = ctx.get('storageDomain')
+      if (storageDomain === undefined) throw new Error('TASK_STORE_UNAVAILABLE the storageDomain service is not mounted.')
+      return storageDomain
+    }
     const serviceFor = async () => createWorkspaceTaskBoard({
-      domain: await openTaskDomain(taskScope.storageDomain),
+      domain: await openTaskDomain(requireStorageDomain()),
       maxTasksPerBoard,
       resolveSession: resolveTaskSession
     })
 
-    registerTool(taskScope.tools, {
+    registerTool(ctx.tools, {
       name: 'workspace_team_task_create',
       description:
         'Workspace-level task board (independent of the built-in team_task_* tools): create one unowned pending task shared by every Session whose cwd is this workspace. ' +
@@ -5392,7 +5397,7 @@ export function apply(ctx, config = {}) {
       }
     })
 
-    registerTool(taskScope.tools, {
+    registerTool(ctx.tools, {
       name: 'workspace_team_task_get',
       description: 'Read one task from the workspace-level task board. Read-only, no approval.',
       parameters: {
@@ -5425,7 +5430,7 @@ export function apply(ctx, config = {}) {
       }
     })
 
-    registerTool(taskScope.tools, {
+    registerTool(ctx.tools, {
       name: 'workspace_team_task_list',
       description: 'List tasks on the workspace-level board (id order, readiness, owner, revisions, write-scope warnings). Read-only, no approval.',
       parameters: {
@@ -5471,7 +5476,7 @@ export function apply(ctx, config = {}) {
       }
     })
 
-    registerTool(taskScope.tools, {
+    registerTool(ctx.tools, {
       name: 'workspace_team_task_update',
       description: 'Compare-and-set one action on a workspace-level task (claim/release/complete/reopen/edit/set_dependencies/reassign/delete). ' +
         '`expected_revision` is the CAS precondition. Write operation, asks by default.',
@@ -5534,7 +5539,7 @@ export function apply(ctx, config = {}) {
         return { ok: true, workspace: { key: board.key, path: board.path, title: board.title }, action: String(input.action), task }
       }
     })
-  })
+  }
 
   // ── built-in provider ───────────────────────────────────────────────────
 

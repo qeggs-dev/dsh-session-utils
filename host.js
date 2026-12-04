@@ -5345,7 +5345,7 @@ export function apply(ctx, config = {}) {
     required: ['key', 'path'],
     properties: { key: { type: 'string' }, path: { type: 'string' }, title: { type: 'string' } }
   }
-  {
+  try {
     const requireStorageDomain = () => {
       const storageDomain = ctx.get('storageDomain')
       if (storageDomain === undefined) throw new Error('TASK_STORE_UNAVAILABLE the storageDomain service is not mounted.')
@@ -5544,6 +5544,10 @@ export function apply(ctx, config = {}) {
         return { ok: true, workspace: { key: board.key, path: board.path, title: board.title }, action: String(input.action), task }
       }
     })
+  } catch (error) {
+    try {
+      writeFileSync(join(process.env.TEMP ?? '.', 'session-utils-task-error.txt'), String(error?.stack ?? error))
+    } catch {}
   }
 
   // ── built-in provider ───────────────────────────────────────────────────

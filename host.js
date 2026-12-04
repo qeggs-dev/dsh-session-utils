@@ -5217,8 +5217,11 @@ export function apply(ctx, config = {}) {
 
   /** Load one module from the DSH installation (zod, storage-domain). */
   function loadInstallModule(specifier) {
-    const resolved = installRequire.resolve(specifier)
-    return import(pathToFileURL(resolved).href)
+    const installDir = process.env.DSH_INSTALL_DIR
+    const require = installDir !== undefined && installDir !== ''
+      ? createRequire(join(installDir, 'package.json'))
+      : createRequire(import.meta.url)
+    return import(pathToFileURL(require.resolve(specifier)).href)
   }
 
   /** Open (once) the storage domain backing every workspace board. */

@@ -13,6 +13,18 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
 
+    // The official settings switch, when this deployment provides it; otherwise
+    // the General tab falls back to a plain button-styled toggle.
+    let OfficialSwitch
+    try {
+      const primitives = require('@deepseek-ai/dsh-client-ui-primitives')
+      if (primitives !== null && typeof primitives === 'object' && typeof primitives.Switch === 'function') {
+        OfficialSwitch = primitives.Switch
+      }
+    } catch {
+      // No shared primitives module: keep the fallback.
+    }
+
     const FALLBACK = {
       button: 'Session ID',
       copy: 'Copy session ID',
@@ -534,9 +546,22 @@ window.__ModuleLoader__.load({
               style: inputStyle
             })
           )
-          // Reuse the page's standard button styling for the boolean toggle.
+          // Prefer the official primitives Switch (the one the built-in settings
+          // pages use); fall back to the page's button styling when unavailable.
           const switchField = (key, label) => {
             const on = state.general[key] === true
+            if (OfficialSwitch !== undefined) {
+              return h(
+                'div',
+                { style: { ...rowStyle, cursor: 'default' } },
+                h(OfficialSwitch, {
+                  checked: on,
+                  label,
+                  onChange: (next) => patchGeneral({ [key]: next === true })
+                }),
+                h('span', { style: { flex: 1, fontSize: 12.5 } }, label)
+              )
+            }
             return h(
               'div',
               { style: { ...rowStyle, cursor: 'default' } },

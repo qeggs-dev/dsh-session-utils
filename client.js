@@ -530,23 +530,60 @@ window.__ModuleLoader__.load({
               style: inputStyle
             })
           )
-          const checkboxField = (key, label) => h(
-            'label',
-            { style: rowStyle },
-            h('input', {
-              type: 'checkbox',
-              checked: state.general[key] === true,
-              onChange: () => patchGeneral({ [key]: state.general[key] !== true })
-            }),
-            h('span', { style: { fontSize: 12.5 } }, label)
-          )
+          // A switch, matching the other configuration rows: button + aria-checked.
+          const switchField = (key, label) => {
+            const on = state.general[key] === true
+            return h(
+              'div',
+              { style: { ...rowStyle, cursor: 'default' } },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  role: 'switch',
+                  'aria-checked': on ? 'true' : 'false',
+                  'aria-label': label,
+                  title: label,
+                  onClick: () => patchGeneral({ [key]: !on }),
+                  style: {
+                    flex: '0 0 auto',
+                    position: 'relative',
+                    width: 34,
+                    height: 18,
+                    padding: 0,
+                    border: 'none',
+                    borderRadius: 9,
+                    background: on
+                      ? 'var(--dsw-alias-state-success-primary, #2e9e5b)'
+                      : 'var(--dsw-alias-border-l2, rgba(127,127,127,0.42))',
+                    cursor: 'pointer',
+                    transition: 'background 120ms'
+                  }
+                },
+                h('span', {
+                  style: {
+                    position: 'absolute',
+                    top: 2,
+                    left: on ? 18 : 2,
+                    width: 14,
+                    height: 14,
+                    borderRadius: 7,
+                    background: '#fff',
+                    boxShadow: '0 1px 2px rgba(0,0,0,0.25)',
+                    transition: 'left 120ms'
+                  }
+                })
+              ),
+              h('span', { style: { flex: 1, fontSize: 12.5 } }, label)
+            )
+          }
           return h(
             'div',
             { style: { display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 12 } },
             h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, t('generalHint')),
-            checkboxField('allowCrossWorkspace', t('allowCrossWorkspace')),
-            checkboxField('markSender', t('markSender')),
-            checkboxField('workspaceTasksEnabled', t('workspaceTasks')),
+            switchField('allowCrossWorkspace', t('allowCrossWorkspace')),
+            switchField('markSender', t('markSender')),
+            switchField('workspaceTasksEnabled', t('workspaceTasks')),
             numberField('maxTasksPerBoard', t('maxTasksPerBoard'), 1, 5000, 10),
             numberField('maxSearchScan', t('maxSearchScan'), 0, 20000, 100),
             numberField('maxUsageSessions', t('maxUsageSessions'), 1, 1000, 10),

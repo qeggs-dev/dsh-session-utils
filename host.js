@@ -170,6 +170,8 @@ function loadConfigSchema() {
       maxChars: schema.number().default(DEFAULT_MAX_CHARS),
       maxTasksPerBoard: schema.number().default(500),
       workspaceTasksEnabled: schema.boolean().default(true),
+      maxSearchScan: schema.number().default(DEFAULT_SCAN_BUDGET),
+      maxUsageSessions: schema.number().default(200),
       approvalSkips: schema.string().default(''),
       approvalForce: schema.string().default('')
     })
@@ -419,7 +421,10 @@ export function apply(ctx, config = {}) {
     wakeGraceMs: clampMs(config.wakeGraceMs, DEFAULT_WAKE_GRACE_MS, 0, 30000),
     maxListedSessions: Math.min(positiveInteger(config.maxListedSessions, DEFAULT_LIST_LIMIT), MAX_LIST_LIMIT),
     maxChars: positiveInteger(config.maxChars, DEFAULT_MAX_CHARS),
-    workspaceTasksEnabled: config.workspaceTasksEnabled !== false
+    maxTasksPerBoard: Math.max(1, Math.floor(Number(config.maxTasksPerBoard) || 500)),
+    workspaceTasksEnabled: config.workspaceTasksEnabled !== false,
+    maxSearchScan: Math.max(0, Math.floor(Number(config.maxSearchScan) || DEFAULT_SCAN_BUDGET)),
+    maxUsageSessions: Math.max(1, Math.floor(Number(config.maxUsageSessions) || 200))
   }
 
 
@@ -446,6 +451,15 @@ export function apply(ctx, config = {}) {
     }
     if (typeof patch.workspaceTasksEnabled === 'boolean') {
       general.workspaceTasksEnabled = patch.workspaceTasksEnabled
+    }
+    if (patch.maxSearchScan !== undefined) {
+      general.maxSearchScan = Math.max(0, Math.floor(Number(patch.maxSearchScan) || 0))
+    }
+    if (patch.maxUsageSessions !== undefined) {
+      general.maxUsageSessions = Math.max(1, Math.floor(Number(patch.maxUsageSessions) || 1))
+    }
+    if (patch.maxTasksPerBoard !== undefined) {
+      general.maxTasksPerBoard = Math.max(1, Math.floor(Number(patch.maxTasksPerBoard) || 1))
     }
   }
 
@@ -2800,7 +2814,7 @@ export function apply(ctx, config = {}) {
       }
       const targetSummary = byId.get(targetId)
       const mode = targetSummary?.origin === 'subagent' || targetRef.subagent ? 'subagent' : 'root'
-      const MAX = 200
+      const MAX = general.maxUsageSessions
       const ids = []
       const queue = [targetId]
       const seen = new Set()
@@ -3161,7 +3175,7 @@ export function apply(ctx, config = {}) {
       const maxSessions = Math.min(positiveInteger(input.max_sessions, DEFAULT_SCAN_SESSIONS), MAX_SCAN_SESSIONS)
       const maxScan = input.max_scan === 0
         ? 0
-        : Math.min(positiveInteger(input.max_scan, DEFAULT_SCAN_BUDGET), MAX_COLLECTED_MATCHES)
+        : Math.min(positiveInteger(input.max_scan, general.maxSearchScan), MAX_COLLECTED_MATCHES)
       const budget = maxScan === 0 ? Infinity : maxScan
       const sessionCap = budget === Infinity ? MAX_COLLECTED_MATCHES : Math.min(budget, MAX_COLLECTED_MATCHES)
       const archived = archivedSet()
@@ -5218,7 +5232,7 @@ export function apply(ctx, config = {}) {
 
   const TASK_DOMAIN_NAME = 'session_utils_workspace_tasks'
   let taskDomainPromise
-  const maxTasksPerBoard = Math.max(1, Math.floor(Number(config.maxTasksPerBoard) || 500))
+
 
   /** Load one module from the DSH installation (zod, storage-domain). */
   function loadInstallModule(specifier) {
@@ -5372,7 +5386,7 @@ export function apply(ctx, config = {}) {
     }
     const serviceFor = async () => createWorkspaceTaskBoard({
       domain: await openTaskDomain(requireStorageDomain()),
-      maxTasksPerBoard,
+      maxTasksPerBoard: general.maxTasksPerBoard,
       resolveSession: resolveTaskSession
     })
 

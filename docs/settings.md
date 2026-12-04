@@ -15,6 +15,9 @@
 | `maxListedSessions` | 30 | 1–100；`session_list` 默认返回行数 |
 | `maxChars` | 12000 | ≥1；`session_wait` 结果的字符预算 |
 | `workspaceTasksEnabled` | true | 布尔；工作区任务板总开关（关闭后 `workspace_team_task_*` 返回 `TASK_DISABLED`，数据保留） |
+| `maxTasksPerBoard` | 500 | 1–5000；单块工作区任务板上限 |
+| `maxSearchScan` | 500 | 0–20000；`session_search` 的默认扫描预算（0 = 不限） |
+| `maxUsageSessions` | 200 | 1–1000；`session_total_usage` 最多统计的会话数 |
 
 这些值同时也是插件行 `config` 的默认值；`config` 只在没有保存过设置文件时生效。
 ## 权限

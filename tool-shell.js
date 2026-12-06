@@ -124,6 +124,20 @@ export function createToolShell({ isEnabled, deliver, now }) {
     active.set(entry.callId, entry)
     let body
     try {
+      // The pipeline freezes the execution object when the synthetic result commits.
+      // Turn `signal` into an accessor so the still-running body's timeout wrapper
+      // can restore its own signal after that freeze instead of throwing.
+      try {
+        let stored = exec.signal
+        Object.defineProperty(exec, 'signal', {
+          configurable: true,
+          enumerable: true,
+          get: () => stored,
+          set: (value) => { stored = value }
+        })
+      } catch {
+        // A non-configurable execution keeps its original data property.
+      }
       body = Promise.resolve(next())
     } catch (error) {
       active.delete(entry.callId)

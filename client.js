@@ -1132,17 +1132,28 @@ window.__ModuleLoader__.load({
       const compactRef = React.useRef(false)
       compactRef.current = compact
       React.useEffect(() => {
-        const container = groupRef.current?.parentElement
-        if (!container || typeof ResizeObserver !== 'function') return undefined
+        let container = groupRef.current?.parentElement
+        while (container !== null && container !== undefined && container.clientWidth === 0 && container.parentElement) {
+          container = container.parentElement
+        }
+        if (container === null || container === undefined) return undefined
+        const measure = () => (container.clientWidth > 0 ? container.clientWidth : window.innerWidth)
         const update = () => {
-          const width = container.clientWidth
-          const next = compactRef.current ? width < 430 : width < 380
+          const width = measure()
+          const next = compactRef.current ? width > 392 : width < 380
           if (next !== compactRef.current) setCompact(next)
         }
         update()
-        const observer = new ResizeObserver(update)
-        observer.observe(container)
-        return () => observer.disconnect()
+        window.addEventListener('resize', update)
+        let observer
+        if (typeof ResizeObserver === 'function') {
+          observer = new ResizeObserver(update)
+          observer.observe(container)
+        }
+        return () => {
+          window.removeEventListener('resize', update)
+          if (observer !== undefined) observer.disconnect()
+        }
       }, [])
 
       React.useEffect(() => {

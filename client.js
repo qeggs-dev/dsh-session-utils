@@ -111,6 +111,7 @@ window.__ModuleLoader__.load({
     const WAIT_STATE_URL = '/session-utils/api/wait/state'
     const WAIT_CANCEL_URL = '/session-utils/api/wait/cancel'
     const WAIT_BACKGROUND_URL = '/session-utils/api/wait/background'
+    const TOOL_BACKGROUND_URL = '/session-utils/api/tool/background'
     const CONTINUE_TRIGGER_URL = '/session-utils/api/continue/trigger'
 
     /**
@@ -136,6 +137,7 @@ window.__ModuleLoader__.load({
       maxListed: 'session_list 默认行数（maxListedSessions）',
       maxChars: 'session_wait 字符预算（maxChars）',
       workspaceTasks: '启用工作区任务板（workspaceTasksEnabled）',
+      toolShell: '工具调用中间层（可关闭，关闭后恢复普通调用）',
       maxTasksPerBoard: '工作区任务板上限（maxTasksPerBoard）',
       maxSearchScan: '搜索扫描预算默认值（maxSearchScan）',
       maxUsageSessions: '用量统计会话上限（maxUsageSessions）',
@@ -173,6 +175,7 @@ window.__ModuleLoader__.load({
       maxListed: 'Default session_list rows (maxListedSessions)',
       maxChars: 'session_wait character budget (maxChars)',
       workspaceTasks: 'Enable the workspace task board (workspaceTasksEnabled)',
+      toolShell: 'Tool-call shell (turn off to restore ordinary calls)',
       maxTasksPerBoard: 'Workspace task board cap (maxTasksPerBoard)',
       maxSearchScan: 'Default search scan budget (maxSearchScan)',
       maxUsageSessions: 'Usage total session cap (maxUsageSessions)',
@@ -262,7 +265,8 @@ window.__ModuleLoader__.load({
       'wait.background.label': '转后台',
       'wait.background.busy': '正在转',
       'wait.background.failed': '转后台失败',
-      'wait.background.hint': '把这个等待转成伪后台任务，让这一轮继续跑；结束后结果会作为消息送回'
+      'wait.background.hint': '把这个等待转成伪后台任务，让这一轮继续跑；结束后结果会作为消息送回',
+      'wait.background.toolHint': '把当前工具调用转到后台，让这一轮继续；结果会作为消息送回'
     }
 
     const WAIT_EN = {
@@ -274,7 +278,8 @@ window.__ModuleLoader__.load({
       'wait.background.label': 'Background',
       'wait.background.busy': 'Moving',
       'wait.background.failed': 'Failed',
-      'wait.background.hint': 'Move this wait to a pseudo-background task and let the turn continue; the result arrives as a message'
+      'wait.background.hint': 'Move this wait to a pseudo-background task and let the turn continue; the result arrives as a message',
+      'wait.background.toolHint': 'Move the running tool call to the background and let the turn continue; its result arrives as a message'
     }
 
     /** The dock's grand token total, ported from `@local/dsh-usage-total`. */
@@ -611,6 +616,7 @@ window.__ModuleLoader__.load({
             switchField('allowCrossWorkspace', t('allowCrossWorkspace')),
             switchField('markSender', t('markSender')),
             switchField('workspaceTasksEnabled', t('workspaceTasks')),
+            switchField('toolShellEnabled', t('toolShell')),
             numberField('maxTasksPerBoard', t('maxTasksPerBoard'), 1, 5000, 10),
             numberField('maxSearchScan', t('maxSearchScan'), 0, 20000, 100),
             numberField('maxUsageSessions', t('maxUsageSessions'), 1, 1000, 10),
@@ -1325,6 +1331,8 @@ window.__ModuleLoader__.load({
       const t = typeof props.t === 'function' ? props.t : fallbackTranslate
       const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
       const [waits, setWaits] = React.useState([])
+      const [tool, setTool] = React.useState(null)
+      const [shellEnabled, setShellEnabled] = React.useState(true)
       const [phase, setPhase] = React.useState('idle')
 
       React.useEffect(() => {
@@ -1335,6 +1343,8 @@ window.__ModuleLoader__.load({
           apiGet(`${WAIT_STATE_URL}?session=${encodeURIComponent(sessionId)}`).then((payload) => {
             if (!alive) return
             setWaits(Array.isArray(payload?.waits) ? payload.waits : [])
+            setTool(payload?.runningTool ?? null)
+            setShellEnabled(payload?.shellEnabled !== false)
           }, () => {
             if (!alive) return
             // No Host endpoint (package half not composed): stay invisible
@@ -1352,10 +1362,14 @@ window.__ModuleLoader__.load({
       }, [sessionId])
 
       const count = waits.length
-      if (count === 0) return null
+      const showTool = tool !== null && shellEnabled === true
+      if (count === 0 && !showTool) return null
 
       const busy = phase === 'busy'
-      const hint = count === 1
+      const toolOnly = count === 0
+      const hint = toolOnly
+        ? t('wait.background.toolHint')
+        : count === 1
         ? t('wait.button.hint')
         : interpolate(t('wait.button.hintMany'), { count })
 
@@ -1380,12 +1394,15 @@ window.__ModuleLoader__.load({
       const onBackground = () => {
         if (busy) return
         setPhase('busy')
-        apiPost(WAIT_BACKGROUND_URL, { sessionId })
+        const targetUrl = toolOnly ? TOOL_BACKGROUND_URL : WAIT_BACKGROUND_URL
+        const targetBody = toolOnly ? { sessionId, callId: tool.callId } : { sessionId }
+        apiPost(targetUrl, targetBody)
           .then((payload) => {
             if (payload?.ok !== true) {
               throw new Error(typeof payload?.error === 'string' ? payload.error : 'background request was refused')
             }
             setWaits([])
+            setTool(null)
             setPhase('idle')
           })
           .catch((error) => {
@@ -1405,7 +1422,7 @@ window.__ModuleLoader__.load({
           'aria-label': hint,
           title: hint
         },
-          h('button', {
+          count === 0 ? null : h('button', {
             type: 'button',
             className: 'session-utils-wait-button',
             disabled: busy,
@@ -1419,8 +1436,8 @@ window.__ModuleLoader__.load({
             type: 'button',
             className: 'session-utils-wait-button session-utils-wait-background',
             disabled: busy,
-            'aria-label': t('wait.background.hint'),
-            title: t('wait.background.hint'),
+            'aria-label': toolOnly ? t('wait.background.toolHint') : t('wait.background.hint'),
+            title: toolOnly ? t('wait.background.toolHint') : t('wait.background.hint'),
             onClick: onBackground
           },
             h(BackgroundIcon, { className: 'session-utils-wait-icon' }),

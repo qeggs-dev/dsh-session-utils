@@ -1,6 +1,6 @@
 {
   "name": "@qeggs-dev/dsh-session-utils",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "type": "module",
   "description": "Git-like Session operations for Agents: list, inspect, create, send to, wait for, fork, archive, move, and change the permission of Sessions; address subagents, search Session history, configure per-tool approvals, and copy the current Session ID from the composer.",
   "license": "MIT",
@@ -28,6 +28,7 @@
     "./archive": "./archive.js",
     "./pause": "./pause.js",
     "./workspace-tasks": "./workspace-tasks.js",
+    "./tool-shell": "./tool-shell.js",
     "./wait-hub": "./wait-hub.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
@@ -37,6 +38,7 @@
     "archive.js",
     "pause.js",
     "workspace-tasks.js",
+    "tool-shell.js",
     "wait-hub.js",
     "providers.js",
     "search.js",

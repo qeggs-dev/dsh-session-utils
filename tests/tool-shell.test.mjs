@@ -1,0 +1,96 @@
+/**
+ * Unit tests for the generic tool shell.
+ */
+
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { createToolShell } from '../tool-shell.js'
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
+
+function makeShell(overrides = {}) {
+  const delivered = []
+  const shell = createToolShell({
+    isEnabled: () => true,
+    deliver: async (sessionId, text) => { delivered.push({ sessionId, text }) },
+    ...overrides
+  })
+  return { shell, delivered }
+}
+
+test('an unbackgrounded call passes its real result through', async () => {
+  const { shell } = makeShell()
+  const result = await shell.run({ agent: { id: 'session-a' }, callId: 'c1', name: 'demo' }, async () => ({ content: [] }))
+  assert.deepEqual(result, { content: [] })
+  assert.equal(shell.activeOf('session-a'), undefined)
+})
+
+test('requesting background returns a synthetic result and delivers the real one later', async () => {
+  const { shell, delivered } = makeShell()
+  const body = deferred()
+  const running = shell.run({ agent: { id: 'session-a' }, callId: 'c1', name: 'session_wait' }, () => body.promise)
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  const active = shell.activeOf('session-a')
+  assert.equal(active.toolName, 'session_wait')
+  const asked = shell.requestBackground('session-a')
+  assert.equal(asked.found, true)
+  const result = await running
+  assert.equal(result.isError, true)
+  assert.match(result.content[0].text, /Moved to background as bg-/)
+  assert.equal(result.error.info.code, 'TOOL_BACKGROUNDED')
+  assert.equal(shell.activeOf('session-a'), undefined)
+  body.resolve({ content: [{ type: 'text', text: 'the eventual answer' }] })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(delivered.length, 1)
+  assert.equal(delivered[0].sessionId, 'session-a')
+  assert.match(delivered[0].text, /session_wait finished/)
+  assert.match(delivered[0].text, /the eventual answer/)
+})
+
+test('a failed detached body is delivered as a failure message', async () => {
+  const { shell, delivered } = makeShell()
+  const body = deferred()
+  const running = shell.run({ agent: { id: 'session-a' }, callId: 'c2', name: 'demo' }, () => body.promise)
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  shell.requestBackground('session-a')
+  await running
+  body.reject(new Error('boom'))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(delivered.length, 1)
+  assert.match(delivered[0].text, /failed: boom/)
+})
+
+test('the shell is transparent when disabled', async () => {
+  const { shell } = makeShell({ isEnabled: () => false })
+  const result = await shell.run({ agent: { id: 'session-a' }, callId: 'c3', name: 'demo' }, async () => ({ content: [] }))
+  assert.deepEqual(result, { content: [] })
+  assert.equal(shell.activeOf('session-a'), undefined)
+})
+
+test('requesting background without an active call reports not found', () => {
+  const { shell } = makeShell()
+  assert.deepEqual(shell.requestBackground('session-a'), { found: false })
+  assert.equal(shell.activeOf('session-a'), undefined)
+})
+
+test('two calls on the same Session background the latest and report it', async () => {
+  const { shell } = makeShell()
+  const first = deferred()
+  const second = deferred()
+  const runA = shell.run({ agent: { id: 'session-a' }, callId: 'a', name: 'one' }, () => first.promise)
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const runB = shell.run({ agent: { id: 'session-a' }, callId: 'b', name: 'two' }, () => second.promise)
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const asked = shell.requestBackground('session-a')
+  assert.equal(asked.call.toolName, 'two')
+  await runB
+  first.resolve({ content: [] })
+  await runA
+  assert.deepEqual(await shell.run({ agent: { id: 'session-a' }, callId: 'c', name: 'three' }, async () => ({ content: [] })), { content: [] })
+})

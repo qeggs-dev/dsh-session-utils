@@ -45,6 +45,7 @@ import { createZip, readZip } from './archive.js'
 import { createPauseGate } from './pause.js'
 import { boardKeyOf, createWorkspaceTaskBoard } from './workspace-tasks.js'
 import { createWaitHub, attachJobProvider, attachAgentWaitProvider } from './wait-hub.js'
+import { createToolShell } from './tool-shell.js'
 
 /** Cordis plugin name used by Loader diagnostics. */
 export const name = 'session-utils'
@@ -171,6 +172,7 @@ function loadConfigSchema() {
       maxChars: schema.number().default(DEFAULT_MAX_CHARS),
       maxTasksPerBoard: schema.number().default(500),
       workspaceTasksEnabled: schema.boolean().default(true),
+      toolShellEnabled: schema.boolean().default(true),
       maxSearchScan: schema.number().default(DEFAULT_SCAN_BUDGET),
       maxUsageSessions: schema.number().default(200),
       approvalSkips: schema.string().default(''),
@@ -424,10 +426,24 @@ export function apply(ctx, config = {}) {
     maxChars: positiveInteger(config.maxChars, DEFAULT_MAX_CHARS),
     maxTasksPerBoard: Math.max(1, Math.floor(Number(config.maxTasksPerBoard) || 500)),
     workspaceTasksEnabled: config.workspaceTasksEnabled !== false,
+    toolShellEnabled: config.toolShellEnabled !== false,
     maxSearchScan: Math.max(0, Math.floor(Number(config.maxSearchScan) || DEFAULT_SCAN_BUDGET)),
     maxUsageSessions: Math.max(1, Math.floor(Number(config.maxUsageSessions) || 200))
   }
 
+
+  /**
+   * Generic tool-call shell: wraps every executing tool so the toolbar can
+   * detach it into a simulated background task without stopping the turn.
+   * Disabled from Settings restores ordinary, synchronous tool calls.
+   */
+  const toolShell = createToolShell({
+    isEnabled: () => general.toolShellEnabled === true,
+    deliver: (sessionId, text) => deliverAgentMessage(sessionId, createAgentMessage('session-utils', text), 'queue'),
+    now: () => Date.now()
+  })
+
+  ctx.on('tools/execute', (exec, next) => toolShell.run(exec, next))
 
   /**
    * Apply one partial settings patch, clamped into the accepted ranges.
@@ -452,6 +468,9 @@ export function apply(ctx, config = {}) {
     }
     if (typeof patch.workspaceTasksEnabled === 'boolean') {
       general.workspaceTasksEnabled = patch.workspaceTasksEnabled
+    }
+    if (typeof patch.toolShellEnabled === 'boolean') {
+      general.toolShellEnabled = patch.toolShellEnabled
     }
     if (patch.maxSearchScan !== undefined) {
       general.maxSearchScan = Math.max(0, Math.floor(Number(patch.maxSearchScan) || 0))
@@ -6067,6 +6086,9 @@ export function apply(ctx, config = {}) {
         token: SETTINGS_TOKEN,
         providers: waitHub.providers,
         agentWaitHooked: waitHub.agentWaitHooked,
+        shellEnabled: general.toolShellEnabled === true,
+        runningTool: id === undefined ? null : (toolShell.activeOf(id) ?? null),
+        runningTools: id === undefined ? [] : toolShell.listActive(id),
         waits
       })
     })
@@ -6113,6 +6135,19 @@ export function apply(ctx, config = {}) {
       }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
     })
 
+    route('/session-utils/api/tool/background', (request, response) => {
+      if (request.method !== 'POST') return response.writeHead(405).end()
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request) || denyToken(request, response)) return sendSettingsJson(response, 403, { error: 'forbidden' })
+      readSettingsBody(request).then((text) => {
+        const body = JSON.parse(text)
+        const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : ''
+        if (sessionId.length === 0) return sendSettingsJson(response, 400, { error: 'sessionId is required' })
+        const callId = typeof body?.callId === 'string' && body.callId.length > 0 ? body.callId : undefined
+        const outcome = toolShell.requestBackground(sessionId, callId)
+        sendSettingsJson(response, 200, { ok: true, ...outcome })
+      }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
+    })
     route('/session-utils/api/continue/trigger', (request, response) => {
       if (request.method !== 'POST') return response.writeHead(405).end()
       if (denyUnadmitted(request, response)) return

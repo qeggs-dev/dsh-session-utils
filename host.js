@@ -439,7 +439,7 @@ export function apply(ctx, config = {}) {
    */
   const toolShell = createToolShell({
     isEnabled: () => general.toolShellEnabled === true,
-    deliver: (sessionId, text) => deliverAgentMessage(sessionId, createAgentMessage('session-utils', text), 'queue'),
+    deliver: (sessionId, text) => deliverAgentMessage(sessionId, createAgentMessage('session-utils', text), 'steer'),
     now: () => Date.now()
   })
 

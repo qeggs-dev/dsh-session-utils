@@ -94,3 +94,18 @@ test('two calls on the same Session background the latest and report it', async 
   await runA
   assert.deepEqual(await shell.run({ agent: { session: { id: 'session-a' } }, callId: 'c', name: 'three' }, async () => ({ content: [] })), { content: [] })
 })
+
+test('PTC-style nested calls background the outer root call, not the inner tool', async () => {
+  const { shell } = makeShell()
+  const outer = deferred()
+  const inner = deferred()
+  const runOuter = shell.run({ agent: { session: { id: 's-ptc' } }, callId: 'outer', name: 'run_code' }, () => outer.promise)
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const runInner = shell.run({ agent: { session: { id: 's-ptc' } }, callId: 'inner', name: 'sleep', parent: { callId: 'outer' } }, () => inner.promise)
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const asked = shell.requestBackground('s-ptc')
+  assert.equal(asked.call.callId, 'outer')
+  await runOuter
+  inner.resolve({ content: [] })
+  await runInner
+})

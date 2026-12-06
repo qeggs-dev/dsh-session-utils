@@ -38,6 +38,7 @@ export function createToolShell({ isEnabled, deliver, now }) {
       toolName: entry.toolName,
       taskId: entry.taskId,
       startedAt: entry.startedAt,
+      root: entry.root === true,
       backgrounded: entry.backgrounded === true
     }
   }
@@ -115,6 +116,7 @@ export function createToolShell({ isEnabled, deliver, now }) {
       toolName: typeof exec.name === 'string' ? exec.name : 'tool',
       taskId: 'bg-' + (now?.() ?? Date.now()) + '-' + sequence,
       startedAt: now?.() ?? Date.now(),
+      root: exec.parent === undefined,
       backgrounded: false,
       signalBackground: undefined
     }
@@ -170,12 +172,14 @@ export function createToolShell({ isEnabled, deliver, now }) {
 
   /** Internal latest entry of one Session. */
   function activeOfEntry(sessionId) {
-    let latest
+    let root
+    let any
     for (const entry of active.values()) {
       if (entry.sessionId !== sessionId || entry.backgrounded === true) continue
-      if (latest === undefined || entry.startedAt >= latest.startedAt) latest = entry
+      if (any === undefined || entry.startedAt >= any.startedAt) any = entry
+      if (entry.root === true && (root === undefined || entry.startedAt >= root.startedAt)) root = entry
     }
-    return latest
+    return root ?? any
   }
 
   return { run, requestBackground, activeOf, listActive }

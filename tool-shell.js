@@ -104,7 +104,9 @@ export function createToolShell({ isEnabled, deliver, now }) {
    */
   async function run(exec, next) {
     if (isEnabled() !== true || exec === null || typeof exec !== 'object' || typeof next !== 'function') return next()
-    const sessionId = exec.agent !== null && exec.agent !== undefined ? exec.agent.id : undefined
+    const agent = exec.agent
+    const session = agent !== null && agent !== undefined ? agent.session : undefined
+    const sessionId = typeof session?.id === 'string' ? session.id : (typeof agent?.id === 'string' ? agent.id : undefined)
     if (typeof sessionId !== 'string' || sessionId.length === 0) return next()
     sequence += 1
     const entry = {

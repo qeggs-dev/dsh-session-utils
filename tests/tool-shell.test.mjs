@@ -26,7 +26,7 @@ function makeShell(overrides = {}) {
 
 test('an unbackgrounded call passes its real result through', async () => {
   const { shell } = makeShell()
-  const result = await shell.run({ agent: { id: 'session-a' }, callId: 'c1', name: 'demo' }, async () => ({ content: [] }))
+  const result = await shell.run({ agent: { session: { id: 'session-a' } }, callId: 'c1', name: 'demo' }, async () => ({ content: [] }))
   assert.deepEqual(result, { content: [] })
   assert.equal(shell.activeOf('session-a'), undefined)
 })
@@ -34,7 +34,7 @@ test('an unbackgrounded call passes its real result through', async () => {
 test('requesting background returns a synthetic result and delivers the real one later', async () => {
   const { shell, delivered } = makeShell()
   const body = deferred()
-  const running = shell.run({ agent: { id: 'session-a' }, callId: 'c1', name: 'session_wait' }, () => body.promise)
+  const running = shell.run({ agent: { session: { id: 'session-a' } }, callId: 'c1', name: 'session_wait' }, () => body.promise)
   await new Promise((resolve) => setTimeout(resolve, 10))
   const active = shell.activeOf('session-a')
   assert.equal(active.toolName, 'session_wait')
@@ -56,7 +56,7 @@ test('requesting background returns a synthetic result and delivers the real one
 test('a failed detached body is delivered as a failure message', async () => {
   const { shell, delivered } = makeShell()
   const body = deferred()
-  const running = shell.run({ agent: { id: 'session-a' }, callId: 'c2', name: 'demo' }, () => body.promise)
+  const running = shell.run({ agent: { session: { id: 'session-a' } }, callId: 'c2', name: 'demo' }, () => body.promise)
   await new Promise((resolve) => setTimeout(resolve, 10))
   shell.requestBackground('session-a')
   await running
@@ -68,7 +68,7 @@ test('a failed detached body is delivered as a failure message', async () => {
 
 test('the shell is transparent when disabled', async () => {
   const { shell } = makeShell({ isEnabled: () => false })
-  const result = await shell.run({ agent: { id: 'session-a' }, callId: 'c3', name: 'demo' }, async () => ({ content: [] }))
+  const result = await shell.run({ agent: { session: { id: 'session-a' } }, callId: 'c3', name: 'demo' }, async () => ({ content: [] }))
   assert.deepEqual(result, { content: [] })
   assert.equal(shell.activeOf('session-a'), undefined)
 })
@@ -83,14 +83,14 @@ test('two calls on the same Session background the latest and report it', async 
   const { shell } = makeShell()
   const first = deferred()
   const second = deferred()
-  const runA = shell.run({ agent: { id: 'session-a' }, callId: 'a', name: 'one' }, () => first.promise)
+  const runA = shell.run({ agent: { session: { id: 'session-a' } }, callId: 'a', name: 'one' }, () => first.promise)
   await new Promise((resolve) => setTimeout(resolve, 5))
-  const runB = shell.run({ agent: { id: 'session-a' }, callId: 'b', name: 'two' }, () => second.promise)
+  const runB = shell.run({ agent: { session: { id: 'session-a' } }, callId: 'b', name: 'two' }, () => second.promise)
   await new Promise((resolve) => setTimeout(resolve, 5))
   const asked = shell.requestBackground('session-a')
   assert.equal(asked.call.toolName, 'two')
   await runB
   first.resolve({ content: [] })
   await runA
-  assert.deepEqual(await shell.run({ agent: { id: 'session-a' }, callId: 'c', name: 'three' }, async () => ({ content: [] })), { content: [] })
+  assert.deepEqual(await shell.run({ agent: { session: { id: 'session-a' } }, callId: 'c', name: 'three' }, async () => ({ content: [] })), { content: [] })
 })

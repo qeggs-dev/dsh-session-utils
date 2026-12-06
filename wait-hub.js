@@ -282,10 +282,51 @@ export function createWaitHub() {
     return cancelByProvider(selector, reasonText(reason))
   }
 
+  /**
+   * Detach every matching wait so its tool returns and the turn continues.
+   * Providers that know how to keep the work running implement background();
+   * the rest fall back to cancel, which already lets their tool return.
+   */
+  function backgroundByProvider(selector, text) {
+    const waits = []
+    let backgroundedCount = 0
+    for (const [kind, provider] of state.providers) {
+      if (typeof selector?.kind === 'string' && selector.kind !== kind) continue
+      let listed
+      try {
+        listed = provider.list()
+      } catch {
+        continue
+      }
+      if (!Array.isArray(listed)) continue
+      for (const entry of listed) {
+        if (entry === null || typeof entry !== 'object') continue
+        const tagged = { ...entry, kind }
+        if (!matches(tagged, selector)) continue
+        waits.push(tagged)
+        let ok = false
+        try {
+          ok = typeof provider.background === 'function'
+            ? provider.background(entry.id, text) === true
+            : provider.cancel(entry.id, text) === true
+        } catch {
+          ok = false
+        }
+        if (ok) backgroundedCount += 1
+      }
+    }
+    return { backgrounded: backgroundedCount > 0, backgroundedCount, waits }
+  }
+
+  function background(selector, reason) {
+    return backgroundByProvider(selector, reasonText(reason))
+  }
+
   const hub = {
     register,
     active,
     cancel,
+    background,
     /** Kinds currently published, in registration order. */
     get providers() {
       return [...state.providers.keys()]

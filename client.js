@@ -110,6 +110,7 @@ window.__ModuleLoader__.load({
     const PAUSE_SET_URL = '/session-utils/api/pause/set'
     const WAIT_STATE_URL = '/session-utils/api/wait/state'
     const WAIT_CANCEL_URL = '/session-utils/api/wait/cancel'
+    const WAIT_BACKGROUND_URL = '/session-utils/api/wait/background'
     const CONTINUE_TRIGGER_URL = '/session-utils/api/continue/trigger'
 
     /**
@@ -257,7 +258,11 @@ window.__ModuleLoader__.load({
       'wait.button.busy': '正在打断',
       'wait.button.failed': '打断失败',
       'wait.button.hint': '结束这次阻塞等待；正在等的东西继续跑',
-      'wait.button.hintMany': '结束这 {count} 个阻塞等待；正在等的东西继续跑'
+      'wait.button.hintMany': '结束这 {count} 个阻塞等待；正在等的东西继续跑',
+      'wait.background.label': '转后台',
+      'wait.background.busy': '正在转',
+      'wait.background.failed': '转后台失败',
+      'wait.background.hint': '把这个等待转成伪后台任务，让这一轮继续跑；结束后结果会作为消息送回'
     }
 
     const WAIT_EN = {
@@ -265,7 +270,11 @@ window.__ModuleLoader__.load({
       'wait.button.busy': 'Interrupting',
       'wait.button.failed': 'Interrupt failed',
       'wait.button.hint': 'End this blocking wait; the work behind it keeps running',
-      'wait.button.hintMany': 'End these {count} blocking waits; the work behind them keeps running'
+      'wait.button.hintMany': 'End these {count} blocking waits; the work behind them keeps running',
+      'wait.background.label': 'Background',
+      'wait.background.busy': 'Moving',
+      'wait.background.failed': 'Failed',
+      'wait.background.hint': 'Move this wait to a pseudo-background task and let the turn continue; the result arrives as a message'
     }
 
     /** The dock's grand token total, ported from `@local/dsh-usage-total`. */
@@ -1118,6 +1127,24 @@ window.__ModuleLoader__.load({
       const [phase, setPhase] = React.useState({ side: null, state: 'idle' })
       const [hovered, setHovered] = React.useState(null)
 
+      const groupRef = React.useRef(null)
+      const [compact, setCompact] = React.useState(false)
+      const compactRef = React.useRef(false)
+      compactRef.current = compact
+      React.useEffect(() => {
+        const container = groupRef.current?.parentElement
+        if (!container || typeof ResizeObserver !== 'function') return undefined
+        const update = () => {
+          const width = container.clientWidth
+          const next = compactRef.current ? width < 430 : width < 380
+          if (next !== compactRef.current) setCompact(next)
+        }
+        update()
+        const observer = new ResizeObserver(update)
+        observer.observe(container)
+        return () => observer.disconnect()
+      }, [])
+
       React.useEffect(() => {
         if (phase.state !== 'sent' && phase.state !== 'failed') return undefined
         const timer = setTimeout(() => setPhase({ side: null, state: 'idle' }), 1800)
@@ -1186,14 +1213,17 @@ window.__ModuleLoader__.load({
             }
           },
           phase.side === side && phase.state === 'sent' ? h(ContinueCheckGlyph) : glyph(),
-          h('span', null, label)
+          h('span', { className: 'session-utils-continue-label' }, label)
         )
       }
 
       return h(
         'span',
         {
+          ref: groupRef,
           role: 'group',
+          className: 'session-utils-continue-group',
+          'data-compact': compact ? 'true' : undefined,
           'aria-label': `${t('continue.continue')} / ${t('continue.acquiesce')}`,
           style: {
             display: 'inline-flex',
@@ -1203,6 +1233,7 @@ window.__ModuleLoader__.load({
             overflow: 'hidden'
           }
         },
+        h('style', { key: 'session-utils-continue-style' }, '.session-utils-continue-group[data-compact="true"] .session-utils-continue-label{display:none}'),
         segment('continue', 'continue.continue', 'continue.continueTitle', ContinueGlyph),
         segment('acquiesce', 'continue.acquiesce', 'continue.acquiesceTitle', ContinueCheckGlyph)
       )
@@ -1224,6 +1255,10 @@ window.__ModuleLoader__.load({
       '.session-utils-wait-button[data-phase="error"]{color:var(--dsw-alias-state-error-primary)}',
       '.session-utils-wait-count{min-width:15px;height:15px;padding:0 4px;border-radius:8px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-size:10px;line-height:15px;text-align:center}',
       '.session-utils-wait-icon{flex:none;display:block}',
+      '.session-utils-wait-group{display:inline-flex;align-items:stretch;border:1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28));border-radius:7px;overflow:hidden}',
+      '.session-utils-wait-button{border-radius:0}',
+      '.session-utils-wait-background{border-left:1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))}',
+      '.session-utils-wait-group[data-phase="error"] .session-utils-wait-button{color:var(--dsw-alias-state-error-primary)}',
       '@media (max-width: 720px){.session-utils-wait-label{display:none}.session-utils-wait-button{padding:0 6px}}'
     ].join('\n')
 
@@ -1250,6 +1285,24 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M12 7.8V12l3 1.9' }),
         h('path', { d: 'M16.5 3.6h4.2v4.2' }),
         h('path', { d: 'M20.7 3.6 15.6 8.7' }))
+    }
+
+    function BackgroundIcon(props) {
+      return h('svg', {
+        viewBox: '0 0 24 24',
+        width: 16,
+        height: 16,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.9,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': true,
+        className: props.className
+      },
+        h('path', { d: 'M12 3.5v10' }),
+        h('path', { d: 'M8 10l4 3.8 4-3.8' }),
+        h('path', { d: 'M4 16.5v2A2 2 0 0 0 6 20.5h12a2 2 0 0 0 2-2v-2' }))
     }
 
     /**
@@ -1295,7 +1348,7 @@ window.__ModuleLoader__.load({
         ? t('wait.button.hint')
         : interpolate(t('wait.button.hintMany'), { count })
 
-      const onClick = () => {
+      const onCancel = () => {
         if (busy) return
         setPhase('busy')
         apiPost(WAIT_CANCEL_URL, { sessionId })
@@ -1313,22 +1366,55 @@ window.__ModuleLoader__.load({
           })
       }
 
+      const onBackground = () => {
+        if (busy) return
+        setPhase('busy')
+        apiPost(WAIT_BACKGROUND_URL, { sessionId })
+          .then((payload) => {
+            if (payload?.ok !== true) {
+              throw new Error(typeof payload?.error === 'string' ? payload.error : 'background request was refused')
+            }
+            setWaits([])
+            setPhase('idle')
+          })
+          .catch((error) => {
+            setPhase('error')
+            setTimeout(() => setPhase('idle'), WAIT_FAILURE_MS)
+            console.error('[session-utils] wait background', error)
+          })
+      }
+
       return h(React.Fragment, null,
         h('style', { key: 'session-utils-wait-style' }, WAIT_CSS),
-        h('button', {
-          key: 'session-utils-wait-button',
-          type: 'button',
-          className: 'session-utils-wait-button',
+        h('span', {
+          key: 'session-utils-wait-group',
+          role: 'group',
+          className: 'session-utils-wait-group',
           'data-phase': phase,
-          disabled: busy,
-          'aria-busy': busy ? 'true' : undefined,
           'aria-label': hint,
-          title: hint,
-          onClick
+          title: hint
         },
-          h(SkipWaitIcon, { className: 'session-utils-wait-icon' }),
-          h('span', { className: 'session-utils-wait-label' }, busy ? t('wait.button.busy') : phase === 'error' ? t('wait.button.failed') : t('wait.button.label')),
-          count > 1 ? h('span', { className: 'session-utils-wait-count' }, String(count)) : null))
+          h('button', {
+            type: 'button',
+            className: 'session-utils-wait-button',
+            disabled: busy,
+            'aria-busy': busy ? 'true' : undefined,
+            onClick: onCancel
+          },
+            h(SkipWaitIcon, { className: 'session-utils-wait-icon' }),
+            h('span', { className: 'session-utils-wait-label' }, busy ? t('wait.button.busy') : phase === 'error' ? t('wait.button.failed') : t('wait.button.label')),
+            count > 1 ? h('span', { className: 'session-utils-wait-count' }, String(count)) : null),
+          h('button', {
+            type: 'button',
+            className: 'session-utils-wait-button session-utils-wait-background',
+            disabled: busy,
+            'aria-label': t('wait.background.hint'),
+            title: t('wait.background.hint'),
+            onClick: onBackground
+          },
+            h(BackgroundIcon, { className: 'session-utils-wait-icon' }),
+            h('span', { className: 'session-utils-wait-label' }, busy ? t('wait.background.busy') : phase === 'error' ? t('wait.background.failed') : t('wait.background.label')))
+        ))
     }
 
     /* --- Grand token total in the composer dock (from `@local/dsh-usage-total`) -- */

@@ -540,3 +540,27 @@ test('the agent adapter uses ctx.inject when the context exposes it', () => {
   assert.equal(definition.execute, originalExecute)
   assert.equal(hub.agentWaitHooked, false)
 })
+
+test('background detaches matching waits and falls back to cancel', () => {
+  const hub = createWaitHub()
+  const detached = []
+  hub.register({
+    kind: 'session-wait',
+    list: () => [{ id: 'w1', sessionId: 's1' }],
+    cancel: () => { throw new Error('must not cancel when background exists') },
+    background: (id, reason) => { detached.push({ id, reason }); return true }
+  })
+  const fallbackCalls = []
+  hub.register({
+    kind: 'job',
+    list: () => [{ id: 'j1', sessionId: 's1', jobId: 'bg-1' }],
+    cancel: (id, reason) => { fallbackCalls.push({ id, reason }); return true }
+  })
+  const outcome = hub.background({ sessionId: 's1' }, '  move  ')
+  assert.equal(outcome.backgrounded, true)
+  assert.equal(outcome.backgroundedCount, 2)
+  assert.equal(outcome.waits.length, 2)
+  assert.deepEqual(detached, [{ id: 'w1', reason: 'move' }])
+  assert.deepEqual(fallbackCalls, [{ id: 'j1', reason: 'move' }])
+  assert.deepEqual(hub.background({ id: 'missing' }, 'x'), { backgrounded: false, backgroundedCount: 0, waits: [] })
+})

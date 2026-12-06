@@ -1241,7 +1241,8 @@ export function apply(ctx, config = {}) {
       requestedMs,
       startedAt: Date.now(),
       controller: new AbortController(),
-      reason: undefined
+      reason: undefined,
+      backgrounded: false
     }
     publishedWaits.set(entry.id, entry)
     return entry
@@ -1255,6 +1256,40 @@ export function apply(ctx, config = {}) {
   /** True when `endWait` was caused by the toolbar button, not the turn. */
   function cancelledByButton(entry, exec) {
     return entry.controller.signal.aborted === true && exec.signal?.aborted !== true
+  }
+
+  /**
+   * Finish one detached "move to background" session_wait and deliver its
+   * output as a plugin message, so the waiting Session continues and still
+   * learns the eventual reply. Detached work never rejects into the caller.
+   */
+  async function finishBackgroundWait(spec) {
+    const { callerId, targetId, baseline, timeoutMs, jobId } = spec
+    try {
+      const idle = await waitUntilIdle(targetId, Math.max(MIN_WAIT_MS, timeoutMs), undefined)
+      const timedOut = !idle.matched
+      const after = await inspectTarget(targetId)
+      const collected = []
+      for (const event of after.events) {
+        if (event.seq < baseline || event.type !== 'assistant/message') continue
+        const text = textOf(event.data?.message?.content)
+        if (text.length > 0) collected.push(text)
+      }
+      const body = collected.length > 0
+        ? collected.join('\n\n')
+        : timedOut
+          ? '(no reply before the background wait timeout)'
+          : '(the turn finished without assistant text)'
+      const header = '[Session wait ' + jobId + '] target ' + targetId + ' ' + (timedOut ? 'timed out' : 'finished') + '.'
+      const message = createAgentMessage('session-utils', header + '\n\n' + clip(body, PER_MESSAGE_CHARS).text)
+      await deliverAgentMessage(callerId, message, 'queue')
+    } catch (error) {
+      try {
+        const failed = createAgentMessage('session-utils', '[Session wait ' + jobId + '] background wait failed: ' + messageOf(error))
+        await deliverAgentMessage(callerId, failed, 'queue')
+      } catch {
+      }
+    }
   }
 
   /**
@@ -4161,6 +4196,8 @@ export function apply(ctx, config = {}) {
           timedOut: { type: 'boolean' },
           cancelled: { type: 'boolean' },
           cancelReason: { type: 'string' },
+          backgrounded: { type: 'boolean' },
+          jobId: { type: 'string' },
           running: { type: 'boolean' },
           waitedMs: { type: 'integer' },
           turnEnd: { type: 'string' },
@@ -4252,6 +4289,33 @@ export function apply(ctx, config = {}) {
       } finally {
         endWait(caller.id, targetId)
         unpublishWait(waitEntry)
+      }
+
+      // "Move to background": the wait is detached, this call returns at once,
+      // and the eventual output arrives later as a plugin message. PTC-safe:
+      // the tool result is a normal value, so run_code keeps running.
+      if (waitEntry.backgrounded === true) {
+        const jobId = `session-wait-bg-${waitEntry.id}`
+        void finishBackgroundWait({
+          callerId: caller.id,
+          targetId,
+          baseline,
+          timeoutMs,
+          jobId
+        })
+        return {
+          ok: true,
+          sessionId: targetId,
+          ...(titleFromEvents(inspection.events) === undefined ? {} : { title: titleFromEvents(inspection.events) }),
+          produced: false,
+          timedOut: false,
+          cancelled: false,
+          backgrounded: true,
+          jobId,
+          running: statusOf(targetId) === 'running',
+          waitedMs: Date.now() - startedAt,
+          messages: []
+        }
       }
 
       const after = await inspectTarget(targetId, exec.signal)
@@ -4475,6 +4539,14 @@ export function apply(ctx, config = {}) {
       cancel: (id, reason) => {
         const entry = publishedWaits.get(id)
         if (entry === undefined) return false
+        entry.reason = reason
+        entry.controller.abort(reason)
+        return true
+      },
+      background: (id, reason) => {
+        const entry = publishedWaits.get(id)
+        if (entry === undefined) return false
+        entry.backgrounded = true
         entry.reason = reason
         entry.controller.abort(reason)
         return true
@@ -6016,6 +6088,27 @@ export function apply(ctx, config = {}) {
         }
         const reason = typeof body?.reason === 'string' && body.reason.length > 0 ? body.reason : 'cancelled from the toolbar'
         const outcome = waitHub.cancel(selector, reason)
+        sendSettingsJson(response, 200, { ok: true, ...outcome })
+      }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
+    })
+
+    route('/session-utils/api/wait/background', (request, response) => {
+      if (request.method !== 'POST') return response.writeHead(405).end()
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request) || denyToken(request, response)) return sendSettingsJson(response, 403, { error: 'forbidden' })
+      readSettingsBody(request).then((text) => {
+        const body = JSON.parse(text)
+        const selector = {}
+        for (const key of ['sessionId', 'jobId', 'id']) {
+          if (typeof body?.[key] === 'string' && body[key].length > 0) selector[key] = body[key]
+        }
+        if (body?.all === true) selector.all = true
+        if (typeof body?.kind === 'string' && body.kind.length > 0) selector.kind = body.kind
+        if (Object.keys(selector).length === 0) {
+          return sendSettingsJson(response, 400, { error: 'one of sessionId, jobId, id, all is required' })
+        }
+        const reason = typeof body?.reason === 'string' && body.reason.length > 0 ? body.reason : 'moved to background from the toolbar'
+        const outcome = waitHub.background(selector, reason)
         sendSettingsJson(response, 200, { ok: true, ...outcome })
       }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
     })

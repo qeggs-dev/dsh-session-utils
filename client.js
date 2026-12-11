@@ -746,10 +746,10 @@ window.__ModuleLoader__.load({
           'div',
           { style: { display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 12 } },
           h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, t('permissionsHint')),
-          h('div', { style: { display: 'grid', gridTemplateColumns: '64px 1fr 84px', gap: 10, padding: '0 12px', fontSize: 11.5, color: 'var(--dsw-alias-label-secondary)' } },
+          h('div', { style: { display: 'grid', gridTemplateColumns: '64px 64px 1fr', gap: 10, padding: '0 12px', fontSize: 11.5, color: 'var(--dsw-alias-label-secondary)' } },
             h('span', null, t('toolEnabled')),
-            h('span', null, t('permissions')),
-            h('span', { style: { textAlign: 'right' } }, t('toolApproval'))),
+            h('span', null, t('toolApproval')),
+            h('span', null, t('permissions'))),
           state.approval.map((tool) => {
             const enabled = tool.enabled !== false
             const open = expanded === tool.name
@@ -772,6 +772,7 @@ window.__ModuleLoader__.load({
               },
               h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
                 h('span', { style: { width: 44, display: 'flex' } }, rowSwitch(enabled, () => toggleEnabled(tool.name))),
+                h('span', { style: { width: 44, display: 'flex' } }, rowSwitch(tool.approval !== false, () => toggle(tool.name))),
                 h('span', {
                   title: tool.description || '',
                   onClick: () => setExpanded(open ? '' : tool.name),
@@ -779,8 +780,8 @@ window.__ModuleLoader__.load({
                 },
                   tool.name,
                   h('span', { style: { marginLeft: 6, color: 'var(--dsw-alias-label-secondary)', fontSize: 11 } }, open ? '▾' : '▸'),
-                  enabled ? null : h('span', { style: { marginLeft: 8, fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } }, t('toolOff'))),
-                h('span', { style: { width: 44, display: 'flex', justifyContent: 'flex-end' } }, rowSwitch(tool.approval !== false, () => toggle(tool.name)))),
+                  enabled ? null : h('span', { style: { marginLeft: 8, fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } }, t('toolOff')))
+              ),
               open ? h('div', { style: { fontSize: 11.5, color: 'var(--dsw-alias-label-secondary)' } },
                 h('div', null, h('b', null, t('toolDescription') + ': '), tool.description || '—'),
                 h('div', { style: { marginTop: 6 } }, h('b', null, t('toolParameters') + ':')),

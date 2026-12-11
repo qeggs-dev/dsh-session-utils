@@ -2337,3 +2337,44 @@ test('session_total_usage sums a root tree and, for a subagent, only its own sub
 function textOfBlocks(blocks) {
   return (Array.isArray(blocks) ? blocks : []).filter((block) => block?.type === 'text').map((block) => block.text).join('\n')
 }
+
+
+test('session_approval_pass is gated by the setting and can pass a pending approval', async () => {
+  const closed = harness()
+  await assert.rejects(
+    () => closed.tools.get('session_approval_pass').execute({ description: 'inspect', session_id: 'session-x' }, closed.exec),
+    /allowCrossSessionApproval/
+  )
+
+  const h = harness({ config: { allowCrossSessionApproval: true } })
+  const listener = h.state.listeners.get('approval/request')
+  assert.equal(typeof listener, 'function', 'the approval/request listener is registered')
+  const pending = listener(
+    { agent: { session: { id: 'session-x' } }, toolName: 'pwsh', reason: 'run the build' },
+    () => new Promise(() => {})
+  )
+  await new Promise((resolve) => setTimeout(resolve, 10))
+
+  const query = await h.tools.get('session_approval_pass').execute(
+    { description: 'inspect the blocked session', session_id: 'session-x' },
+    h.exec
+  )
+  assert.equal(query.waiting, true)
+  assert.equal(query.count, 1)
+  assert.equal(query.pending[0].toolName, 'pwsh')
+  assert.equal(query.pending[0].reason, 'run the build')
+
+  const passed = await h.tools.get('session_approval_pass').execute(
+    { description: 'approve the blocked session', session_id: 'session-x', allow: true },
+    h.exec
+  )
+  assert.equal(passed.passed, 1)
+  assert.equal(await pending, 'allowed-once')
+
+  const after = await h.tools.get('session_approval_pass').execute(
+    { description: 'confirm it cleared', session_id: 'session-x' },
+    h.exec
+  )
+  assert.equal(after.waiting, false)
+  assert.equal(after.count, 0)
+})

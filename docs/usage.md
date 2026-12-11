@@ -442,3 +442,11 @@ zip 内只有一个 `session.json`：`format: "dsh-session-utils/session-export"
 - PTC 模式优先把**最外层**的 `run_code` 转后台，因此整段代码会继续在后台运行，最终输出稍后作为消息送达。
 - 在 PTC 程序内部主动等待某个子工具时，如果把它转后台，程序收到的是 `ToolCallError`；请用 `.catch()` 接住，否则 PTC 会把它当成未处理拒绝终止程序。
 - 设置 → 通用 → `toolShellEnabled` 关闭该中间层后，所有工具恢复普通同步调用，工具栏不再出现「转后台」。
+
+## session_approval_pass
+
+查看或通过另一个会话的待审批请求。
+
+- 只给 `session_id`：返回 `{ waiting, count, pending: [{ toolName, reason }] }`；
+- 给 `session_id` + `allow: true/false`：一次性批准或拒绝该会话当前所有待审批请求，返回 `{ passed }`；
+- 需要先在 设置 → 通用 打开 `allowCrossSessionApproval`（允许会话之间通过审批），否则工具直接拒绝执行。

@@ -134,6 +134,7 @@ const READ_TOOLS = Object.freeze([
   'session_last_step',
   'session_total_usage',
   'session_wait',
+  'session_approval_pass',
   'workspace_team_task_get',
   'workspace_team_task_list'
 ])
@@ -173,6 +174,7 @@ function loadConfigSchema() {
       maxTasksPerBoard: schema.number().default(500),
       workspaceTasksEnabled: schema.boolean().default(true),
       toolShellEnabled: schema.boolean().default(true),
+      allowCrossSessionApproval: schema.boolean().default(false),
       maxSearchScan: schema.number().default(DEFAULT_SCAN_BUDGET),
       maxUsageSessions: schema.number().default(200),
       approvalSkips: schema.string().default(''),
@@ -427,6 +429,7 @@ export function apply(ctx, config = {}) {
     maxTasksPerBoard: Math.max(1, Math.floor(Number(config.maxTasksPerBoard) || 500)),
     workspaceTasksEnabled: config.workspaceTasksEnabled !== false,
     toolShellEnabled: config.toolShellEnabled !== false,
+    allowCrossSessionApproval: config.allowCrossSessionApproval === true,
     maxSearchScan: Math.max(0, Math.floor(Number(config.maxSearchScan) || DEFAULT_SCAN_BUDGET)),
     maxUsageSessions: Math.max(1, Math.floor(Number(config.maxUsageSessions) || 200))
   }
@@ -471,6 +474,9 @@ export function apply(ctx, config = {}) {
     }
     if (typeof patch.toolShellEnabled === 'boolean') {
       general.toolShellEnabled = patch.toolShellEnabled
+    }
+    if (typeof patch.allowCrossSessionApproval === 'boolean') {
+      general.allowCrossSessionApproval = patch.allowCrossSessionApproval
     }
     if (patch.maxSearchScan !== undefined) {
       general.maxSearchScan = Math.max(0, Math.floor(Number(patch.maxSearchScan) || 0))
@@ -5763,6 +5769,103 @@ export function apply(ctx, config = {}) {
       writeFileSync(join(tmpdir(), 'session-utils-task-error.txt'), String(error?.stack ?? error))
     } catch {}
   }
+
+  // ── session_approval_pass ───────────────────────────────────────────────
+
+  /** Pending approval requests by Session, so one Session can inspect or pass another's. */
+  const pendingApprovals = new Map()
+  let pendingApprovalSeq = 0
+
+  /**
+   * Track every approval request while the normal answerers still decide it.
+   * Racing `next()` lets this plugin pass a pending request, while the UI
+   * answerer chain keeps working for every request nobody passes.
+   */
+  ctx.on('approval/request', (request, next) => {
+    const sessionId = request?.agent?.session?.id
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return next()
+    const entry = {
+      sessionId,
+      toolName: typeof request?.toolName === 'string' ? request.toolName : '',
+      reason: typeof request?.reason === 'string' ? request.reason : '',
+      settle: undefined
+    }
+    const external = new Promise((resolve) => { entry.settle = resolve })
+    const key = sessionId + ':' + (++pendingApprovalSeq)
+    pendingApprovals.set(key, entry)
+    const normal = Promise.resolve().then(() => next())
+    return Promise.race([normal, external]).finally(() => { pendingApprovals.delete(key) })
+  })
+
+  registerTool(ctx.tools, {
+    name: 'session_approval_pass',
+    description:
+      'Inspect or answer pending approval requests of another Session. With only session_id it reports whether that Session is waiting for approval; with allow=true/false it grants or rejects every pending approval of that Session in one call. ' +
+      'Requires the General setting "allowCrossSessionApproval" (允许会话之间通过审批); without it the call is refused. Use it when a Session is blocked on an approval nobody is answering.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string', description: 'Target Session id.' },
+        allow: { type: 'boolean', description: 'true to approve, false to reject; omit to only query.' }
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'waiting', 'count'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          waiting: { type: 'boolean' },
+          count: { type: 'number' },
+          passed: { type: 'number' },
+          allow: { type: 'boolean' },
+          pending: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['toolName'],
+              properties: {
+                toolName: { type: 'string' },
+                reason: { type: 'string' }
+              }
+            }
+          }
+        }
+      },
+      render: (_args, value) => jsonBlock(value)
+    },
+    async execute(args) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      if (general.allowCrossSessionApproval !== true) {
+        throw new Error('Cross-session approval is disabled in General settings (allowCrossSessionApproval). Enable it before inspecting or passing another Session approval.')
+      }
+      const sessionId = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (sessionId.length === 0) throw new Error('session_id is required.')
+      const rows = [...pendingApprovals.values()].filter((entry) => entry.sessionId === sessionId)
+      if (typeof input.allow === 'boolean') {
+        for (const row of rows) {
+          try {
+            row.settle(input.allow ? 'allowed-once' : 'rejected')
+          } catch {
+            // Already settled by the UI answerer.
+          }
+        }
+        return { ok: true, sessionId, waiting: rows.length > 0, count: rows.length, passed: rows.length, allow: input.allow }
+      }
+      return {
+        ok: true,
+        sessionId,
+        waiting: rows.length > 0,
+        count: rows.length,
+        pending: rows.map((row) => ({ toolName: row.toolName, reason: row.reason }))
+      }
+    }
+  })
 
   // ── built-in provider ───────────────────────────────────────────────────
 

@@ -154,6 +154,13 @@ function harness(options = {}) {
       state.listeners.set(event, listener)
       return () => state.listeners.delete(event)
     },
+    typertGateway: {
+      pendingRemoteEvents: new Map(),
+      settleRemoteEvent(pending, outcome) {
+        this.pendingRemoteEvents.delete(pending.id)
+        if (typeof pending.settle === 'function') pending.settle(outcome)
+      }
+    },
     get(name) {
       return state.services[name]
     },
@@ -2338,7 +2345,6 @@ function textOfBlocks(blocks) {
   return (Array.isArray(blocks) ? blocks : []).filter((block) => block?.type === 'text').map((block) => block.text).join('\n')
 }
 
-
 test('session_approval_pass is gated by the setting and can pass a pending approval', async () => {
   const closed = harness()
   await assert.rejects(
@@ -2347,13 +2353,16 @@ test('session_approval_pass is gated by the setting and can pass a pending appro
   )
 
   const h = harness({ config: { allowCrossSessionApproval: true } })
-  const listener = h.state.listeners.get('approval/request')
-  assert.equal(typeof listener, 'function', 'the approval/request listener is registered')
-  const pending = listener(
-    { agent: { session: { id: 'session-x' } }, toolName: 'pwsh', reason: 'run the build' },
-    () => new Promise(() => {})
-  )
-  await new Promise((resolve) => setTimeout(resolve, 10))
+  const outcomes = []
+  h.ctx.typertGateway.pendingRemoteEvents.set('approval-1', {
+    id: 'approval-1',
+    frame: {
+      event: 'approval/request',
+      agentId: 'session-x',
+      request: { toolName: 'pwsh', reason: 'run the build' }
+    },
+    settle: (outcome) => outcomes.push(outcome)
+  })
 
   const query = await h.tools.get('session_approval_pass').execute(
     { description: 'inspect the blocked session', session_id: 'session-x' },
@@ -2369,7 +2378,7 @@ test('session_approval_pass is gated by the setting and can pass a pending appro
     h.exec
   )
   assert.equal(passed.passed, 1)
-  assert.equal(await pending, 'allowed-once')
+  assert.deepEqual(outcomes, [{ kind: 'result', value: 'allowed-once' }])
 
   const after = await h.tools.get('session_approval_pass').execute(
     { description: 'confirm it cleared', session_id: 'session-x' },

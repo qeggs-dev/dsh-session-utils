@@ -5772,30 +5772,31 @@ export function apply(ctx, config = {}) {
 
   // ── session_approval_pass ───────────────────────────────────────────────
 
-  /** Pending approval requests by Session, so one Session can inspect or pass another's. */
-  const pendingApprovals = new Map()
-  let pendingApprovalSeq = 0
+  /**
+   * Pending approval frames forwarded to the UI for one Session.
+   * @param {string} sessionId - target Session id.
+   * @returns {object[]} pending gateway frames.
+   */
+  function pendingApprovalFrames(sessionId) {
+    const gateway = ctx.typertGateway
+    if (gateway === undefined || typeof gateway.pendingRemoteEvents?.values !== 'function') return []
+    const frames = []
+    for (const pending of gateway.pendingRemoteEvents.values()) {
+      if (pending?.frame?.event !== 'approval/request') continue
+      if (String(pending.frame.agentId) !== sessionId) continue
+      frames.push(pending)
+    }
+    return frames
+  }
 
   /**
-   * Track every approval request while the normal answerers still decide it.
-   * Racing `next()` lets this plugin pass a pending request, while the UI
-   * answerer chain keeps working for every request nobody passes.
+   * Settle one forwarded approval the way the UI answerer does.
+   * @param {object} pending - gateway pending frame.
+   * @param {boolean} allow - true grants, false rejects.
    */
-  ctx.on('approval/request', (request, next) => {
-    const sessionId = request?.agent?.session?.id
-    if (typeof sessionId !== 'string' || sessionId.length === 0) return next()
-    const entry = {
-      sessionId,
-      toolName: typeof request?.toolName === 'string' ? request.toolName : '',
-      reason: typeof request?.reason === 'string' ? request.reason : '',
-      settle: undefined
-    }
-    const external = new Promise((resolve) => { entry.settle = resolve })
-    const key = sessionId + ':' + (++pendingApprovalSeq)
-    pendingApprovals.set(key, entry)
-    const normal = Promise.resolve().then(() => next())
-    return Promise.race([normal, external]).finally(() => { pendingApprovals.delete(key) })
-  })
+  function settleApproval(pending, allow) {
+    ctx.typertGateway.settleRemoteEvent(pending, { kind: 'result', value: allow ? 'allowed-once' : 'rejected' })
+  }
 
   registerTool(ctx.tools, {
     name: 'session_approval_pass',
@@ -5846,23 +5847,23 @@ export function apply(ctx, config = {}) {
       }
       const sessionId = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (sessionId.length === 0) throw new Error('session_id is required.')
-      const rows = [...pendingApprovals.values()].filter((entry) => entry.sessionId === sessionId)
+      if (ctx.typertGateway === undefined) {
+        throw new Error('The Host approval gateway is unavailable, so pending approvals cannot be inspected.')
+      }
+      const frames = pendingApprovalFrames(sessionId)
       if (typeof input.allow === 'boolean') {
-        for (const row of rows) {
-          try {
-            row.settle(input.allow ? 'allowed-once' : 'rejected')
-          } catch {
-            // Already settled by the UI answerer.
-          }
-        }
-        return { ok: true, sessionId, waiting: rows.length > 0, count: rows.length, passed: rows.length, allow: input.allow }
+        for (const frame of frames) settleApproval(frame, input.allow)
+        return { ok: true, sessionId, waiting: frames.length > 0, count: frames.length, passed: frames.length, allow: input.allow }
       }
       return {
         ok: true,
         sessionId,
-        waiting: rows.length > 0,
-        count: rows.length,
-        pending: rows.map((row) => ({ toolName: row.toolName, reason: row.reason }))
+        waiting: frames.length > 0,
+        count: frames.length,
+        pending: frames.map((frame) => ({
+          toolName: typeof frame.frame.request?.toolName === 'string' ? frame.frame.request.toolName : '',
+          reason: typeof frame.frame.request?.reason === 'string' ? frame.frame.request.reason : ''
+        }))
       }
     }
   })

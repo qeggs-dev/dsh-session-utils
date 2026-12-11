@@ -181,6 +181,10 @@ window.__ModuleLoader__.load({
       providers: 'Providers',
       about: 'About',
       generalHint: 'These values apply immediately when saved and persist in this profile\'s session-utils.json.',
+      features: 'Features',
+      limits: 'Limits',
+      features: '功能开关',
+      limits: '阈值与限制',
       switchOn: 'On',
       switchOff: 'Off',
       allowCrossWorkspace: 'Allow operations across workspaces (allowCrossWorkspace)',
@@ -432,9 +436,58 @@ window.__ModuleLoader__.load({
       cursor: 'pointer'
     })
 
+    /** Modern card styling for the settings page. */
+    const SETTINGS_CSS = [
+      '.su-settings{display:flex;flex-direction:column;gap:14px;padding:4px 2px 10px;font-size:13px;color:var(--dsw-alias-label-primary)}',
+      '.su-head{display:flex;align-items:baseline;gap:10px}',
+      '.su-title{font-size:16px;font-weight:650;letter-spacing:-.01em}',
+      '.su-sub{font-size:11.5px;color:var(--dsw-alias-label-secondary)}',
+      '.su-savebar{display:flex;align-items:center;gap:10px}',
+      '.su-head .su-savebar{margin-left:auto}',
+      '.su-tabs{display:flex;gap:3px;padding:4px;border-radius:12px;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.08));border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22))}',
+      '.su-tab{border:0;background:transparent;color:var(--dsw-alias-label-secondary);padding:6px 14px;border-radius:9px;font:inherit;font-size:12.5px;cursor:pointer;transition:background .12s,color .12s}',
+      '.su-tab:hover{color:var(--dsw-alias-label-primary)}',
+      '.su-tab[data-active="true"]{background:var(--dsw-alias-bg-layer-1,#17171b);color:var(--dsw-alias-label-primary);box-shadow:0 1px 3px rgba(0,0,0,.22)}',
+      '.su-panel{display:flex;flex-direction:column;gap:12px}',
+      '.su-card{border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:14px;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.06));padding:14px 16px}',
+      '.su-card-head{font-weight:600;font-size:13px;margin-bottom:4px}',
+      '.su-card-desc{font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary);margin-bottom:10px}',
+      '.su-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:4px}',
+      '.su-field{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:10px;transition:background .12s}',
+      '.su-field:hover{background:rgba(127,127,127,.08)}',
+      '.su-field-label{flex:1;font-size:12.5px}',
+      '.su-input{width:112px;padding:5px 8px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.28));border-radius:8px;background:var(--dsw-alias-bg-layer-1,#151519);color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px}',
+      '.su-btn{border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.28));background:transparent;color:var(--dsw-alias-label-primary);border-radius:9px;padding:6px 14px;font:inherit;font-size:12.5px;cursor:pointer;transition:background .12s}',
+      '.su-btn:hover:not(:disabled){background:rgba(127,127,127,.12)}',
+      '.su-btn:disabled{cursor:default;opacity:.6}',
+      '.su-btn-primary{background:var(--dsw-alias-brand-primary,#4c8dff);color:#fff;border-color:transparent}',
+      '.su-btn-primary:hover:not(:disabled){filter:brightness(1.08);background:var(--dsw-alias-brand-primary,#4c8dff)}',
+      '.su-btn-danger{color:var(--dsw-alias-state-error-primary,#f2637b);border-color:rgba(242,99,123,.35)}',
+      '.su-ok{font-size:12px;color:var(--dsw-alias-state-success-primary,#39b97a)}',
+      '.su-err{font-size:12px;color:var(--dsw-alias-state-error-primary,#f2637b)}',
+      '.su-link{border:0;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;cursor:pointer;padding:0}',
+      '.su-tool-head{display:grid;grid-template-columns:56px 56px 1fr;gap:10px;padding:0 12px 6px;font-size:11px;letter-spacing:.02em;color:var(--dsw-alias-label-secondary)}',
+      '.su-tool-row{padding:8px 12px;border:1px solid transparent;border-radius:10px;transition:background .12s,border-color .12s}',
+      '.su-tool-row:hover{background:rgba(127,127,127,.07);border-color:var(--dsw-alias-border-l1,rgba(127,127,127,.18))}',
+      '.su-tool-line{display:flex;align-items:center;gap:10px}',
+      '.su-switch-slot{width:44px;display:flex;flex-shrink:0}',
+      '.su-tool-name{flex:1;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;cursor:pointer;user-select:none}',
+      '.su-caret{color:var(--dsw-alias-label-secondary);font-size:11px;margin-left:6px}',
+      '.su-tag{font-size:11px;color:var(--dsw-alias-label-secondary);margin-left:8px}',
+      '.su-tool-details{margin-top:10px;padding-top:10px;border-top:1px dashed var(--dsw-alias-border-l1,rgba(127,127,127,.25));font-size:11.5px;color:var(--dsw-alias-label-secondary)}',
+      '.su-kv{margin-top:6px}',
+      '.su-kv b{color:var(--dsw-alias-label-primary);font-weight:600}',
+      '.su-schema{margin:4px 0 0;padding:8px 10px;font-size:11px;line-height:1.45;max-height:220px;overflow:auto;border-radius:8px;background:rgba(0,0,0,.18);border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.18));white-space:pre-wrap;word-break:break-word}',
+      '.su-provider{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:10px;border:1px solid transparent;transition:background .12s}',
+      '.su-provider:hover{background:rgba(127,127,127,.07);border-color:var(--dsw-alias-border-l1,rgba(127,127,127,.18))}',
+      '.su-provider-name{font-weight:600;font-size:13px}',
+      '.su-provider-meta{font-size:11.5px;color:var(--dsw-alias-label-secondary);margin-top:2px}',
+      '.su-chip{font-size:10.5px;padding:1px 7px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.3));color:var(--dsw-alias-label-secondary);margin-left:6px}',
+      '.su-muted{font-size:12px;color:var(--dsw-alias-label-secondary)}'
+    ].join(String.fromCharCode(10))
+
     /**
-     * The Session Utils settings page: horizontal tabs for approvals,
-     * providers, and about.
+     * The Session Utils settings page: a modern card layout with pill tabs.
      *
      * @param {{ t?: (key: string) => string }} props - slot props plus locale.
      */
@@ -452,7 +505,7 @@ window.__ModuleLoader__.load({
         setError('')
         settingsFetch(tokenRef, STATE_URL).then(
           (body) => { setState(body); setSaved('') },
-          (err) => setError(`${t('loadFailed')}: ${String(err?.message ?? err)}`)
+          (err) => setError(t('loadFailed') + ': ' + String(err?.message ?? err))
         )
       }, [t])
 
@@ -500,7 +553,7 @@ window.__ModuleLoader__.load({
           setSaved(t('saved'))
           setTimeout(load, 1000)
         } catch (err) {
-          setError(`${t('saveFailed')}: ${String(err?.message ?? err)}`)
+          setError(t('saveFailed') + ': ' + String(err?.message ?? err))
         } finally {
           setBusy(false)
         }
@@ -520,7 +573,7 @@ window.__ModuleLoader__.load({
           setState((current) => current === null ? current : { ...current, general: body.general })
           setSaved(t('saved'))
         } catch (err) {
-          setError(`${t('saveFailed')}: ${String(err?.message ?? err)}`)
+          setError(t('saveFailed') + ': ' + String(err?.message ?? err))
         } finally {
           setBusy(false)
         }
@@ -538,7 +591,7 @@ window.__ModuleLoader__.load({
           })
           setState((current) => current === null ? current : { ...current, providers: body.providers })
         } catch (err) {
-          setError(`${t('removeFailed')}: ${String(err?.message ?? err)}`)
+          setError(t('removeFailed') + ': ' + String(err?.message ?? err))
         } finally {
           setBusy(false)
         }
@@ -551,291 +604,186 @@ window.__ModuleLoader__.load({
         ['about', t('about')]
       ]
 
+      const statusLine = h('div', { className: 'su-savebar' },
+        saved === '' ? null : h('span', { className: 'su-ok' }, saved),
+        error === '' ? null : h('span', { className: 'su-err' }, error))
+
+      const saveBar = (onSave) => h('div', { className: 'su-savebar' },
+        h('button', {
+          type: 'button',
+          className: 'su-btn su-btn-primary',
+          disabled: busy,
+          onClick: () => Promise.resolve().then(onSave)
+        }, busy ? t('saving') : t('save')),
+        saved === '' ? null : h('span', { className: 'su-ok' }, saved),
+        error === '' ? null : h('span', { className: 'su-err' }, error),
+        h('button', {
+          type: 'button',
+          className: 'su-link',
+          onClick: () => { setError(''); load() }
+        }, t('retry')))
+
+      const switchField = (key, label) => {
+        const on = state.general[key] === true
+        if (OfficialSwitch !== undefined) {
+          return h('div', { className: 'su-field' },
+            h(OfficialSwitch, {
+              checked: on,
+              label: '',
+              onChange: (next) => setState((current) => current === null ? current : {
+                ...current,
+                general: { ...current.general, [key]: next === true }
+              })
+            }),
+            h('span', { className: 'su-field-label' }, label))
+        }
+        return h('div', { className: 'su-field' },
+          h('button', {
+            type: 'button',
+            role: 'switch',
+            'aria-checked': on ? 'true' : 'false',
+            'aria-label': label,
+            title: label,
+            onClick: () => setState((current) => current === null ? current : {
+              ...current,
+              general: { ...current.general, [key]: !on }
+            }),
+            className: on ? 'su-btn su-btn-primary' : 'su-btn'
+          }, on ? t('switchOn') : t('switchOff')),
+          h('span', { className: 'su-field-label' }, label))
+      }
+
+      const numberField = (key, label, min, max, step) => h('label', { className: 'su-field' },
+        h('span', { className: 'su-field-label' }, label),
+        h('input', {
+          type: 'number',
+          min,
+          max,
+          step,
+          value: state.general[key],
+          className: 'su-input',
+          onChange: (event) => {
+            const value = Number(event.target.value)
+            if (Number.isFinite(value)) {
+              setState((current) => current === null ? current : {
+                ...current,
+                general: { ...current.general, [key]: value }
+              })
+            }
+          }
+        }))
+
+      const rowSwitch = (checked, onChange) => OfficialSwitch !== undefined
+        ? h(OfficialSwitch, { checked, label: '', onChange })
+        : h('input', { type: 'checkbox', checked, onChange })
+
       const panel = (() => {
         if (state === null) {
-          return h('div', { style: { padding: '18px 0', color: 'var(--dsw-alias-label-secondary)' } }, error === '' ? '…' : error)
+          return h('div', { className: 'su-card' },
+            h('div', { className: 'su-muted' }, error === '' ? '…' : error))
         }
         if (tab === 'general') {
-          const patchGeneral = (next) => {
-            setSaved('')
-            setState((current) => current === null ? current : { ...current, general: { ...current.general, ...next } })
-          }
-          const rowStyle = {
-            display: 'flex',
-            alignItems: 'center',
-            gap: 10,
-            padding: '9px 12px',
-            border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))',
-            borderRadius: 10
-          }
-          const inputStyle = {
-            width: 140,
-            padding: '3px 6px',
-            border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))',
-            borderRadius: 6,
-            background: 'transparent',
-            color: 'var(--dsw-alias-label-primary)',
-            font: 'inherit',
-            fontSize: 12
-          }
-          const numberField = (key, label, min, max, step) => h(
-            'label',
-            { style: rowStyle },
-            h('span', { style: { flex: 1, fontSize: 12.5 } }, label),
-            h('input', {
-              type: 'number',
-              min,
-              max,
-              step,
-              value: state.general[key],
-              onChange: (event) => {
-                const value = Number(event.target.value)
-                if (Number.isFinite(value)) patchGeneral({ [key]: value })
-              },
-              style: inputStyle
-            })
-          )
-          // Prefer the official primitives Switch (the one the built-in settings
-          // pages use); fall back to the page's button styling when unavailable.
-          const switchField = (key, label) => {
-            const on = state.general[key] === true
-            if (OfficialSwitch !== undefined) {
-              return h(
-                'div',
-                { style: { ...rowStyle, cursor: 'default' } },
-                h(OfficialSwitch, {
-                  checked: on,
-                  label,
-                  onChange: (next) => patchGeneral({ [key]: next === true })
-                }),
-                h('span', { style: { flex: 1, fontSize: 12.5 } }, label)
-              )
-            }
-            return h(
-              'div',
-              { style: { ...rowStyle, cursor: 'default' } },
-              h(
-                'button',
-                {
-                  type: 'button',
-                  role: 'switch',
-                  'aria-checked': on ? 'true' : 'false',
-                  'aria-label': label,
-                  title: label,
-                  onClick: () => patchGeneral({ [key]: !on }),
-                  style: {
-                    flex: '0 0 auto',
-                    minWidth: 46,
-                    height: 28,
-                    padding: '0 12px',
-                    border: '1px solid var(--dsw-alias-border-l1)',
-                    background: 'var(--dsw-alias-bg-layer-2)',
-                    color: on
-                      ? 'var(--dsw-alias-label-primary)'
-                      : 'var(--dsw-alias-label-secondary)',
-                    borderRadius: 8,
-                    font: 'inherit',
-                    fontSize: 12.5,
-                    cursor: 'pointer'
-                  }
-                },
-                on ? t('switchOn') : t('switchOff')
-              ),
-              h('span', { style: { flex: 1, fontSize: 12.5 } }, label)
-            )
-          }
-          return h(
-            'div',
-            { style: { display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 12 } },
-            h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, t('generalHint')),
-            switchField('allowCrossWorkspace', t('allowCrossWorkspace')),
-            switchField('markSender', t('markSender')),
-            switchField('workspaceTasksEnabled', t('workspaceTasks')),
-            switchField('toolShellEnabled', t('toolShell')),
-            numberField('maxTasksPerBoard', t('maxTasksPerBoard'), 1, 5000, 10),
-            numberField('maxSearchScan', t('maxSearchScan'), 0, 20000, 100),
-            numberField('maxUsageSessions', t('maxUsageSessions'), 1, 1000, 10),
-            numberField('waitTimeoutMs', t('waitTimeout'), 1000, 600000, 1000),
-            numberField('wakeGraceMs', t('wakeGrace'), 0, 30000, 500),
-            numberField('maxListedSessions', t('maxListed'), 1, 100, 1),
-            numberField('maxChars', t('maxChars'), 1, 1000000, 100),
-            h(
-              'div',
-              { style: { display: 'flex', alignItems: 'center', gap: 10 } },
-              h('button', {
-                type: 'button',
-                disabled: busy,
-                onClick: () => Promise.resolve().then(() => saveGeneral()),
-                style: {
-                  border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))',
-                  background: 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.12))',
-                  color: 'var(--dsw-alias-label-primary)',
-                  borderRadius: 8,
-                  padding: '5px 14px',
-                  font: 'inherit',
-                  fontSize: 12.5,
-                  cursor: busy ? 'default' : 'pointer'
-                }
-              }, busy ? t('saving') : t('save')),
-              saved === '' ? null : h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-state-success-primary)' } }, saved),
-              error === '' ? null : h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' } }, error),
-              h('button', {
-                type: 'button',
-                onClick: () => { setError(''); load() },
-                style: { border: 'none', background: 'transparent', color: 'var(--dsw-alias-label-secondary)', font: 'inherit', fontSize: 12, cursor: 'pointer' }
-              }, t('retry'))
-            )
-          )
+          return h('div', { className: 'su-panel' },
+            h('div', { className: 'su-card' },
+              h('div', { className: 'su-card-head' }, t('features')),
+              h('div', { className: 'su-card-desc' }, t('generalHint')),
+              h('div', { className: 'su-grid' },
+                switchField('allowCrossWorkspace', t('allowCrossWorkspace')),
+                switchField('markSender', t('markSender')),
+                switchField('workspaceTasksEnabled', t('workspaceTasks')),
+                switchField('toolShellEnabled', t('toolShell')))),
+            h('div', { className: 'su-card' },
+              h('div', { className: 'su-card-head' }, t('limits')),
+              h('div', { className: 'su-grid' },
+                numberField('maxTasksPerBoard', t('maxTasksPerBoard'), 1, 5000, 10),
+                numberField('maxSearchScan', t('maxSearchScan'), 0, 20000, 100),
+                numberField('maxUsageSessions', t('maxUsageSessions'), 1, 1000, 10),
+                numberField('waitTimeoutMs', t('waitTimeout'), 1000, 600000, 1000),
+                numberField('wakeGraceMs', t('wakeGrace'), 0, 30000, 500),
+                numberField('maxListedSessions', t('maxListed'), 1, 100, 1),
+                numberField('maxChars', t('maxChars'), 1, 1000000, 100))),
+            saveBar(saveGeneral))
         }
         if (tab === 'providers') {
-          return h(
-            'div',
-            { style: { display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 12 } },
-            state.providers.map((provider) => h(
-              'div',
-              {
-                key: provider.namespace,
-                style: {
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 10,
-                  padding: '10px 12px',
-                  border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))',
-                  borderRadius: 10
-                }
-              },
-              h(
-                'div',
-                { style: { flex: 1, minWidth: 0 } },
-                h('div', { style: { fontWeight: 600, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis' } }, `${provider.namespace}:`),
-                h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)', marginTop: 2 } },
-                  `${provider.title} · ${t('capabilities')}: ${provider.capabilities.length}`)
-              ),
-              provider.builtIn
-                ? h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary)', border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))', borderRadius: 6, padding: '1px 6px' } }, t('builtIn'))
-                : h('button', {
-                    type: 'button',
-                    disabled: busy,
-                    onClick: () => Promise.resolve().then(() => removeProvider(provider.namespace)),
-                    style: {
-                      border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))',
-                      background: 'transparent',
-                      color: 'var(--dsw-alias-state-error-primary)',
-                      borderRadius: 7,
-                      padding: '3px 9px',
-                      font: 'inherit',
-                      fontSize: 12,
-                      cursor: busy ? 'default' : 'pointer'
-                    }
-                  }, t('remove'))
-            )),
-            state.providers.length <= 1 ? h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, t('emptyProviders')) : null,
-            h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, t('localNote'))
-          )
+          return h('div', { className: 'su-panel' },
+            h('div', { className: 'su-card' },
+              h('div', { className: 'su-card-head' }, t('providers')),
+              state.providers.map((provider) => h('div', { key: provider.namespace, className: 'su-provider' },
+                h('div', { style: { flex: 1, minWidth: 0 } },
+                  h('div', { className: 'su-provider-name' }, provider.namespace,
+                    provider.builtIn ? h('span', { className: 'su-chip' }, t('builtIn')) : null),
+                  h('div', { className: 'su-provider-meta' },
+                    provider.title + ' · ' + t('capabilities') + ': ' + provider.capabilities.length)),
+                provider.builtIn
+                  ? null
+                  : h('button', {
+                      type: 'button',
+                      disabled: busy,
+                      className: 'su-btn su-btn-danger',
+                      onClick: () => Promise.resolve().then(() => removeProvider(provider.namespace))
+                    }, t('remove'))))),
+            state.providers.length <= 1
+              ? h('div', { className: 'su-muted' }, t('emptyProviders'))
+              : null,
+            h('div', { className: 'su-muted' }, t('localNote')))
         }
         if (tab === 'about') {
-          return h(
-            'div',
-            { style: { display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 12, fontSize: 13 } },
-            h('div', null, `${t('version')}: ${state.version ?? '0.0.0'}`),
-            h('div', { style: { color: 'var(--dsw-alias-label-secondary)' } }, `${t('tools')}: ${state.approval.length}`),
-            h('div', { style: { color: 'var(--dsw-alias-label-secondary)' } }, t('aboutHint'))
-          )
+          return h('div', { className: 'su-panel' },
+            h('div', { className: 'su-card' },
+              h('div', { className: 'su-card-head' }, t('about')),
+              h('div', { className: 'su-kv' }, t('version') + ': ' + (state.version ?? '0.0.0')),
+              h('div', { className: 'su-kv' }, t('tools') + ': ' + state.approval.length),
+              h('div', { className: 'su-card-desc', style: { marginTop: 8, marginBottom: 0 } }, t('aboutHint'))))
         }
-        return h(
-          'div',
-          { style: { display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 12 } },
-          h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, t('permissionsHint')),
-          h('div', { style: { display: 'grid', gridTemplateColumns: '64px 64px 1fr', gap: 10, padding: '0 12px', fontSize: 11.5, color: 'var(--dsw-alias-label-secondary)' } },
-            h('span', null, t('toolEnabled')),
-            h('span', null, t('toolApproval')),
-            h('span', null, t('permissions'))),
-          state.approval.map((tool) => {
-            const enabled = tool.enabled !== false
-            const open = expanded === tool.name
-            const rowSwitch = (checked, onChange) => OfficialSwitch !== undefined
-              ? h(OfficialSwitch, { checked, label: '', onChange })
-              : h('input', { type: 'checkbox', checked, onChange })
-            const preStyle = { margin: '4px 0 0', padding: '6px 8px', fontSize: 11, maxHeight: 200, overflow: 'auto', background: 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.12))', borderRadius: 6 }
-            return h(
-              'div',
-              {
-                key: tool.name,
-                style: {
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                  padding: '8px 12px',
-                  border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))',
-                  borderRadius: 10
-                }
-              },
-              h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
-                h('span', { style: { width: 44, display: 'flex' } }, rowSwitch(enabled, () => toggleEnabled(tool.name))),
-                h('span', { style: { width: 44, display: 'flex' } }, rowSwitch(tool.approval !== false, () => toggle(tool.name))),
-                h('span', {
-                  title: tool.description || '',
-                  onClick: () => setExpanded(open ? '' : tool.name),
-                  style: { flex: 1, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12.5, cursor: 'pointer', userSelect: 'none' }
-                },
-                  tool.name,
-                  h('span', { style: { marginLeft: 6, color: 'var(--dsw-alias-label-secondary)', fontSize: 11 } }, open ? '▾' : '▸'),
-                  enabled ? null : h('span', { style: { marginLeft: 8, fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } }, t('toolOff')))
-              ),
-              open ? h('div', { style: { fontSize: 11.5, color: 'var(--dsw-alias-label-secondary)' } },
-                h('div', null, h('b', null, t('toolDescription') + ': '), tool.description || '—'),
-                h('div', { style: { marginTop: 6 } }, h('b', null, t('toolParameters') + ':')),
-                h('pre', { style: preStyle }, JSON.stringify(tool.parameters ?? {}, null, 2)),
-                h('div', { style: { marginTop: 6 } }, h('b', null, t('toolReturns') + ':')),
-                h('pre', { style: preStyle }, JSON.stringify(tool.outputSchema ?? {}, null, 2))) : null
-            )
-          }),
-          h(
-            'div',
-            { style: { display: 'flex', alignItems: 'center', gap: 10 } },
-            h('button', {
-              type: 'button',
-              disabled: busy,
-              onClick: () => Promise.resolve().then(() => save()),
-              style: {
-                border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))',
-                background: 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.12))',
-                color: 'var(--dsw-alias-label-primary)',
-                borderRadius: 8,
-                padding: '5px 14px',
-                font: 'inherit',
-                fontSize: 12.5,
-                cursor: busy ? 'default' : 'pointer'
-              }
-            }, busy ? t('saving') : t('save')),
-            saved === '' ? null : h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-state-success-primary)' } }, saved),
-            error === '' ? null : h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-state-error-primary)' } }, error),
-            h('button', {
-              type: 'button',
-              onClick: () => { setError(''); load() },
-              style: { border: 'none', background: 'transparent', color: 'var(--dsw-alias-label-secondary)', font: 'inherit', fontSize: 12, cursor: 'pointer' }
-            }, t('retry'))
-          )
-        )
+        return h('div', { className: 'su-panel' },
+          h('div', { className: 'su-card' },
+            h('div', { className: 'su-card-desc' }, t('permissionsHint')),
+            h('div', { className: 'su-tool-head' },
+              h('span', null, t('toolEnabled')),
+              h('span', null, t('toolApproval')),
+              h('span', null, t('permissions'))),
+            state.approval.map((tool) => {
+              const enabled = tool.enabled !== false
+              const open = expanded === tool.name
+              return h('div', { key: tool.name, className: 'su-tool-row' },
+                h('div', { className: 'su-tool-line' },
+                  h('span', { className: 'su-switch-slot' }, rowSwitch(enabled, () => toggleEnabled(tool.name))),
+                  h('span', { className: 'su-switch-slot' }, rowSwitch(tool.approval !== false, () => toggle(tool.name))),
+                  h('span', {
+                    title: tool.description || '',
+                    onClick: () => setExpanded(open ? '' : tool.name),
+                    className: 'su-tool-name'
+                  },
+                    tool.name,
+                    h('span', { className: 'su-caret' }, open ? '▾' : '▸'),
+                    enabled ? null : h('span', { className: 'su-tag' }, t('toolOff')))),
+                open ? h('div', { className: 'su-tool-details' },
+                  h('div', { className: 'su-kv' }, h('b', null, t('toolDescription') + ': '), tool.description || '—'),
+                  h('div', { className: 'su-kv' }, h('b', null, t('toolParameters') + ':')),
+                  h('pre', { className: 'su-schema' }, JSON.stringify(tool.parameters ?? {}, null, 2)),
+                  h('div', { className: 'su-kv' }, h('b', null, t('toolReturns') + ':')),
+                  h('pre', { className: 'su-schema' }, JSON.stringify(tool.outputSchema ?? {}, null, 2))) : null)
+            })),
+          saveBar(save))
       })()
 
-      return h(
-        'div',
-        { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-        h(
-          'div',
-          { role: 'tablist', style: { display: 'flex', gap: 2, borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))' } },
+      return h('div', { className: 'su-settings' },
+        h('style', { key: 'su-settings-style' }, SETTINGS_CSS),
+        h('div', { className: 'su-head' },
+          h('div', { className: 'su-title' }, 'Session Utils'),
+          h('div', { className: 'su-sub' }, 'v' + (state?.version ?? '0.0.0')),
+          statusLine),
+        h('div', { role: 'tablist', className: 'su-tabs' },
           tabs.map(([id, label]) => h('button', {
             key: id,
             type: 'button',
             role: 'tab',
+            className: 'su-tab',
+            'data-active': tab === id ? 'true' : 'false',
             'aria-selected': tab === id,
-            onClick: () => setTab(id),
-            style: TAB_STYLE(tab === id)
-          }, label))
-        ),
-        panel
-      )
+            onClick: () => setTab(id)
+          }, label))),
+        panel)
     }
 
     /**

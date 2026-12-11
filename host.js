@@ -5772,14 +5772,20 @@ export function apply(ctx, config = {}) {
 
   // ── session_approval_pass ───────────────────────────────────────────────
 
+  /** The Host approval gateway, resolved when the service is available. */
+  let approvalGateway
+  ctx.inject(['typertGateway'], (scope) => {
+    approvalGateway = scope.typertGateway
+    return () => { approvalGateway = undefined }
+  })
+
   /**
    * Pending approval frames forwarded to the UI for one Session.
    * @param {string} sessionId - target Session id.
    * @returns {object[]} pending gateway frames.
    */
-  function pendingApprovalFrames(sessionId) {
-    const gateway = ctx.typertGateway
-    if (gateway === undefined || typeof gateway.pendingRemoteEvents?.values !== 'function') return []
+  function pendingApprovalFrames(gateway, sessionId) {
+    if (typeof gateway.pendingRemoteEvents?.values !== 'function') return []
     const frames = []
     for (const pending of gateway.pendingRemoteEvents.values()) {
       if (pending?.frame?.event !== 'approval/request') continue
@@ -5794,8 +5800,8 @@ export function apply(ctx, config = {}) {
    * @param {object} pending - gateway pending frame.
    * @param {boolean} allow - true grants, false rejects.
    */
-  function settleApproval(pending, allow) {
-    ctx.typertGateway.settleRemoteEvent(pending, { kind: 'result', value: allow ? 'allowed-once' : 'rejected' })
+  function settleApproval(gateway, pending, allow) {
+    gateway.settleRemoteEvent(pending, { kind: 'result', value: allow ? 'allowed-once' : 'rejected' })
   }
 
   registerTool(ctx.tools, {
@@ -5847,12 +5853,13 @@ export function apply(ctx, config = {}) {
       }
       const sessionId = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (sessionId.length === 0) throw new Error('session_id is required.')
-      if (ctx.typertGateway === undefined) {
+      const gateway = approvalGateway
+      if (gateway === undefined) {
         throw new Error('The Host approval gateway is unavailable, so pending approvals cannot be inspected.')
       }
-      const frames = pendingApprovalFrames(sessionId)
+      const frames = pendingApprovalFrames(gateway, sessionId)
       if (typeof input.allow === 'boolean') {
-        for (const frame of frames) settleApproval(frame, input.allow)
+        for (const frame of frames) settleApproval(gateway, frame, input.allow)
         return { ok: true, sessionId, waiting: frames.length > 0, count: frames.length, passed: frames.length, allow: input.allow }
       }
       return {

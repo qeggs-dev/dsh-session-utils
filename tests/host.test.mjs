@@ -85,7 +85,14 @@ function harness(options = {}) {
         }
       },
       ...(options.sleepControl === undefined ? {} : { sleepControl: options.sleepControl }),
-      ...(waitControl === undefined ? {} : { waitControl })
+      ...(waitControl === undefined ? {} : { waitControl }),
+      typertGateway: {
+        pendingRemoteEvents: new Map(),
+        settleRemoteEvent(pending, outcome) {
+          this.pendingRemoteEvents.delete(pending.id)
+          if (typeof pending.settle === 'function') pending.settle(outcome)
+        }
+      }
     }
   }
 
@@ -153,13 +160,6 @@ function harness(options = {}) {
     on(event, listener) {
       state.listeners.set(event, listener)
       return () => state.listeners.delete(event)
-    },
-    typertGateway: {
-      pendingRemoteEvents: new Map(),
-      settleRemoteEvent(pending, outcome) {
-        this.pendingRemoteEvents.delete(pending.id)
-        if (typeof pending.settle === 'function') pending.settle(outcome)
-      }
     },
     get(name) {
       return state.services[name]
@@ -2354,7 +2354,7 @@ test('session_approval_pass is gated by the setting and can pass a pending appro
 
   const h = harness({ config: { allowCrossSessionApproval: true } })
   const outcomes = []
-  h.ctx.typertGateway.pendingRemoteEvents.set('approval-1', {
+  h.state.services.typertGateway.pendingRemoteEvents.set('approval-1', {
     id: 'approval-1',
     frame: {
       event: 'approval/request',

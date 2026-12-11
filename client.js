@@ -788,7 +788,8 @@ window.__ModuleLoader__.load({
                 h('div', { style: { marginTop: 6 } }, h('b', null, t('toolReturns') + ':')),
                 h('pre', { style: preStyle }, JSON.stringify(tool.outputSchema ?? {}, null, 2))) : null
             )
-          }),          h(
+          }),
+          h(
             'div',
             { style: { display: 'flex', alignItems: 'center', gap: 10 } },
             h('button', {

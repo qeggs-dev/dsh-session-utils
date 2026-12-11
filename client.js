@@ -97,6 +97,7 @@ window.__ModuleLoader__.load({
     const STATE_URL = '/session-utils/api/state'
     const APPROVAL_URL = '/session-utils/api/approval'
     const GENERAL_URL = '/session-utils/api/general'
+    const TOOLS_URL = '/session-utils/api/tools'
     const REMOVE_URL = '/session-utils/api/providers/remove'
     const TOKEN_HEADER = 'x-dsh-session-utils'
 
@@ -124,7 +125,14 @@ window.__ModuleLoader__.load({
     const SETTINGS = {
       section: '会话工具',
       general: '常规',
-      permissions: '权限',
+      permissions: '工具列表',
+      toolEnabled: '启用',
+      toolApproval: '审批',
+      toolOff: '未注册',
+      toolDetails: '详情',
+      toolDescription: '描述',
+      toolParameters: '参数 schema',
+      toolReturns: '返回 schema',
       providers: '提供方',
       about: '关于',
       generalHint: '这些值可以直接修改，保存后立即生效，并持久化到当前 profile 的 session-utils.json。',
@@ -141,7 +149,7 @@ window.__ModuleLoader__.load({
       maxTasksPerBoard: '工作区任务板上限（maxTasksPerBoard）',
       maxSearchScan: '搜索扫描预算默认值（maxSearchScan）',
       maxUsageSessions: '用量统计会话上限（maxUsageSessions）',
-      permissionsHint: '列表包含全部工具：写工具默认需要审批，只读工具默认不需要。切换开关后保存即可；完全权限的会话本来就不弹。',
+      permissionsHint: '左列开关决定工具是否注册（关闭后模型看不到它）；右列是原来的审批开关。悬停名称可看描述，点击名称展开参数与返回 schema。',
       save: '保存',
       saving: '保存中…',
       saved: '已保存，配置正在应用',
@@ -162,7 +170,14 @@ window.__ModuleLoader__.load({
     const SETTINGS_EN = {
       section: 'Session Utils',
       general: 'General',
-      permissions: 'Permissions',
+      permissions: 'Tool list',
+      toolEnabled: 'Enabled',
+      toolApproval: 'Approval',
+      toolOff: 'Not registered',
+      toolDetails: 'Details',
+      toolDescription: 'Description',
+      toolParameters: 'Parameters schema',
+      toolReturns: 'Returns schema',
       providers: 'Providers',
       about: 'About',
       generalHint: 'These values apply immediately when saved and persist in this profile\'s session-utils.json.',
@@ -430,6 +445,7 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState('')
       const [busy, setBusy] = React.useState(false)
       const [saved, setSaved] = React.useState('')
+      const [expanded, setExpanded] = React.useState('')
       const tokenRef = React.useRef('')
 
       const load = React.useCallback(() => {
@@ -448,6 +464,25 @@ window.__ModuleLoader__.load({
           ...current,
           approval: current.approval.map((tool) => tool.name === name ? { ...tool, approval: !tool.approval } : tool)
         })
+      }
+
+      const toggleEnabled = (name) => {
+        if (state === null || busy) return
+        const tools = Object.fromEntries(state.approval.map((tool) => [tool.name, tool.enabled !== false]))
+        tools[name] = !(tools[name] === true)
+        setBusy(true)
+        setError('')
+        setSaved('')
+        settingsFetch(tokenRef, TOOLS_URL, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ tools })
+        }).then((body) => {
+          setState((current) => current === null ? current : { ...current, approval: body.approval })
+          setSaved(t('saved'))
+        }, (err) => {
+          setError(t('saveFailed') + ': ' + String(err?.message ?? err))
+        }).finally(() => setBusy(false))
       }
 
       const save = async () => {
@@ -711,35 +746,49 @@ window.__ModuleLoader__.load({
           'div',
           { style: { display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 12 } },
           h('div', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, t('permissionsHint')),
-          state.approval.map((tool) => h(
-            'div',
-            {
-              key: tool.name,
-              style: {
-                display: 'flex',
-                alignItems: 'center',
-                gap: 10,
-                padding: '9px 12px',
-                border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))',
-                borderRadius: 10
-              }
-            },
-            OfficialSwitch !== undefined
-              ? h(OfficialSwitch, {
-                  checked: tool.approval !== false,
-                  label: tool.name,
-                  onChange: () => toggle(tool.name)
-                })
-              : h('input', {
-                  type: 'checkbox',
-                  checked: tool.approval !== false,
-                  onChange: () => toggle(tool.name)
-                }),
-            h('span', { style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12.5, flex: 1 } }, tool.name),
-            h('span', { style: { fontSize: 11.5, color: 'var(--dsw-alias-label-secondary)' } },
-              tool.approval === false ? 'off' : 'ask')
-          )),
-          h(
+          h('div', { style: { display: 'grid', gridTemplateColumns: '64px 1fr 84px', gap: 10, padding: '0 12px', fontSize: 11.5, color: 'var(--dsw-alias-label-secondary)' } },
+            h('span', null, t('toolEnabled')),
+            h('span', null, t('permissions')),
+            h('span', { style: { textAlign: 'right' } }, t('toolApproval'))),
+          state.approval.map((tool) => {
+            const enabled = tool.enabled !== false
+            const open = expanded === tool.name
+            const rowSwitch = (checked, onChange) => OfficialSwitch !== undefined
+              ? h(OfficialSwitch, { checked, label: '', onChange })
+              : h('input', { type: 'checkbox', checked, onChange })
+            const preStyle = { margin: '4px 0 0', padding: '6px 8px', fontSize: 11, maxHeight: 200, overflow: 'auto', background: 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.12))', borderRadius: 6 }
+            return h(
+              'div',
+              {
+                key: tool.name,
+                style: {
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  padding: '8px 12px',
+                  border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.28))',
+                  borderRadius: 10
+                }
+              },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+                h('span', { style: { width: 44, display: 'flex' } }, rowSwitch(enabled, () => toggleEnabled(tool.name))),
+                h('span', {
+                  title: tool.description || '',
+                  onClick: () => setExpanded(open ? '' : tool.name),
+                  style: { flex: 1, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12.5, cursor: 'pointer', userSelect: 'none' }
+                },
+                  tool.name,
+                  h('span', { style: { marginLeft: 6, color: 'var(--dsw-alias-label-secondary)', fontSize: 11 } }, open ? '▾' : '▸'),
+                  enabled ? null : h('span', { style: { marginLeft: 8, fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } }, t('toolOff'))),
+                h('span', { style: { width: 44, display: 'flex', justifyContent: 'flex-end' } }, rowSwitch(tool.approval !== false, () => toggle(tool.name)))),
+              open ? h('div', { style: { fontSize: 11.5, color: 'var(--dsw-alias-label-secondary)' } },
+                h('div', null, h('b', null, t('toolDescription') + ': '), tool.description || '—'),
+                h('div', { style: { marginTop: 6 } }, h('b', null, t('toolParameters') + ':')),
+                h('pre', { style: preStyle }, JSON.stringify(tool.parameters ?? {}, null, 2)),
+                h('div', { style: { marginTop: 6 } }, h('b', null, t('toolReturns') + ':')),
+                h('pre', { style: preStyle }, JSON.stringify(tool.outputSchema ?? {}, null, 2))) : null
+            )
+          }),          h(
             'div',
             { style: { display: 'flex', alignItems: 'center', gap: 10 } },
             h('button', {

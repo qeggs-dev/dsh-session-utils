@@ -529,6 +529,11 @@ export function apply(ctx, config = {}) {
   /** Tool definitions by name, so the local provider can delegate to them. */
   const definitions = new Map()
 
+  /** Live registration per tool, so the settings page can unregister one. */
+  const toolEntries = new Map()
+  /** Tool names the settings page switched off; they are not registered at all. */
+  const disabledTools = new Set()
+
   /**
    * Purpose of the currently executing call, keyed by its run context.
    *
@@ -585,9 +590,34 @@ export function apply(ctx, config = {}) {
         }
       }
     }
-    const unregister = registry.register(registered)
+    const entry = { registry, registered, unregister: undefined }
+    toolEntries.set(definition.name, entry)
     definitions.set(definition.name, registered)
-    return unregister
+    if (!disabledTools.has(definition.name)) entry.unregister = registry.register(registered)
+    return () => {
+      if (entry.unregister !== undefined) entry.unregister()
+      entry.unregister = undefined
+    }
+  }
+
+  /**
+   * Enable or disable one registered tool. Disabling unregisters it immediately;
+   * enabling registers the stored definition again.
+   */
+  function applyToolEnabled(name, enabled) {
+    const entry = toolEntries.get(name)
+    if (entry === undefined) return false
+    if (enabled) {
+      disabledTools.delete(name)
+      if (entry.unregister === undefined) entry.unregister = entry.registry.register(entry.registered)
+    } else {
+      disabledTools.add(name)
+      if (entry.unregister !== undefined) {
+        entry.unregister()
+        entry.unregister = undefined
+      }
+    }
+    return true
   }
 
   /**
@@ -5787,6 +5817,11 @@ export function apply(ctx, config = {}) {
       if (directory === undefined) return
       const saved = readPersistedSettings(directory)
       applyGeneralSettings(saved.general)
+      if (saved.tools !== null && typeof saved.tools === 'object' && !Array.isArray(saved.tools)) {
+        for (const [name, enabled] of Object.entries(saved.tools)) {
+          if (typeof enabled === 'boolean') applyToolEnabled(name, enabled)
+        }
+      }
       if (saved.approval !== null && typeof saved.approval === 'object' && !Array.isArray(saved.approval)) {
         approvalOverrides.clear()
         for (const [name, value] of Object.entries(saved.approval)) {
@@ -5844,12 +5879,21 @@ export function apply(ctx, config = {}) {
   /** The approval toggle state the page renders (every registered tool). */
   function approvalState() {
     const names = [...definitions.keys()].sort()
-    return names.map((name) => ({
-      name,
-      approval: requiresApproval(name),
-      write: WRITE_TOOLS.includes(name),
-      locked: false
-    }))
+    return names.map((name) => {
+      const entry = toolEntries.get(name)
+      const registered = entry === undefined ? undefined : entry.registered
+      return {
+        name,
+        approval: requiresApproval(name),
+        write: WRITE_TOOLS.includes(name),
+        locked: false,
+        enabled: !disabledTools.has(name),
+        description: registered !== undefined && typeof registered.description === 'string' ? registered.description : '',
+        parameters: registered !== undefined ? registered.parameters ?? null : null,
+        outputSchema: registered !== undefined && registered.output !== undefined ? registered.output.schema ?? null : null,
+        timeoutMs: registered !== undefined && typeof registered.timeoutMs === 'number' ? registered.timeoutMs : null
+      }
+    })
   }
 
   /** Public provider metadata (never the backend object). */
@@ -5869,6 +5913,15 @@ export function apply(ctx, config = {}) {
       throw new Error('The profile directory could not be resolved, so the approval policy cannot be saved.')
     }
     writePersistedSettings(directory, { ...readPersistedSettings(directory), approval: overrides })
+  }
+
+  /** Persist which tools are registered. */
+  async function persistToolsState(tools) {
+    const directory = await profileDirectory()
+    if (directory === undefined) {
+      throw new Error('The profile directory could not be resolved, so the tool list cannot be saved.')
+    }
+    writePersistedSettings(directory, { ...readPersistedSettings(directory), tools })
   }
 
   const pauseGate = createPauseGate()
@@ -5952,6 +6005,31 @@ export function apply(ctx, config = {}) {
         approval: approvalState(),
         providers: providerState()
       })
+    })
+
+    route('/session-utils/api/tools', (request, response) => {
+      if (request.method !== 'POST') return response.writeHead(405).end()
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request) || denyToken(request, response)) return sendSettingsJson(response, 403, { error: 'forbidden' })
+      readSettingsBody(request).then(async (text) => {
+        let body
+        try { body = JSON.parse(text) } catch { return sendSettingsJson(response, 400, { error: 'invalid JSON body' }) }
+        if (body?.tools === null || typeof body?.tools !== 'object' || Array.isArray(body.tools)) {
+          return sendSettingsJson(response, 400, { error: 'tools must be an object of tool name to boolean' })
+        }
+        const next = {}
+        for (const [name, value] of Object.entries(body.tools)) {
+          if (typeof value !== 'boolean') continue
+          if (applyToolEnabled(name, value)) next[name] = value
+        }
+        try {
+          const all = Object.fromEntries([...toolEntries.keys()].map((name) => [name, !disabledTools.has(name)]))
+          await persistToolsState(all)
+        } catch (error) {
+          return sendSettingsJson(response, 500, { error: messageOf(error) })
+        }
+        sendSettingsJson(response, 200, { ok: true, approval: approvalState() })
+      }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
     })
 
     route('/session-utils/api/approval', (request, response) => {

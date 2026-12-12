@@ -1140,15 +1140,35 @@ window.__ModuleLoader__.load({
       const compactRef = React.useRef(false)
       compactRef.current = compact
       React.useEffect(() => {
-        let container = groupRef.current?.parentElement
-        while (container !== null && container !== undefined && container.clientWidth === 0 && container.parentElement) {
-          container = container.parentElement
+        // Pick a layout-stable ancestor: the immediate slots are `display: contents`
+        // and the toolbar row is content-sized, so it shrinks when the labels hide —
+        // measuring it fed the compact decision back into its own input and made the
+        // control flicker between icon and label forms. Only a container that spans
+        // most of its parent is independent of this button's own width.
+        const resolveContainer = () => {
+          let node = groupRef.current?.parentElement
+          let fallback
+          while (node !== null && node !== undefined && node !== document.body) {
+            const display = window.getComputedStyle(node).display
+            const width = node.clientWidth
+            if (display !== 'contents' && display !== 'inline' && width > 0) {
+              fallback = node
+              const parentWidth = node.parentElement?.clientWidth ?? 0
+              if (parentWidth === 0 || width >= parentWidth * 0.9) return node
+            }
+            node = node.parentElement
+          }
+          return fallback
         }
-        if (container === null || container === undefined) return undefined
-        const measure = () => (container.clientWidth > 0 ? container.clientWidth : window.innerWidth)
+        const container = resolveContainer()
+        if (container === undefined) return undefined
+        let lastWidth = 0
         const update = () => {
-          const width = measure()
-          const next = compactRef.current ? width > 392 : width < 380
+          const width = container.clientWidth > 0 ? container.clientWidth : window.innerWidth
+          if (Math.abs(width - lastWidth) < 2) return
+          lastWidth = width
+          // Hysteresis: 380/392 is a dead band so a one-pixel jitter cannot toggle us.
+          const next = width < 380 ? true : width > 392 ? false : compactRef.current
           if (next !== compactRef.current) setCompact(next)
         }
         update()

@@ -6084,7 +6084,10 @@ export function apply(ctx, config = {}) {
 
 
   ctx.inject(['webServer'], (scope) => {
-    const server = scope.webServer ?? scope.get('webServer')
+    // `scope.get` is the supported accessor for an injected service; reading
+    // `scope.webServer` directly can throw "without inject" and abort the whole
+    // registration, which silently removes every settings route.
+    const server = scope.get('webServer')
     if (server === undefined) return
     let webOrigin
     try {

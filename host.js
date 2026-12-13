@@ -653,6 +653,92 @@ export function apply(ctx, config = {}) {
   }
 
   /**
+   * Plugin API shared with other plugins.
+   *
+   * The same operation implementations back the model tools: `execute()`
+   * dispatches to the registered tool definition, so the audit description,
+   * approval policy, workspace checks and provider routing are identical no
+   * matter whether an Agent tool call or another plugin triggers it. A plugin
+   * may also register a Session backend through `providers`, the same registry
+   * exposed as `sessionProviders`.
+   */
+  const sessionUtils = {
+    version: PLUGIN_VERSION,
+    /** Every operation name this plugin exposes to tools and plugins. */
+    operations() {
+      return [...definitions.keys()].sort()
+    },
+    /**
+     * One operation's tool-facing metadata.
+     *
+     * @param {string} name - operation name.
+     * @returns {{ name: string, description: string, parameters: object, output?: object } | undefined} metadata, or undefined for an unknown name.
+     */
+    describe(name) {
+      const definition = definitions.get(name)
+      if (definition === undefined) return undefined
+      return {
+        name: definition.name,
+        description: definition.description,
+        parameters: definition.parameters,
+        ...(definition.output?.schema === undefined ? {} : { output: definition.output.schema })
+      }
+    },
+    /**
+     * Execute one operation as the calling Agent.
+     *
+     * @param {string} name - operation name (`session_list`, `session_send`, …).
+     * @param {object} args - the same arguments the model tool takes; `description` is required.
+     * @param {{ agent: object, signal?: AbortSignal, callId?: string }} options - the caller's Agent is required.
+     * @returns {Promise<object>} the operation result, including `purpose`.
+     */
+    async execute(name, args, options = {}) {
+      if (typeof name !== 'string' || name.trim() === '') {
+        throw new Error('sessionUtils.execute() requires an operation name.')
+      }
+      const definition = definitions.get(name)
+      if (definition === undefined) {
+        throw new Error(`Unknown session-utils operation "${name}". Known operations: ${[...definitions.keys()].sort().join(', ')}.`)
+      }
+      if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+        throw new Error(`sessionUtils.execute("${name}") requires an argument object.`)
+      }
+      const agent = options === null || typeof options !== 'object' ? undefined : options.agent
+      if (agent === undefined || agent === null) {
+        throw new Error(`sessionUtils.execute("${name}") requires the caller's Agent in options.agent.`)
+      }
+      const exec = {
+        agent,
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+        ...(options.callId === undefined ? {} : { callId: options.callId })
+      }
+      return definition.execute({ ...args }, exec)
+    },
+    /** Session backend registry, equivalent to the `sessionProviders` service. */
+    providers: {
+      register(namespace, provider, options) {
+        return providerRegistry.register(namespace, provider, options)
+      },
+      unregister(namespace) {
+        return providerRegistry.unregister(namespace)
+      },
+      get(namespace) {
+        return providerRegistry.get(namespace)
+      },
+      has(namespace) {
+        return providerRegistry.has(namespace)
+      },
+      list() {
+        return providerRegistry.list()
+      },
+      namespaces() {
+        return providerRegistry.namespaces()
+      }
+    }
+  }
+  ctx.provide('sessionUtils', sessionUtils)
+
+  /**
    * One audit sentence for the approval card.
    *
    * @param {object} exec - the current run context.

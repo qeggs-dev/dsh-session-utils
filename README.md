@@ -7,7 +7,7 @@
 <p>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2f5fc4?style=flat-square"></a>
   <a href="https://github.com/qeggs-dev/dsh-session-utils"><img alt="DSH plugin" src="https://img.shields.io/badge/DSH-plugin-2f5fc4?style=flat-square"></a>
-  <img alt="Version" src="https://img.shields.io/badge/version-0.13.3-informational?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.14.0-informational?style=flat-square">
   <img alt="Tools" src="https://img.shields.io/badge/tools-31-2f5fc4?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/qeggs-dev/dsh-session-utils?style=flat-square">
   <img alt="Issues" src="https://img.shields.io/github/issues/qeggs-dev/dsh-session-utils?style=flat-square">
@@ -28,7 +28,8 @@
 - **备份与迁移**：`session_export`（打包成 zip）、`session_import`（从 zip 还原成新会话）
 - **工作区任务板**：`workspace_team_task_create/get/list/update/archive`，同工作区会话共享任务（数据在 DSH storages，不进仓库）
 - **子代理寻址**：嵌套 `<根>/<子>/<孙>`，或平铺 `<根>/<后代>`；可带 `<namespace>:` 前缀（`local` 为内置）
-- **命名空间提供方**：`local` 内置；其它插件可通过 `sessionProviders` 服务注册后端，`session_id` 写成 `ns:...` 即会路由过去
+- **命名空间提供方**：`local` 内置；其它插件可通过 `sessionProviders` 或 `sessionUtils.providers` 注册后端，`session_id` 写成 `ns:...` 即会路由过去
+- **插件接口**：`sessionUtils` 服务让其它插件直接触发同一批操作（`execute(name, args, { agent })` + `operations()` / `describe()`），与模型工具共用实现、审批与审计，详见 [docs/api.md](docs/api.md)
 - **设置页**：设置 → 会话工具，横向四个标签页（常规 / 权限 / 提供方 / 关于）
 - 写操作在非完全权限下逐次审批（默认开启，可在设置页按工具关闭）；结果统一为 JSON，错误统一为英文短句
 
@@ -54,6 +55,7 @@ plugin_manager → install_bundle → github:qeggs-dev/dsh-session-utils
 | [docs/install.md](docs/install.md) | 安装步骤、生效方式、何时才需要重启 DSH |
 | [docs/usage.md](docs/usage.md) | 工具参数、通用规则、子代理寻址与示例 |
 | [docs/providers.md](docs/providers.md) | 注册自己的命名空间后端（provider 接口与示例） |
+| [docs/api.md](docs/api.md) | 插件接口：`sessionUtils` 执行操作与注册提供方 |
 | [docs/settings.md](docs/settings.md) | 设置页：权限审批开关、提供方管理、关于 |
 | [docs/configuration.md](docs/configuration.md) | 插件配置项 |
 | [docs/boundaries.md](docs/boundaries.md) | 已知边界 |

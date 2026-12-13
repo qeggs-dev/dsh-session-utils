@@ -1,0 +1,82 @@
+# 插件接口（sessionUtils service）
+
+其它 DSH 插件可以通过 Host 服务 `sessionUtils` 触发本插件的操作，或注册自己的会话后端。**同一批操作实现同时供模型工具和插件接口使用**，所以审批策略、审计描述、工作区校验、命名空间路由完全一致。
+
+- 服务名：`sessionUtils`（在插件 `apply` 中 `ctx.provide('sessionUtils', …)`）
+- 旧服务：`sessionProviders` 保持不变；`sessionUtils.providers` 是同一注册表的别名，两个入口注册的后端等价。
+- 版本：`sessionUtils.version`
+
+## 触发操作
+
+```js
+ctx.inject(['sessionUtils'], (scope) => {
+  const api = scope.get('sessionUtils')
+  return scope.effect(() => {
+    // 异步执行，返回和对应工具完全相同的结果（含 purpose）
+    void api.execute('session_list', {
+      description: '列出会话以挑选目标',   // 必填，审计用，≤500 字符且单行
+      limit: 10
+    }, {
+      agent: myAgent,                    // 必填：发起调用的 Agent（决定作者、权限与审批主体）
+      signal: mySignal                   // 可选：AbortSignal
+    }).then((value) => {
+      // value 与 session_list 工具的返回一致
+    })
+  })
+})
+```
+
+约定：
+
+| 字段 | 说明 |
+|---|---|
+| `name` | 操作名，与工具名一致：`session_list`、`session_send`、`session_archive`、`session_approval_pass` … |
+| `args` | 与工具的入参完全一致；`description` 仍由框架强制校验 |
+| `options.agent` | 必填。用调用方自己的 Agent（带 `session`）；不传会直接报错，避免用错会话身份 |
+| `options.signal` | 可选，取消长操作（如 `session_wait`） |
+| `options.callId` | 可选，审批卡需要关联工具调用时传入 |
+
+行为与工具一致：
+
+- 写操作在非 `danger-full-access` 会话仍会弹审批（可在设置页按工具关闭）；
+- 工作区、归档、子代理、命名空间等校验一致；
+- 结果对象与工具结果相同（含 `purpose`），失败抛 `Error`（英文短句）。
+
+### 发现操作
+
+```js
+api.operations()          // ['session_active', 'session_archive', …] 全部操作名
+api.describe('session_send')
+// { name, description, parameters, output? } 与工具 schema 一致；未知名字返回 undefined
+```
+
+## 注册提供方
+
+`providers` 与 [providers.md](providers.md) 里的 `sessionProviders` 是同一注册表：
+
+```js
+const api = ctx.get('sessionUtils')
+const report = api.providers.register('relay', {
+  title: 'Relay backend',
+  async resolve(ref, context) { /* 返回 { id, ... } */ },
+  async list(context) { /* … */ },
+  async send(context) { /* … */ }
+}, { title: 'Relay backend' })
+// report = { namespace: 'relay', title, capabilities: ['list', 'send', …] }
+```
+
+可用方法：`register`、`unregister`、`get`、`has`、`list`、`namespaces`。注册后模型即可用 `relay:<ref>` 寻址；capability 由实现了哪些操作方法自动计算。
+
+## 错误语义
+
+| 情况 | 表现 |
+|---|---|
+| 未知操作名 | `Error: Unknown session-utils operation "…"`，附全部可用操作名 |
+| 缺 `args` 或不是对象 | `Error: … requires an argument object` |
+| 缺 `options.agent` | `Error: … requires the caller's Agent in options.agent` |
+| `description` 缺失/非法 | 与工具相同：`description is required` 等 |
+| 操作内部失败 | 原样抛错，不吞异常 |
+
+## 与工具的关系
+
+工具注册时包装过的 `execute`（校验 description、记录 purpose、审批卡关联）就是接口调用的入口；`sessionUtils.execute` 只是把它以「调用方 Agent」身份跑一遍。因此不存在第二套实现，新增工具时会自动出现在接口里。

@@ -2,6 +2,8 @@
 
 默认的 `local` 命名空间由本插件内置；其它插件可以注册自己的命名空间，把同一组 `session_*` 工具接到远程主机、中继或数据库。
 
+**两个等价入口**：`sessionProviders` 服务，或插件接口 `sessionUtils.providers`（同一注册表，见 [api.md](api.md)）。
+
 ## 注册
 
 插件启动后由本插件提供 `sessionProviders` 服务：

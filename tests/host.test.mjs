@@ -2387,3 +2387,55 @@ test('session_approval_pass is gated by the setting and can pass a pending appro
   assert.equal(after.waiting, false)
   assert.equal(after.count, 0)
 })
+
+test('the plugin API executes the same operations as the tools and exposes provider registration', async () => {
+  const h = harness()
+  const api = h.state.services.sessionUtils
+  assert.equal(typeof api?.execute, 'function', 'sessionUtils service is provided')
+  assert.equal(typeof api.version, 'string')
+  assert.equal(typeof api.operations, 'function')
+
+  const operations = api.operations()
+  assert.ok(operations.includes('session_info'))
+  assert.ok(operations.includes('session_send'))
+  assert.ok(operations.includes('session_approval_pass'))
+
+  const described = api.describe('session_info')
+  assert.equal(described.name, 'session_info')
+  assert.ok(described.parameters)
+
+  const result = await api.execute(
+    'session_info',
+    { description: 'plugin API smoke test', session_id: 'session-source' },
+    { agent: h.exec.agent, signal: h.exec.signal }
+  )
+  assert.equal(result.ok, true)
+  assert.equal(result.purpose, 'plugin API smoke test')
+
+  await assert.rejects(
+    () => api.execute('session_info', { session_id: 'session-source' }, { agent: h.exec.agent }),
+    /description is required/
+  )
+  await assert.rejects(
+    () => api.execute('session_list', { description: 'missing agent' }),
+    /requires the caller's Agent/
+  )
+  await assert.rejects(
+    () => api.execute('no-such-operation', { description: 'unknown' }, { agent: h.exec.agent }),
+    /Unknown session-utils operation/
+  )
+  await assert.rejects(
+    () => api.execute('session_list', null, { agent: h.exec.agent }),
+    /requires an argument object/
+  )
+  assert.equal(api.describe('no-such-operation'), undefined)
+
+  const report = api.providers.register('api-smoke', { resolve: (ref) => ({ ref }) }, { title: 'API smoke' })
+  assert.equal(report.namespace, 'api-smoke')
+  assert.equal(report.title, 'API smoke')
+  assert.equal(api.providers.has('api-smoke'), true)
+  assert.equal(api.providers.get('api-smoke').namespace, 'api-smoke')
+  assert.ok(api.providers.namespaces().includes('api-smoke'))
+  api.providers.unregister('api-smoke')
+  assert.equal(api.providers.has('api-smoke'), false)
+})

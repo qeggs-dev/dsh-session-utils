@@ -438,6 +438,25 @@ export function connectionRejection(connection, request) {
   }
 }
 
+/**
+ * Admission for one named route, for both Host generations.
+ *
+ * DSH 0.3's Web carrier admits a named route itself and hands the admitted
+ * Peer to the handler as its third argument; calling `connection.admit` there
+ * throws (its authentication service is not injectable), so a Peer means the
+ * request is already admitted. Only a Host without a Peer (0.2.x) needs the
+ * explicit connection check.
+ *
+ * @param {object | undefined} connection - the Host connection service.
+ * @param {object} request - incoming HTTP request.
+ * @param {object | undefined} peer - admitted Peer passed by a 0.3 carrier.
+ * @returns {number | undefined} HTTP status to reject with, or undefined to admit.
+ */
+export function routeRejection(connection, request, peer) {
+  if (peer !== undefined && peer !== null) return undefined
+  return connectionRejection(connection, request)
+}
+
 export function apply(ctx, config = {}) {
   /**
    * Live plugin settings shown in the settings page's 常规 tab.
@@ -733,6 +752,11 @@ export function apply(ctx, config = {}) {
       },
       namespaces() {
         return providerRegistry.namespaces()
+      },
+      /** The built-in `local` backend object (the same one the tools use). */
+      local() {
+        const entry = providerRegistry.get(LOCAL_NAMESPACE)
+        return entry === undefined ? undefined : entry.provider
       }
     }
   }
@@ -6181,8 +6205,21 @@ export function apply(ctx, config = {}) {
     } catch {
       webOrigin = undefined
     }
+    /** Peer handed over by the 0.3 carrier, stashed for the shared admission check. */
+    const admittedPeer = Symbol('session-utils.admitted-peer')
     const route = (path, handler) => scope.effect(
-      () => server.register({ kind: 'exact', path, handler }),
+      () => {
+        const wrapped = (request, response, peer) => {
+          if (peer !== undefined) request[admittedPeer] = peer
+          return handler(request, response)
+        }
+        try {
+          return server.register({ kind: 'exact', path, auth: 'required', handler: wrapped })
+        } catch {
+          // 0.2 route tables do not know `auth`; their carrier passes no Peer.
+          return server.register({ kind: 'exact', path, handler: wrapped })
+        }
+      },
       `session-utils: ${path}`
     )
     const originAllowed = (request) => {
@@ -6191,7 +6228,7 @@ export function apply(ctx, config = {}) {
       return origin === SETTINGS_ORIGIN || (webOrigin !== undefined && origin === webOrigin)
     }
     const denyUnadmitted = (request, response) => {
-      const rejection = connectionRejection(ctx.get('connection'), request)
+      const rejection = routeRejection(ctx.get('connection'), request, request[admittedPeer])
       if (rejection === undefined) return false
       sendSettingsJson(response, rejection, { error: 'forbidden' })
       return true

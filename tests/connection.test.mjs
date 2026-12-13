@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { connectionRejection } from '../host.js'
+import { connectionRejection, routeRejection } from '../host.js'
 
 test('a missing connection service admits', () => {
   assert.equal(connectionRejection(undefined, {}), undefined)
@@ -31,4 +31,17 @@ test('a malformed admit result admits rather than rejecting', () => {
   assert.equal(connectionRejection({ admit: () => undefined }, {}), undefined)
   assert.equal(connectionRejection({ admit: () => null }, {}), undefined)
   assert.equal(connectionRejection({ admit: () => 'peer' }, {}), undefined)
+})
+
+
+test('a 0.3 carrier Peer admits the route before any connection call', () => {
+  const throwing = { admit: () => { throw new Error('cannot get property "connection.authentication" without inject') } }
+  assert.equal(routeRejection(throwing, {}, { id: 'peer-1' }), undefined)
+  assert.equal(routeRejection(undefined, {}, { id: 'peer-1' }), undefined)
+})
+
+test('a route without a Peer still uses the connection admission', () => {
+  assert.equal(routeRejection({ requestRejection: () => 403 }, {}), 403)
+  assert.equal(routeRejection({ admit: () => ({ rejection: 401 }) }, {}, undefined), 401)
+  assert.equal(routeRejection(undefined, {}), undefined)
 })

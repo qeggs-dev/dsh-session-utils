@@ -65,7 +65,9 @@ const report = api.providers.register('relay', {
 // report = { namespace: 'relay', title, capabilities: ['list', 'send', …] }
 ```
 
-可用方法：`register`、`unregister`、`get`、`has`、`list`、`namespaces`。注册后模型即可用 `relay:<ref>` 寻址；capability 由实现了哪些操作方法自动计算。
+可用方法：`register`、`unregister`、`get`、`has`、`list`、`namespaces`、`local`。
+
+`providers.local()` 直接返回内置 `local` 后端对象（工具实际调用的同一个对象），便于其它插件复用它组合自己的操作；注册表不存在该命名空间时返回 `undefined`。注册后模型即可用 `relay:<ref>` 寻址；capability 由实现了哪些操作方法自动计算。
 
 ## 错误语义
 

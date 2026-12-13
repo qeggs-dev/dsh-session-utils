@@ -412,6 +412,32 @@ function retargetSessionId(event, fromId, toId) {
  * @param {number} [config.maxListedSessions] - default row count for `session_list`.
  * @param {number} [config.maxChars] - character budget for one `session_wait` result.
  */
+/**
+ * Resolve the browser-admission rejection for one request. DSH 0.3 replaced
+ * `connection.requestRejection()` with `connection.admit()` returning
+ * `{ rejection }` or `{ peer }`; keep both paths so one build works on both
+ * Host versions. A missing service admits (the route's own Origin check and
+ * token still apply), and a throwing service fails closed.
+ *
+ * @param {object | undefined} connection - the Host connection service.
+ * @param {object} request - incoming HTTP request.
+ * @returns {number | undefined} HTTP status to reject with, or undefined to admit.
+ */
+export function connectionRejection(connection, request) {
+  if (connection === undefined || connection === null) return undefined
+  try {
+    if (typeof connection.admit === 'function') {
+      const admission = connection.admit(request)
+      if (admission !== null && typeof admission === 'object' && 'rejection' in admission) return admission.rejection
+      return undefined
+    }
+    if (typeof connection.requestRejection === 'function') return connection.requestRejection(request)
+    return undefined
+  } catch {
+    return 403
+  }
+}
+
 export function apply(ctx, config = {}) {
   /**
    * Live plugin settings shown in the settings page's 常规 tab.
@@ -6076,14 +6102,7 @@ export function apply(ctx, config = {}) {
       return origin === SETTINGS_ORIGIN || (webOrigin !== undefined && origin === webOrigin)
     }
     const denyUnadmitted = (request, response) => {
-      const connection = ctx.get('connection')
-      if (connection === undefined || typeof connection.requestRejection !== 'function') return false
-      let rejection
-      try {
-        rejection = connection.requestRejection(request)
-      } catch {
-        rejection = 403
-      }
+      const rejection = connectionRejection(ctx.get('connection'), request)
       if (rejection === undefined) return false
       sendSettingsJson(response, rejection, { error: 'forbidden' })
       return true

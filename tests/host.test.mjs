@@ -52,6 +52,7 @@ function harness(options = {}) {
     calls: [],
     persisted: [],
     archived: new Set(options.archived ?? []),
+    pinned: [...(options.pinned ?? [])],
     summaries: new Map(),
     agents: new Map(),
     live: new Map(),
@@ -312,17 +313,59 @@ function harness(options = {}) {
       get archivedSessionIds() {
         return [...state.archived]
       },
+      get pinnedSessionIds() {
+        return [...state.pinned]
+      },
       async resolveByPath(path) {
         return workspaces.find((workspace) => workspace.path.toLowerCase() === String(path).toLowerCase())
       },
       async archiveSession(id, archiveOptions) {
         state.calls.push({ kind: 'archive', id, options: archiveOptions ?? {} })
-        if (options.archiveThrowsActive === true && state.calls.filter((call) => call.kind === 'archive').length === 1) {
-          const error = new Error('active')
-          error.name = 'WorkspaceActiveSessionError'
-          throw error
+        if (archiveOptions?.stopActivity !== true) {
+          const activity = options.archiveActive?.[id]
+          if (activity !== undefined) {
+            const error = new Error('active')
+            error.name = 'WorkspaceActiveSessionError'
+            error.sessionId = id
+            error.activity = activity
+            throw error
+          }
         }
         state.archived.add(id)
+        state.pinned = state.pinned.filter((entry) => entry !== id)
+      },
+      async unarchiveSession(id) {
+        state.calls.push({ kind: 'unarchive', id })
+        state.archived.delete(id)
+      },
+      async pinSession(id) {
+        state.calls.push({ kind: 'pin', id })
+        if (state.archived.has(id)) {
+          const error = new Error('cannot pin an archived session')
+          error.name = 'WorkspaceArchivedSessionPinError'
+          throw error
+        }
+        if (!state.pinned.includes(id)) state.pinned = [id, ...state.pinned]
+      },
+      async unpinSession(id) {
+        state.calls.push({ kind: 'unpin', id })
+        state.pinned = state.pinned.filter((entry) => entry !== id)
+      },
+      async archiveAllSessions(workspaceId) {
+        state.calls.push({ kind: 'archiveAll', workspaceId })
+        if (options.archiveAllActive !== undefined) {
+          const error = new Error('active sessions')
+          error.name = 'WorkspaceActiveSessionsError'
+          error.workspaceId = workspaceId
+          error.sessions = options.archiveAllActive
+          throw error
+        }
+        const workspace = workspaces.find((entry) => entry.id === workspaceId)
+        if (workspace === undefined) return undefined
+        const candidates = workspace.sessionIds.filter((id) => !state.archived.has(id))
+        for (const id of candidates) state.archived.add(id)
+        state.pinned = state.pinned.filter((id) => !candidates.includes(id))
+        return candidates
       }
     },
     approval: {
@@ -923,13 +966,46 @@ test('session_archive archives an idle target and short-circuits when already ar
   assert.equal(h.state.calls.filter((call) => call.kind === 'archive').length, 1)
 })
 
-test('session_archive retries with stopActivity for a still-active session', async () => {
-  const h = harness({ archiveThrowsActive: true })
-  const result = await h.tools.get('session_archive').execute({ description: 'test', session_id: 'session-source' }, h.exec)
-  assert.equal(result.stoppedActivity, true)
+test('session_archive reports remaining activity instead of stopping it silently', async () => {
+  const h = harness({
+    archiveActive: {
+      'session-source': [
+        { kind: 'job', items: [{ id: 'job-1', label: 'Nightly build' }, { id: 'job-2' }] },
+        { kind: 'schedule' }
+      ]
+    }
+  })
+  await assert.rejects(
+    () => h.tools.get('session_archive').execute({ description: 'test', session_id: 'session-source' }, h.exec),
+    (error) => {
+      assert.match(error.message, /still has active work \(job \[Nightly build; job-2\], schedule\)/)
+      assert.match(error.message, /stop_activity=true/)
+      return true
+    }
+  )
+  assert.equal(h.state.archived.has('session-source'), false)
   const calls = h.state.calls.filter((call) => call.kind === 'archive')
-  assert.equal(calls.length, 2)
-  assert.deepEqual(calls[1].options, { stopActivity: true })
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0].options, {})
+})
+
+test('session_archive with stop_activity stops active work right away and says so on the card', async () => {
+  const h = harness({ mode: 'workspace-write' })
+  h.setAgentStatus('session-source', 'running')
+  const result = await h.tools.get('session_archive').execute(
+    { description: 'test', session_id: 'session-source', stop_activity: true },
+    h.exec
+  )
+  assert.equal(result.stoppedActivity, true)
+  assert.equal(result.waitedMs, 0)
+  assert.equal(result.alreadyArchived, false)
+  const archive = h.state.calls.find((call) => call.kind === 'archive')
+  assert.deepEqual(archive.options, { stopActivity: true })
+  const approval = h.state.calls.find((call) => call.kind === 'approval')
+  assert.equal(approval.request.toolName, 'session_archive')
+  assert.match(approval.request.displayReason.en, /stop any active work/i)
+  assert.match(approval.request.reason, /stop its active work/)
+  assert.equal(h.state.archived.has('session-source'), true)
 })
 
 test('session_archive refuses the caller itself and subagent sessions', async () => {
@@ -1882,7 +1958,7 @@ test('the built-in local provider is registered with every operation', async () 
   const local = registry.get('local')
   assert.equal(local.title, 'This machine')
   assert.equal(typeof local.provider.resolve, 'function')
-  for (const operation of ['exists', 'info', 'list', 'subagents', 'search', 'active', 'stop', 'cancel', 'create', 'setInfo', 'send', 'wait', 'fork', 'archive', 'move', 'cancelSleep', 'cancelWait', 'access']) {
+  for (const operation of ['exists', 'info', 'list', 'subagents', 'search', 'active', 'stop', 'cancel', 'create', 'setInfo', 'send', 'wait', 'fork', 'archive', 'unarchive', 'pin', 'move', 'cancelSleep', 'cancelWait', 'access']) {
     assert.equal(typeof local.provider[operation], 'function', operation)
   }
 })
@@ -2443,4 +2519,273 @@ test('the plugin API executes the same operations as the tools and exposes provi
   assert.ok(api.providers.namespaces().includes('api-smoke'))
   api.providers.unregister('api-smoke')
   assert.equal(api.providers.has('api-smoke'), false)
+})
+
+
+// ── DSH 0.3 session manager: pins, unarchive, workspace archive ─────────────
+
+test('session_list lists pinned Sessions first and marks them', async () => {
+  const h = harness({ pinned: ['session-pinned-old', 'session-pinned-new'] })
+  h.addSession('session-pinned-old', { summary: { updatedAt: 1500 } })
+  h.addSession('session-pinned-new', { summary: { updatedAt: 1800 } })
+  h.addSession('session-recent', { summary: { updatedAt: 5000 } })
+  h.addSession('session-tie-b', { summary: { updatedAt: 1000 } })
+  h.addSession('session-tie-a', { summary: { updatedAt: 1000 } })
+  const result = await h.tools.get('session_list').execute({ description: 'test', limit: 10 }, h.exec)
+  assert.deepEqual(result.sessions.map((row) => row.sessionId), [
+    'session-pinned-new',
+    'session-pinned-old',
+    'session-recent',
+    'session-source',
+    'session-tie-a',
+    'session-tie-b'
+  ])
+  assert.deepEqual(result.sessions.slice(0, 2).map((row) => row.pinned), [true, true])
+  assert.equal(result.sessions[2].pinned, false)
+  const page = await h.tools.get('session_list').execute({ description: 'test', limit: 1, offset: 1 }, h.exec)
+  assert.deepEqual(page.sessions.map((row) => row.sessionId), ['session-pinned-old'])
+  assert.equal(page.sessions[0].pinned, true)
+  assert.equal(page.total, 6)
+})
+
+test('session_list hides side-origin Sessions by default like the session manager', async () => {
+  const h = harness()
+  h.addSession('session-side', { meta: { origin: 'side' } })
+  const hidden = await h.tools.get('session_list').execute({ description: 'test' }, h.exec)
+  assert.equal(hidden.sessions.some((row) => row.sessionId === 'session-side'), false)
+  const withSubagents = await h.tools.get('session_list').execute({ description: 'test', include_subagents: true }, h.exec)
+  assert.equal(withSubagents.sessions.some((row) => row.sessionId === 'session-side'), false)
+  const shown = await h.tools.get('session_list').execute({ description: 'test', include_side: true }, h.exec)
+  const side = shown.sessions.find((row) => row.sessionId === 'session-side')
+  assert.equal(side.origin, 'side')
+  assert.equal(side.pinned, false)
+})
+
+test('session_info reports whether the Session is pinned', async () => {
+  const h = harness({ pinned: ['session-source'] })
+  const info = await h.tools.get('session_info').execute({ description: 'test', session_id: 'session-source' }, h.exec)
+  assert.equal(info.pinned, true)
+  h.addSession(SELF_ID)
+  const self = await h.tools.get('session_info').execute({ description: 'test' }, h.exec)
+  assert.equal(self.pinned, false)
+})
+
+test('session_unarchive restores an archived Session and is a no-op otherwise', async () => {
+  const h = harness({ mode: 'workspace-write', archived: ['session-source'] })
+  const result = await h.tools.get('session_unarchive').execute({ description: 'test', session_id: 'session-source' }, h.exec)
+  assert.equal(result.ok, true)
+  assert.equal(result.wasArchived, true)
+  assert.equal(result.archived, false)
+  assert.equal(result.title, 'session-source title')
+  assert.equal(h.state.archived.has('session-source'), false)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'unarchive').length, 1)
+  const approvals = h.state.calls.filter((call) => call.kind === 'approval')
+  assert.equal(approvals.length, 1)
+  assert.equal(approvals[0].request.toolName, 'session_unarchive')
+  assert.match(approvals[0].request.displayReason.en, /not pinned again/i)
+
+  const again = await h.tools.get('session_unarchive').execute({ description: 'test', session_id: 'session-source' }, h.exec)
+  assert.equal(again.wasArchived, false)
+  assert.equal(again.archived, false)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'unarchive').length, 1)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+})
+
+test('session_unarchive respects the workspace boundary and rejects subagent Sessions', async () => {
+  const h = harness({ archived: ['session-other', 'session-sub'] })
+  h.addSession('session-other', { meta: { cwd: OTHER_CWD } })
+  h.addSession('session-sub', { meta: { origin: 'subagent' } })
+  await assert.rejects(
+    () => h.tools.get('session_unarchive').execute({ description: 'test', session_id: 'session-other' }, h.exec),
+    /another workspace/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_unarchive').execute({ description: 'test', session_id: 'session-sub' }, h.exec),
+    /subagent session/
+  )
+  const allowed = await h.tools.get('session_unarchive').execute(
+    { description: 'test', session_id: 'session-other', workspace_id: 'ws-other' },
+    h.exec
+  )
+  assert.equal(allowed.wasArchived, true)
+  assert.equal(h.state.archived.has('session-other'), false)
+})
+
+test('session_pin pins at the head, unpins, and reports no-op calls', async () => {
+  const h = harness({ pinned: ['session-pinned-existing'] })
+  h.addSession('session-pinned-existing')
+  const pin = h.tools.get('session_pin')
+  const first = await pin.execute({ description: 'test', session_id: 'session-source', action: 'pin' }, h.exec)
+  assert.equal(first.pinned, true)
+  assert.equal(first.changed, true)
+  assert.deepEqual(first.pinnedSessionIds, ['session-source', 'session-pinned-existing'])
+  assert.equal(first.title, 'session-source title')
+  assert.equal(h.state.pinned[0], 'session-source')
+  const repeat = await pin.execute({ description: 'test', session_id: 'session-source', action: 'pin' }, h.exec)
+  assert.equal(repeat.changed, false)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'pin').length, 1)
+  const unpin = await pin.execute({ description: 'test', session_id: 'session-source', action: 'unpin' }, h.exec)
+  assert.equal(unpin.pinned, false)
+  assert.equal(unpin.changed, true)
+  assert.deepEqual(unpin.pinnedSessionIds, ['session-pinned-existing'])
+  const again = await pin.execute({ description: 'test', session_id: 'session-source', action: 'unpin' }, h.exec)
+  assert.equal(again.changed, false)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'unpin').length, 1)
+  await assert.rejects(
+    () => pin.execute({ description: 'test', session_id: 'session-source', action: 'toggle' }, h.exec),
+    /must be "pin" or "unpin"/
+  )
+})
+
+test('session_pin refuses archived and subagent Sessions and asks a confined caller once per change', async () => {
+  const h = harness({ mode: 'workspace-write', archived: ['session-archived'] })
+  h.addSession('session-archived')
+  h.addSession('session-sub', { meta: { origin: 'subagent' } })
+  const pin = h.tools.get('session_pin')
+  await assert.rejects(
+    () => pin.execute({ description: 'test', session_id: 'session-archived', action: 'pin' }, h.exec),
+    /is archived; unarchive it before pinning/
+  )
+  await assert.rejects(
+    () => pin.execute({ description: 'test', session_id: 'session-sub', action: 'pin' }, h.exec),
+    /cannot be pinned/
+  )
+  assert.equal(h.state.calls.filter((call) => call.kind === 'pin').length, 0)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0)
+  const result = await pin.execute({ description: 'test', session_id: 'session-source', action: 'pin' }, h.exec)
+  assert.equal(result.pinned, true)
+  const approvals = h.state.calls.filter((call) => call.kind === 'approval')
+  assert.equal(approvals.length, 1)
+  assert.equal(approvals[0].request.toolName, 'session_pin')
+  assert.match(approvals[0].request.displayReason.en, /Pin Session session-source/)
+  const unpin = await pin.execute({ description: 'test', session_id: 'session-source', action: 'unpin' }, h.exec)
+  assert.equal(unpin.changed, true)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 2)
+  const repeat = await pin.execute({ description: 'test', session_id: 'session-source', action: 'unpin' }, h.exec)
+  assert.equal(repeat.changed, false)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 2)
+})
+
+test('session_pin treats workspace_id as the explicit cross-workspace grant', async () => {
+  const h = harness()
+  h.addSession('session-other', { meta: { cwd: OTHER_CWD } })
+  const pin = h.tools.get('session_pin')
+  await assert.rejects(
+    () => pin.execute({ description: 'test', session_id: 'session-other', action: 'pin' }, h.exec),
+    /another workspace/
+  )
+  const result = await pin.execute(
+    { description: 'test', session_id: 'session-other', action: 'pin', workspace_id: 'ws-other' },
+    h.exec
+  )
+  assert.equal(result.pinned, true)
+  assert.equal(h.state.pinned[0], 'session-other')
+})
+
+test('workspace_archive_sessions archives every unarchived member and returns the ids', async () => {
+  const h = harness({ mode: 'workspace-write', archived: ['session-already'], pinned: ['session-source'] })
+  h.addSession('session-already')
+  h.addSession('session-extra')
+  h.workspaces[0].sessionIds.push('session-extra', 'session-already')
+  const result = await h.tools.get('workspace_archive_sessions').execute({ description: 'test', workspace_id: 'Demo' }, h.exec)
+  assert.equal(result.ok, true)
+  assert.equal(result.workspaceId, 'ws-demo')
+  assert.equal(result.workspaceTitle, 'Demo')
+  assert.deepEqual(result.archivedSessionIds, ['session-source', SELF_ID, 'session-extra'])
+  assert.equal(result.total, 3)
+  assert.equal(h.state.archived.has('session-source'), true)
+  assert.equal(h.state.archived.has('session-extra'), true)
+  assert.equal(h.state.archived.has('session-already'), true)
+  assert.equal(h.state.pinned.includes('session-source'), false)
+  const call = h.state.calls.find((entry) => entry.kind === 'archiveAll')
+  assert.equal(call.workspaceId, 'ws-demo')
+  const approvals = h.state.calls.filter((entry) => entry.kind === 'approval')
+  assert.equal(approvals.length, 1)
+  assert.equal(approvals[0].request.toolName, 'workspace_archive_sessions')
+})
+
+test('workspace_archive_sessions skips empty workspaces without asking and requires a workspace', async () => {
+  const h = harness({ mode: 'read-only' })
+  await assert.rejects(
+    () => h.tools.get('workspace_archive_sessions').execute({ description: 'test' }, h.exec),
+    /workspace_id is required/
+  )
+  const empty = await h.tools.get('workspace_archive_sessions').execute({ description: 'test', workspace_id: 'Other' }, h.exec)
+  assert.equal(empty.total, 0)
+  assert.deepEqual(empty.archivedSessionIds, [])
+  assert.equal(h.state.calls.filter((entry) => entry.kind === 'archiveAll').length, 0)
+  assert.equal(h.state.calls.filter((entry) => entry.kind === 'approval').length, 0)
+})
+
+test('workspace_archive_sessions refuses the whole batch when any member is active', async () => {
+  const h = harness({
+    archiveAllActive: [
+      { sessionId: 'session-source', activity: [{ kind: 'turn' }] },
+      { sessionId: 'session-extra', activity: [{ kind: 'job', items: [{ id: 'job-1', label: 'Nightly build' }] }] }
+    ]
+  })
+  h.addSession('session-extra')
+  h.workspaces[0].sessionIds.push('session-extra')
+  await assert.rejects(
+    () => h.tools.get('workspace_archive_sessions').execute({ description: 'test', workspace_id: 'ws-demo' }, h.exec),
+    (error) => {
+      assert.match(error.message, /session-source \(turn\); session-extra \(job \[Nightly build\]\)/)
+      assert.match(error.message, /Nothing was archived and no work was stopped/)
+      assert.match(error.message, /session_archive with stop_activity=true/)
+      return true
+    }
+  )
+  assert.equal(h.state.archived.has('session-source'), false)
+  assert.equal(h.state.archived.has('session-extra'), false)
+  assert.equal(h.state.calls.filter((entry) => entry.kind === 'approval').length, 0)
+})
+
+test('pin and unarchive dispatch to a namespaced provider', async () => {
+  const h = harness()
+  const calls = []
+  h.state.services.sessionProviders.register('demo', {
+    async resolve(ref) {
+      return { sessionId: ref }
+    },
+    async pin(args) {
+      calls.push({ op: 'pin', args })
+      return { ok: true, sessionId: args.sessionId, pinned: true, changed: true, pinnedSessionIds: [args.sessionId] }
+    },
+    async unarchive(args) {
+      calls.push({ op: 'unarchive', args })
+      return { ok: true, sessionId: args.sessionId, archived: false, wasArchived: true }
+    }
+  })
+  const pinned = await h.tools.get('session_pin').execute({ description: 'test', session_id: 'demo:abc', action: 'pin' }, h.exec)
+  assert.equal(pinned.pinned, true)
+  const unarchived = await h.tools.get('session_unarchive').execute({ description: 'test', session_id: 'demo:abc' }, h.exec)
+  assert.equal(unarchived.wasArchived, true)
+  assert.deepEqual(calls.map((call) => call.op), ['pin', 'unarchive'])
+  assert.equal(calls[0].args.sessionId, 'abc')
+  assert.equal(calls[0].args.action, 'pin')
+})
+
+test('the plugin API lists and executes the new session manager operations', async () => {
+  const h = harness()
+  const api = h.state.services.sessionUtils
+  for (const operation of ['session_pin', 'session_unarchive', 'workspace_archive_sessions']) {
+    assert.ok(api.operations().includes(operation), operation)
+    assert.equal(api.describe(operation).name, operation)
+  }
+  const pinned = await api.execute(
+    'session_pin',
+    { description: 'plugin API pin', session_id: 'session-source', action: 'pin' },
+    { agent: h.exec.agent, signal: h.exec.signal }
+  )
+  assert.equal(pinned.pinned, true)
+  assert.equal(pinned.purpose, 'plugin API pin')
+})
+
+
+test('workspace_archive_sessions explains when the calling Session blocks its own workspace', async () => {
+  const h = harness({ archiveAllActive: [{ sessionId: SELF_ID, activity: [{ kind: 'turn' }] }] })
+  await assert.rejects(
+    () => h.tools.get('workspace_archive_sessions').execute({ description: 'test', workspace_id: 'ws-demo' }, h.exec),
+    /The calling Session session-self is active while it runs this tool/
+  )
 })

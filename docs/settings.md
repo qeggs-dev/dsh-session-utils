@@ -44,6 +44,9 @@
 | 写 | `session_cancel_sleep` | 每次审批 |
 | 写 | `session_cancel_wait` | 每次审批 |
 | 写 | `session_archive` | 每次审批 |
+| 写 | `session_unarchive` | 每次审批（未归档的 no-op 不审批） |
+| 写 | `session_pin` | 每次审批（已置顶/未置顶的 no-op 不审批） |
+| 写 | `workspace_archive_sessions` | 每次审批（空工作区不审批） |
 | 写 | `session_fork` | 每次审批 |
 | 写 | `session_move` | 每次审批 |
 | 写 | `session_access` | 每次审批 |

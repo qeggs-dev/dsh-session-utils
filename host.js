@@ -108,6 +108,8 @@ const WRITE_TOOLS = Object.freeze([
   'session_cancel_sleep',
   'session_cancel_wait',
   'session_archive',
+  'session_unarchive',
+  'session_pin',
   'session_fork',
   'session_move',
   'session_access',
@@ -119,7 +121,8 @@ const WRITE_TOOLS = Object.freeze([
   'session_jump_wait',
   'workspace_team_task_create',
   'workspace_team_task_update',
-  'workspace_team_task_archive'
+  'workspace_team_task_archive',
+  'workspace_archive_sessions'
 ])
 
 /** Read-only tools; their approval prompt defaults to off. */
@@ -829,6 +832,39 @@ export function apply(ctx, config = {}) {
   /** The registry-global archive set. */
   function archivedSet() {
     return new Set(ctx.workspaceRegistry.archivedSessionIds ?? [])
+  }
+
+  /** The registry-global pin list, most recently pinned first. */
+  function pinnedIds() {
+    const ids = ctx.workspaceRegistry.pinnedSessionIds
+    return Array.isArray(ids) ? ids : []
+  }
+
+  /**
+   * Summarize `workspace/session-activity` entries for an error message.
+   *
+   * DSH reports active work as families (`turn`, `job`, `subagent`, ...);
+   * families with per-item identity carry `items` with an id and maybe label.
+   */
+  function activitySummary(activity) {
+    const parts = []
+    for (const entry of Array.isArray(activity) ? activity : []) {
+      if (entry === null || typeof entry !== 'object') continue
+      const kind = typeof entry.kind === 'string' && entry.kind.length > 0 ? entry.kind : 'activity'
+      const items = Array.isArray(entry.items) ? entry.items : []
+      if (items.length === 0) {
+        parts.push(kind)
+        continue
+      }
+      const labels = []
+      for (const item of items) {
+        if (item === null || typeof item !== 'object') continue
+        if (typeof item.label === 'string' && item.label.trim().length > 0) labels.push(item.label.trim())
+        else if (typeof item.id === 'string' && item.id.length > 0) labels.push(item.id)
+      }
+      parts.push(labels.length > 0 ? `${kind} [${labels.join('; ')}]` : `${kind} (${items.length})`)
+    }
+    return parts.join(', ')
   }
 
   /** The caller's Session directory. */
@@ -2035,7 +2071,7 @@ export function apply(ctx, config = {}) {
   registerTool(ctx.tools, {
     name: 'session_info',
     description:
-      '返回一个会话的元数据与统计信息：id、标题、工作区、cwd、运行 / 加载 / 空白 / 归档状态、header 元数据、' +
+      '返回一个会话的元数据与统计信息：id、标题、工作区、cwd、运行 / 加载 / 空白 / 置顶 / 归档状态、header 元数据、' +
       '事件统计（总数、turn 数、助手/用户消息、工具调用/结果、文本字符数、首末 seq 与时间）、按类型的事件计数，' +
       '以及子代理身份（当目标本身是子代理时：父 id、名称路径、name、label、mode、activity、depth、hasChildren）。' +
       '不填 `session_id` 时返回**调用方自己**——子代理调用得到的是它自己的数据，不是父会话的。' +
@@ -2068,6 +2104,7 @@ export function apply(ctx, config = {}) {
           live: { type: 'boolean' },
           blank: { type: 'boolean' },
           archived: { type: 'boolean' },
+          pinned: { type: 'boolean' },
           readable: { type: 'boolean' },
           createdAt: { type: 'string' },
           updatedAt: { type: 'string' },
@@ -2234,6 +2271,7 @@ export function apply(ctx, config = {}) {
         live: ctx.sessions.get(targetId) !== undefined || ctx.agents.get(targetId) !== undefined,
         blank: summary?.blank === true,
         archived,
+        pinned: pinnedIds().includes(targetId),
         readable: inspection !== undefined,
         ...(typeof summary?.createdAt === 'number'
           ? { createdAt: new Date(summary.createdAt).toISOString() }
@@ -2269,8 +2307,10 @@ export function apply(ctx, config = {}) {
   registerTool(ctx.tools, {
     name: 'session_list',
     description:
-      '列出所有未归档的会话（默认跨工作区、按最后活跃时间倒序）。active=true 时只返回正在运行的会话。' +
-      '每行带标题、所属工作区、id、运行/空闲、年龄，当前会话标 [你]。默认不列出子智能体会话（include_subagents=true 可包含）。' +
+      '列出所有未归档的会话（默认跨工作区）：置顶会话先行，其余按最后活跃时间倒序（时间相同时按会话 id 升序），' +
+      '与新版会话管理器侧栏的“最近更新”顺序一致。active=true 时只返回正在运行的会话。' +
+      '每行带标题、所属工作区、id、运行/空闲、置顶状态、更新时间，当前会话标 [你]。' +
+      '默认不列出子智能体与 side 来源的会话（include_subagents=true / include_side=true 可分别包含）。' +
       '用 workspace 按工作区筛选（标题 / 路径 / id 都行），用 limit 限制条数。',
     parameters: {
       type: 'object',
@@ -2299,6 +2339,10 @@ export function apply(ctx, config = {}) {
         include_subagents: {
           type: 'boolean',
           description: '是否把子智能体会话也列出来，默认 false。'
+        },
+        include_side: {
+          type: 'boolean',
+          description: '是否把 origin=side 的侧栏对话也列出来，默认 false（新版会话管理器默认隐藏它们）。'
         }
       }
     },
@@ -2323,6 +2367,7 @@ export function apply(ctx, config = {}) {
                 running: { type: 'boolean' },
                 live: { type: 'boolean' },
                 blank: { type: 'boolean' },
+                pinned: { type: 'boolean' },
                 self: { type: 'boolean' },
                 origin: { type: 'string' },
                 parentSessionId: { type: 'string' },
@@ -2343,6 +2388,7 @@ export function apply(ctx, config = {}) {
       const limit = Math.min(positiveInteger(input.limit, general.maxListedSessions), MAX_LIST_LIMIT)
       const offset = Math.max(0, Math.floor(Number(input.offset) || 0))
       const archived = archivedSet()
+      const pinned = new Set(pinnedIds())
       const workspaces = ctx.workspaceRegistry.list()
       const owner = new Map()
       for (const workspace of workspaces) {
@@ -2360,6 +2406,7 @@ export function apply(ctx, config = {}) {
         if (typeof id !== 'string' || id.length === 0) continue
         if (archived.has(id)) continue
         if (input.include_subagents !== true && summary.origin === 'subagent') continue
+        if (input.include_side !== true && summary.origin === 'side') continue
         if (input.active === true && summary.running !== true) continue
         if (filter !== undefined) {
           const owned = owner.get(id)
@@ -2369,7 +2416,14 @@ export function apply(ctx, config = {}) {
         }
         matching.push(summary)
       }
-      matching.sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
+      matching.sort((left, right) => {
+        const leftPinned = pinned.has(left.sessionId)
+        const rightPinned = pinned.has(right.sessionId)
+        if (leftPinned !== rightPinned) return leftPinned ? -1 : 1
+        const byTime = (right.updatedAt ?? 0) - (left.updatedAt ?? 0)
+        if (byTime !== 0) return byTime
+        return String(left.sessionId).localeCompare(String(right.sessionId))
+      })
       const selected = matching.slice(offset, offset + limit)
       const sessions = await Promise.all(selected.map(async (summary) => {
         const title = await titleOfSummary(summary, exec.signal)
@@ -2381,6 +2435,7 @@ export function apply(ctx, config = {}) {
           running: summary.running === true,
           live: ctx.sessions.get(summary.sessionId) !== undefined || ctx.agents.get(summary.sessionId) !== undefined,
           blank: summary.blank === true,
+          pinned: pinned.has(summary.sessionId),
           self: summary.sessionId === caller.id,
           ...(typeof summary.origin === 'string' ? { origin: summary.origin } : {}),
           ...(typeof summary.parentSessionId === 'string' ? { parentSessionId: summary.parentSessionId } : {}),
@@ -4872,16 +4927,21 @@ export function apply(ctx, config = {}) {
   registerTool(ctx.tools, {
     name: 'session_archive',
     description:
-      '归档一个会话：它从会话列表消失，但日志与数据保留，可由用户「取消归档」恢复。' +
-      '目标正在运行时先等它这一轮结束（只对非自己的会话等待）。不能归档当前会话自己。' +
-      '这是破坏性操作：发起方不是完全权限时，每次归档都需要一次用户授权（走 DSH 的审批弹窗）；完全权限则直接执行。' +
-      '默认只允许归档同一工作区内的会话。',
+      'Archive a Session: it disappears from the session list (including the new session manager sidebar), while its log and data are kept and session_unarchive can restore it. ' +
+      'This cannot archive the caller itself. By default a running turn is allowed to finish first (only for a non-self target), then the archive is attempted without stopping anything else: ' +
+      'if subagents, background jobs, scheduled reminders or other activity are still active, the call fails and lists that activity without writing anything. ' +
+      'Pass stop_activity=true to archive immediately and stop all active work of the Session (its running turn, subagents, background jobs and schedules). ' +
+      'Archiving drops the Session pin. A write operation: confined callers are asked once (the prompt also says when activity will be stopped); default workspace boundary applies.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['session_id'],
       properties: {
-        session_id: { type: 'string', description: '要归档的会话 id。' },
+        session_id: { type: 'string', description: 'Session id to archive.' },
+        stop_activity: {
+          type: 'boolean',
+          description: 'true = do not wait; stop the Session active work (turn, subagents, background jobs, schedules) and archive it. Default false never stops activity.'
+        },
         workspace_id: WORKSPACE_ID_PARAM
       }
     },
@@ -4920,36 +4980,299 @@ export function apply(ctx, config = {}) {
       if (archivedSet().has(targetId)) {
         return { ok: true, sessionId: targetId, ...(title === undefined ? {} : { title }), alreadyArchived: true }
       }
-      const waitedMs = await settleBeforeWrite(exec, targetId)
+      const stopActivity = input.stop_activity === true
+      const waitedMs = stopActivity ? 0 : await settleBeforeWrite(exec, targetId)
       await authorizeWrite(
         exec,
         'session_archive',
-        `archive ${targetId}`,
-        {
-          en: `Archive Session ${targetId}${title === undefined ? '' : ` "${title}"`}? It will disappear from the session list; unarchive restores it.`,
-          zh: `归档会话 ${targetId}${title === undefined ? '' : `「${title}」`}？归档后它会从会话列表消失，之后可以取消归档。`
-        }
+        stopActivity ? 'archive ' + targetId + ' and stop its active work' : 'archive ' + targetId,
+        stopActivity
+          ? {
+              en: 'Archive Session ' + targetId + (title === undefined ? '' : ' "' + title + '"') + ' and stop any active work in it (running turn, subagents, background jobs, scheduled tasks)? The Session disappears from the list; unarchive restores it later.',
+              zh: '归档会话 ' + targetId + (title === undefined ? '' : '「' + title + '」') + '并停止其中仍活跃的工作（进行中的回合、子代理、后台任务、定时提醒）？归档后它会从会话列表消失，之后可以取消归档。'
+            }
+          : {
+              en: 'Archive Session ' + targetId + (title === undefined ? '' : ' "' + title + '"') + '? It will disappear from the session list; session_unarchive restores it. Active background work is not stopped.',
+              zh: '归档会话 ' + targetId + (title === undefined ? '' : '「' + title + '」') + '？归档后它会从会话列表消失，之后可以取消归档（不会停止后台活跃工作）。'
+            }
       )
 
-      let stoppedActivity = false
       try {
-        await ctx.workspaceRegistry.archiveSession(targetId)
+        if (stopActivity) await ctx.workspaceRegistry.archiveSession(targetId, { stopActivity: true })
+        else await ctx.workspaceRegistry.archiveSession(targetId)
       } catch (error) {
-        if (error?.name === 'WorkspaceActiveSessionError') {
-          await ctx.workspaceRegistry.archiveSession(targetId, { stopActivity: true })
-          stoppedActivity = true
-        } else {
-          throw error
+        if (!stopActivity && error?.name === 'WorkspaceActiveSessionError') {
+          const activity = activitySummary(error.activity)
+          throw new Error(
+            'Session ' + targetId + ' still has active work' + (activity.length === 0 ? '' : ' (' + activity + ')') + '; nothing was archived. ' +
+              'Let that work finish, or pass stop_activity=true to stop it and archive the Session.'
+          )
         }
+        throw error
       }
       return {
         ok: true,
         sessionId: targetId,
         ...(title === undefined ? {} : { title }),
         alreadyArchived: false,
-        stoppedActivity,
+        stoppedActivity: stopActivity,
         waitedMs
       }
+    }
+  })
+
+  // ── session_unarchive ───────────────────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_unarchive',
+    description:
+      'Restore an archived Session so it appears in the session manager sidebar and session_list again. ' +
+      'The Session returns to its recorded workspace position; unarchiving does not restore a pin. ' +
+      'An already unarchived target returns wasArchived=false without asking for approval. ' +
+      'A write operation: confined callers are asked once; the default workspace boundary applies.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string', description: 'Archived Session id to restore.' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'archived', 'wasArchived'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          archived: { type: 'boolean' },
+          wasArchived: { type: 'boolean' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 30000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_unarchive')
+      const remote = remoteTarget(input.session_id, 'unarchive')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session id to unarchive.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_unarchive')
+      const targetId = targetRef.id
+      const found = await inspectOrSummary(targetId, exec.signal)
+      const header = found.inspection?.meta ?? { cwd: found.summary?.cwd, origin: found.summary?.origin }
+      const title = found.inspection === undefined ? undefined : titleFromEvents(found.inspection.events ?? [])
+      if (!targetRef.subagent) assertNotSubagent(header, targetId)
+      await assertScopeIn(caller, targetId, header.cwd, await resolveWorkspaceArg(input))
+      if (typeof ctx.workspaceRegistry.unarchiveSession !== 'function') {
+        throw new Error('This DSH Host does not support unarchiving Sessions (workspaceRegistry.unarchiveSession is unavailable).')
+      }
+      const wasArchived = archivedSet().has(targetId)
+      if (!wasArchived) {
+        return { ok: true, sessionId: targetId, ...(title === undefined ? {} : { title }), archived: false, wasArchived: false }
+      }
+      await authorizeWrite(
+        exec,
+        'session_unarchive',
+        'unarchive ' + targetId,
+        {
+          en: 'Unarchive Session ' + targetId + (title === undefined ? '' : ' "' + title + '"') + '? It will appear in the session list again at its recorded position (not pinned again).',
+          zh: '取消归档会话 ' + targetId + (title === undefined ? '' : '「' + title + '」') + '？它会回到会话列表原来的位置（不会恢复置顶）。'
+        }
+      )
+      await ctx.workspaceRegistry.unarchiveSession(targetId)
+      return { ok: true, sessionId: targetId, ...(title === undefined ? {} : { title }), archived: false, wasArchived: true }
+    }
+  })
+
+  // ── session_pin ─────────────────────────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_pin',
+    description:
+      'Pin or unpin a Session in the session manager global pin list. Pinned Sessions are listed first in the session manager sidebar and in session_list; pinning puts an unpinned Session at the head of the pin list. ' +
+      'Pinning requires an existing, non-archived Session; archived Sessions must be unarchived first. Archiving drops the pin, unarchiving does not restore it, and unpinning never changes anything else. ' +
+      'Only plain root Sessions can be pinned. A write operation: confined callers are asked once; the default workspace boundary applies. action is required: "pin" or "unpin".',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id', 'action'],
+      properties: {
+        session_id: { type: 'string', description: 'Target Session id to pin or unpin.' },
+        action: { type: 'string', enum: ['pin', 'unpin'], description: '"pin" adds it to the global pin list; "unpin" removes it.' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'pinned', 'changed', 'pinnedSessionIds'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          pinned: { type: 'boolean' },
+          changed: { type: 'boolean' },
+          pinnedSessionIds: { type: 'array', items: { type: 'string' } }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 30000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_pin')
+      const action = input.action
+      if (action !== 'pin' && action !== 'unpin') throw new Error('action must be "pin" or "unpin".')
+      const remote = remoteTarget(input.session_id, 'pin')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the Session id to pin or unpin.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_pin')
+      const targetId = targetRef.id
+      const found = await inspectOrSummary(targetId, exec.signal)
+      const header = found.inspection?.meta ?? { cwd: found.summary?.cwd, origin: found.summary?.origin }
+      const title = found.inspection === undefined ? undefined : titleFromEvents(found.inspection.events ?? [])
+      if (header?.origin === 'subagent' || targetRef.subagent) {
+        throw new Error('Subagent Sessions are hidden from the session manager and cannot be pinned.')
+      }
+      await assertScopeIn(caller, targetId, header.cwd, await resolveWorkspaceArg(input))
+      if (typeof ctx.workspaceRegistry.pinSession !== 'function' || typeof ctx.workspaceRegistry.unpinSession !== 'function') {
+        throw new Error('This DSH Host does not support Session pinning (workspaceRegistry.pinSession is unavailable).')
+      }
+      const before = pinnedIds()
+      const currentlyPinned = before.includes(targetId)
+      if (action === 'pin' && archivedSet().has(targetId)) {
+        throw new Error('Session ' + targetId + ' is archived; unarchive it before pinning.')
+      }
+      if (action === 'pin' && currentlyPinned) {
+        return { ok: true, sessionId: targetId, ...(title === undefined ? {} : { title }), pinned: true, changed: false, pinnedSessionIds: [...before] }
+      }
+      if (action === 'unpin' && !currentlyPinned) {
+        return { ok: true, sessionId: targetId, ...(title === undefined ? {} : { title }), pinned: false, changed: false, pinnedSessionIds: [...before] }
+      }
+      await authorizeWrite(
+        exec,
+        'session_pin',
+        action + ' ' + targetId,
+        action === 'pin'
+          ? {
+              en: 'Pin Session ' + targetId + (title === undefined ? '' : ' "' + title + '"') + ' at the top of the session list?',
+              zh: '将会话 ' + targetId + (title === undefined ? '' : '「' + title + '」') + '置顶到会话列表顶部？'
+            }
+          : {
+              en: 'Unpin Session ' + targetId + (title === undefined ? '' : ' "' + title + '"') + '? It stays in the session list at its normal position.',
+              zh: '取消会话 ' + targetId + (title === undefined ? '' : '「' + title + '」') + '的置顶？它会留在会话列表的普通位置。'
+            }
+      )
+      try {
+        if (action === 'pin') await ctx.workspaceRegistry.pinSession(targetId)
+        else await ctx.workspaceRegistry.unpinSession(targetId)
+      } catch (error) {
+        if (action === 'pin' && (error?.name === 'WorkspaceArchivedSessionPinError' || /is archived/i.test(messageOf(error)))) {
+          throw new Error('Session ' + targetId + ' is archived; unarchive it before pinning.')
+        }
+        throw error
+      }
+      const after = pinnedIds()
+      const nowPinned = after.includes(targetId)
+      return {
+        ok: true,
+        sessionId: targetId,
+        ...(title === undefined ? {} : { title }),
+        pinned: nowPinned,
+        changed: action === 'pin' ? nowPinned : !nowPinned,
+        pinnedSessionIds: [...after]
+      }
+    }
+  })
+
+  // ── workspace_archive_sessions ──────────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'workspace_archive_sessions',
+    description:
+      'Archive every unarchived Session accounted to one workspace (the session manager "archive all sessions" action). ' +
+      'The workspace, its accounting positions and its archived members stay as they are; each Session can be restored individually with session_unarchive. ' +
+      'This never stops work: if any candidate Session has active work (a turn, subagents, background jobs, scheduled reminders), nothing is archived and the active Sessions are listed. ' +
+      'A write operation: confined callers are asked once. workspace_id is required and names the target workspace (id / title / path).',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['workspace_id'],
+      properties: {
+        workspace_id: { type: 'string', description: 'Target workspace whose unarchived Sessions to archive: workspace id, title or canonical path.' }
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'workspaceId', 'workspaceTitle', 'archivedSessionIds', 'total'],
+        properties: {
+          ok: { type: 'boolean' },
+          workspaceId: { type: 'string' },
+          workspaceTitle: { type: 'string' },
+          archivedSessionIds: { type: 'array', items: { type: 'string' } },
+          total: { type: 'integer' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 120000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'workspace_archive_sessions')
+      const raw = typeof input.workspace_id === 'string' ? input.workspace_id.trim() : ''
+      if (raw.length === 0) throw new Error('workspace_id is required: name the workspace whose unarchived Sessions to archive.')
+      const workspace = await findWorkspace(raw)
+      if (typeof ctx.workspaceRegistry.archiveAllSessions !== 'function') {
+        throw new Error('This DSH Host does not support archiving all Sessions of a workspace (workspaceRegistry.archiveAllSessions is unavailable).')
+      }
+      const alreadyArchived = archivedSet()
+      const candidates = Array.isArray(workspace.sessionIds) ? workspace.sessionIds.filter((id) => !alreadyArchived.has(id)) : []
+      const workspaceTitle = String(workspace.title ?? workspace.path ?? '')
+      if (candidates.length === 0) {
+        return { ok: true, workspaceId: String(workspace.id), workspaceTitle, archivedSessionIds: [], total: 0 }
+      }
+      await authorizeWrite(
+        exec,
+        'workspace_archive_sessions',
+        'archive all ' + candidates.length + ' unarchived sessions of workspace ' + workspace.id,
+        {
+          en: 'Archive all ' + candidates.length + ' unarchived Session(s) of workspace "' + workspaceTitle + '"? They disappear from the session list (the workspace stays); active Sessions cause the whole call to be refused without stopping work.',
+          zh: '归档工作区「' + workspaceTitle + '」下全部 ' + candidates.length + ' 个未归档会话？工作区保留，活跃会话会让整个操作被拒绝且不会停止工作。'
+        }
+      )
+      let ids
+      try {
+        ids = await ctx.workspaceRegistry.archiveAllSessions(workspace.id)
+      } catch (error) {
+        if (error?.name === 'WorkspaceActiveSessionsError') {
+          const sessions = Array.isArray(error.sessions) ? error.sessions : []
+          const parts = sessions.map((entry) => {
+            const id = typeof entry?.sessionId === 'string' ? entry.sessionId : 'unknown'
+            const activity = activitySummary(entry?.activity)
+            return activity.length === 0 ? id : id + ' (' + activity + ')'
+          })
+          const ownHint = sessions.some((entry) => entry?.sessionId === caller.id)
+            ? ' The calling Session ' + caller.id + ' is active while it runs this tool, so its own workspace cannot be fully archived from here.'
+            : ''
+          throw new Error(
+            'Cannot archive all Sessions of workspace "' + workspaceTitle + '": ' + (parts.join('; ') || 'active work was reported') + '. Nothing was archived and no work was stopped.' + ownHint + ' ' +
+              'Let the active work finish, or use session_archive with stop_activity=true per Session.'
+          )
+        }
+        throw error
+      }
+      const archivedIds = Array.isArray(ids) ? ids.map(String) : []
+      return { ok: true, workspaceId: String(workspace.id), workspaceTitle, archivedSessionIds: archivedIds, total: archivedIds.length }
     }
   })
 
@@ -6043,6 +6366,8 @@ export function apply(ctx, config = {}) {
     wait: (args, exec) => runLocalTool('session_wait', args, exec),
     fork: (args, exec) => runLocalTool('session_fork', args, exec),
     archive: (args, exec) => runLocalTool('session_archive', args, exec),
+    unarchive: (args, exec) => runLocalTool('session_unarchive', args, exec),
+    pin: (args, exec) => runLocalTool('session_pin', args, exec),
     move: (args, exec) => runLocalTool('session_move', args, exec),
     active: (args, exec) => runLocalTool('session_active', args, exec),
     stop: (args, exec) => runLocalTool('session_stop', args, exec),

@@ -4,32 +4,35 @@
 
 ## 贯穿全部工具的规则
 
-1. **只有「写前需要它停下」的工具才等目标结束**：`session_archive` / `session_fork` / `session_move` / `session_access`
+1. **只有「写前需要它停下」的工具才等目标结束**：`session_archive`（`stop_activity` 未开时）/ `session_fork` / `session_move` / `session_access`
    在目标 `agent.status === 'running'` 时，订阅 DSH 的 `api-session/status` 事件等这一轮结束（**事件驱动，不轮询**），再动手。
    等待上限由 `waitTimeoutMs` 控制（默认 5 分钟）；超时直接报错，**不执行**任何写操作。
-   `session_send` 不等——它只等对方收到消息（见下）。
+   `session_send` 不等——它只等对方收到消息（见下）；`session_archive` 传 `stop_activity: true` 时也不等，直接停止目标的活动并归档。
 2. **只有非自己的会话才会阻塞等待**：目标是调用者自己时从不等待（等自己的 turn 结束必然死锁）。
    `session_wait` 因此直接拒绝等待自己；给自己 `session_send` 仍然可以，只是不等待。
 3. **写工具默认要提权，读工具默认不要**：发起方不是 `danger-full-access` 时，
    `session_create`、`session_send`（发给别人）、`session_set_info`、`session_cancel_sleep`、`session_cancel_wait`、
-   `session_archive`、`session_fork`、`session_move`、`session_access`、`session_stop`、`session_cancel`
+   `session_archive`、`session_unarchive`、`session_pin`、`workspace_archive_sessions`、
+   `session_fork`、`session_move`、`session_access`、`session_stop`、`session_cancel`
    **默认每次操作**都要一次用户授权——复用 DSH 自己的审批路径（`approval.request`：`ask` 弹窗、
    `never` 自动拒绝）。完全权限直接执行。只读的 `workspace_list` / `session_exists` / `session_info` /
    `session_list` / `session_subagent_list` / `session_search` / `session_active` / `session_wait` 默认从不要求授权；
    给自己 `session_send` 也不要求（消息没有离开本会话）。设置页可以按工具关闭写工具的审批，
    也可以给读工具打开审批。
 4. **所有写操作只对已存在的会话生效**：`session_send` 先按 id 冷读目标，不存在直接报「找不到会话」，
-   绝不会隐式新建；`session_archive` / `session_fork` / `session_move` / `session_access` 同样先检查存在性。
+   绝不会隐式新建；`session_archive` / `session_unarchive` / `session_pin` / `session_fork` / `session_move` / `session_access` 同样先检查存在性。
    要确定一个 id 是否有效，用 `session_exists`。
 5. **工作区边界与 `workspace_id`**：默认只允许操作与调用者同一工作区的会话（先按注册工作区比 id，
    目录未注册时退回比较规范化路径）。**全部 16 个工具都接受可选的 `workspace_id`**（工作区 id / 标题 /
    路径）：给出时目标会话必须属于该工作区，而且这一传参本身就是**这次调用**的跨工作区授权，
    不再需要 `allowCrossWorkspace`。`allowCrossWorkspace: true` 仍然可以一次性放开所有调用。
-6. **归档集合是全局的**：`session_list` 排除归档会话；`session_send` / `session_fork` / `session_move`
-   拒绝归档会话（先取消归档）；`session_wait` 不报错，返回 `produced=false`；`session_archive`
-   返回 `alreadyArchived=true`。
-7. **子智能体会话**不是普通会话：`send` / `wait` / `fork` / `archive` / `move` / `access` 用普通 id 寻址时拒绝它们；
-   `<父 id>/<子 id>` 显式寻址除外；`session_list` 默认不列出（`include_subagents: true` 可包含）。
+6. **归档与置顶集合是全局的**（对齐新版会话管理器）：`session_list` 排除归档会话、置顶会话按置顶列表先行；
+   `session_send` / `session_fork` / `session_move` / `session_pin` 拒绝归档会话（先 `session_unarchive`）；
+   `session_wait` 不报错，返回 `produced=false`；`session_archive` 返回 `alreadyArchived=true`。
+   归档会移除该会话的置顶；取消归档**不会**恢复置顶；`session_unarchive` 对未归档目标是 no-op。
+7. **子智能体会话**不是普通会话：`send` / `wait` / `fork` / `archive` / `move` / `access` / `pin` 用普通 id 寻址时拒绝它们；
+   `<父 id>/<子 id>` 显式寻址除外（但 pin 一律拒绝子代理）；`session_list` 默认不列出子智能体与 `origin=side`
+   的会话（`include_subagents: true` / `include_side: true` 可分别包含，与新版会话管理器默认隐藏它们一致）。
 8. **每个工具都必须带 `description` 参数**（审计用）：填写这次调用的目的，不超过 500 字符、
    不能含换行；缺失、空白、控制字符或超长会被直接拒绝，不执行任何操作。这段文字同时出现在
    审批卡的 `reason` 与 `displayReason`（`Purpose: …` / `目的：…`），以及结果 JSON 的 `purpose` 字段，
@@ -127,7 +130,7 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 
 只读。不填 `session_id` 时返回**调用方自己**（子代理拿到的是自己的数据），也接受任意 id 或 `<父>/<子>`。
 参数：`session_id`（可选）、`workspace_id`。返回：id、title、workspace、cwd、self、running、live、
-blank、archived、readable、createdAt / updatedAt、parentSessionId、origin、delegationDepth、agentPreset、
+blank、archived、pinned、readable、createdAt / updatedAt、parentSessionId、origin、delegationDepth、agentPreset、
 isSeeded、workspaceMatches（给出 `workspace_id` 时）、`stats`（events / 首末 seq 与时间 / turns /
 assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eventTypes` 计数，以及目标
 本身是子代理时的 `subagent`（父 id、path、name、label、mode、activity、depth、hasChildren）。
@@ -135,16 +138,24 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 ## session_list
 
 参数：`active`（boolean）、`workspace`（标题 / 路径 / id）、`workspace_id`（与 `workspace` 等价）、
-`limit`（默认 30，上限 100）、`offset`（跳过前多少行，默认 0）、`include_subagents`（默认 false）。
+`limit`（默认 30，上限 100）、`offset`（跳过前多少行，默认 0）、`include_subagents`（默认 false）、
+`include_side`（默认 false）。
 
 数据来自 `sessionController.list()`（`SessionSummary`：`running` / `blank` / `updatedAt` /
 `cwd` / `origin` / `parentSessionId`），工作区归属来自 `workspaceRegistry.list()` 的
-`sessionIds`，归档来自 `workspaceRegistry.archivedSessionIds`。标题按代价从低到高取：
+`sessionIds`，归档来自 `workspaceRegistry.archivedSessionIds`，置顶来自
+`workspaceRegistry.pinnedSessionIds`（最近置顶的在前）。标题按代价从低到高取：
 `summary.projections.values.title` → `sessionController.projections()` 的 `title` →
 扫描日志里的 `session/title` 事件。
 
-按最后活跃时间倒序；`offset` 在排序之后切片，`total` 始终是过滤后的总数。
-每行带 `[你]` 标记当前会话，id 可直接喂给其它工具。
+**排序与新版会话管理器侧栏的默认「最近更新」一致**：置顶会话先列出（分区内按 `updatedAt` 倒序，
+置顶时间不影响顺序），其余按 `updatedAt` 倒序（DSH 的 `updatedAt` 取创建时间与最后一次用户提示词时间的
+较大值）；时间相同时按 `sessionId` 升序。`offset` 在排序之后切片，`total` 始终是过滤后的总数。
+每行带 `pinned` 布尔值与 `[你]` 标记当前会话，id 可直接喂给其它工具。默认隐藏归档、子智能体与
+`origin=side` 的会话。
+
+> 新管理器侧栏里的手动拖拽顺序、分组/平铺与归档筛选、已读/未读提醒保存在浏览器本地或内存，Host 工具
+> 不能代替用户操作这些；插件对齐的是 Host 持久的置顶、归档和工作区归属。
 
 ## session_stop
 
@@ -345,17 +356,52 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 
 ## session_archive
 
-1. 拒绝当前会话自己；
-2. 目标在运行时先等结束；
-3. `workspaceRegistry.archiveSession(id)`；若仍报 `WorkspaceActiveSessionError`（例如终端、
-   后台任务还在），退回 `{ stopActivity: true }` 归档并停掉残留活动。
+1. 拒绝当前会话自己；检查目标存在、不是普通 id 寻址的子代理、工作区边界；
+2. 默认（`stop_activity` 未给或为 false）：目标在运行时先等这一轮结束；然后用
+   `workspaceRegistry.archiveSession(id)` 尝试归档。若报 `WorkspaceActiveSessionError`
+   （例如后台任务、子代理、定时提醒、终端还在活跃），**不会**再自动停止任何东西——直接报错并列出
+   活跃项（如 `job [任务名], schedule`），提示先让它们结束或显式传 `stop_activity: true`；
+3. `stop_activity: true`：不等待，直接 `workspaceRegistry.archiveSession(id, { stopActivity: true })`：
+   先写入归档，再派发 DSH 的 `workspace/session-stop` 停止该会话的进行中回合、子代理、后台任务与定时提醒
+   （与新版会话管理器「停止并归档」对话框的确认结果一致；审批卡文案也会写明要停止活动）。返回的
+   `stoppedActivity` 为 true、`waitedMs` 为 0。
 
 归档不读事件日志：日志损坏、`inspect` 失败的会话仍能归档（退回 `sessionController.list`
 的行数据做工作区检查），否则它会永远卡在列表里。
 
-归档只把 id 放进 registry 的全局归档集合，日志与工作区账目都不动，取消归档可恢复原位。
-归档同样是写操作：发起方不是完全权限时，每次归档都会走一次 DSH 审批（`ask` 弹窗、
-`never` 自动拒绝），弹窗里带会话标题。
+归档只把 id 放进 registry 的全局归档集合（并移除该会话的置顶），日志与工作区账目都不动；
+`session_unarchive` 可恢复原位（不恢复置顶）。归档同样是写操作：发起方不是完全权限时，每次归档都会走
+一次 DSH 审批（`ask` 弹窗、`never` 自动拒绝），弹窗里带会话标题。
+
+## session_unarchive
+
+取消归档（写操作，默认审批）。参数：`session_id`、`workspace_id`。调用
+`workspaceRegistry.unarchiveSession(id)`：会话回到记录的工作区位置，但**不会恢复置顶**。
+未归档的目标返回 `wasArchived: false` 且不请求审批；返回 `{ ok, sessionId, title?, archived: false, wasArchived }`。
+普通 id 寻址的子代理被拒绝；日志损坏的已归档会话仍可取消归档。
+
+## session_pin
+
+置顶 / 取消置顶（写操作，默认审批）。参数：`session_id`、`action`（必填：`"pin"` / `"unpin"`）、`workspace_id`。
+走 `workspaceRegistry.pinSession(id)` / `unpinSession(id)`，操作全局置顶列表（最近置顶的在前）并返回
+`{ ok, sessionId, title?, pinned, changed, pinnedSessionIds }`。
+
+- `pin`：目标必须存在且未归档；已置顶时 `changed: false`，不重复写入、不再审批；
+- `unpin`：未置顶时 `changed: false`，不再审批；已归档会话没有置顶，因此也是 no-op；
+- 子代理会话在新版会话管理器里隐藏，`session_pin` 一律拒绝子代理；
+- 归档会移除置顶；取消归档不恢复置顶。
+
+## workspace_archive_sessions
+
+按工作区归档全部未归档会话（写操作，默认审批；对应新版会话管理器的「归档所有会话」）。
+参数：`workspace_id`（**必填**：工作区 id / 标题 / 路径）。调用
+`workspaceRegistry.archiveAllSessions(workspaceId)`，返回
+`{ ok, workspaceId, workspaceTitle, archivedSessionIds, total }`。
+
+- 工作区本身、账目位置与原有归档成员不变，每个会话仍可用 `session_unarchive` 单独恢复；
+- **从不停止工作**：任一候选会话活跃（`WorkspaceActiveSessionsError`）就整体拒绝且不写入，
+  错误里列出活跃会话及其活动；要停止某个会话并归档，用 `session_archive` 的 `stop_activity: true`；
+- 没有未归档候选时返回 `total: 0`，不请求审批。
 
 ## session_move
 

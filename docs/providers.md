@@ -47,6 +47,8 @@ async resolve(ref, { signal, tool, namespace }) {
 | `wait(args, exec)` | `session_wait` | `timeout_ms` | 同上 |
 | `fork(args, exec)` | `session_fork` | `at_seq` | 同上 |
 | `archive(args, exec)` | `session_archive` | — | 同上 |
+| `unarchive(args, exec)` | `session_unarchive` | `workspace_id`（作为授权参数） | 同上 |
+| `pin(args, exec)` | `session_pin` | `action`: `"pin"` / `"unpin"` | 同上 |
 | `move(args, exec)` | `session_move` | `workspace*` | 同上 |
 | `access(args, exec)` | `session_access` | `permission` | 同上 |
 | `cancelSleep(args, exec)` | `session_cancel_sleep` | — | 同上 |
@@ -59,13 +61,15 @@ async resolve(ref, { signal, tool, namespace }) {
 - 返回对象按对应工具的 `output.schema` 组织，`purpose` 由框架补；
 - provider 内部可以组合（例如 `send` 里调用自己的 `wait`），框架只调用一次；
 - `session_list` / `session_search` 没有 `session_id`，目前仍只在本地执行；provider 的 `list` / `search` 供外部调用。
+- `session_pin` / `session_unarchive` 以 `session_id` 为目标，走命名空间派发（provider 实现 `pin` / `unarchive`）；
+  `workspace_archive_sessions` 操作本地工作区注册表，没有远程派发。
 
 ## 内置 `local`
 
 插件启动时注册：
 
 ```js
-{ namespace: 'local', title: 'This machine', capabilities: [全部 15 个操作] }
+{ namespace: 'local', title: 'This machine', capabilities: [全部 24 个操作] }
 ```
 
 它的每个操作都委托给本插件自己的工具实现；外部可以直接通过 `ctx.sessionProviders.get('local').provider` 调用。工具处理本地引用时仍走直接路径，不经过 provider 这一跳。

@@ -39,7 +39,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { SEARCH_MODES, collectChunks, compilePattern, findAll, isSearchMode, resolveSlice } from './search.js'
-import { LOCAL_NAMESPACE, PROVIDER_OPERATIONS, createSessionProviderRegistry, splitNamespacedRef } from './providers.js'
+import { LOCAL_NAMESPACE, PROVIDER_OPERATIONS, createSessionProviderRegistry, expandCallerSessionRefs, splitNamespacedRef } from './providers.js'
 import { createZip, readZip } from './archive.js'
 import { createPauseGate } from './pause.js'
 import { boardKeyOf, createWorkspaceTaskBoard } from './workspace-tasks.js'
@@ -637,11 +637,12 @@ export function apply(ctx, config = {}) {
       parameters: { ...parameters, properties, required },
       ...(definition.output === undefined ? {} : { output: { ...definition.output, schema } }),
       async execute(args, exec) {
-        const input = args !== null && typeof args === 'object' ? args : {}
+        const normalizedArgs = expandCallerSessionRefs(args, exec?.agent?.session?.id)
+        const input = normalizedArgs !== null && typeof normalizedArgs === 'object' ? normalizedArgs : {}
         const purpose = requireDescription(input)
         callPurposes.set(exec, purpose)
         try {
-          const value = await execute(args, exec)
+          const value = await execute(normalizedArgs, exec)
           return value !== null && typeof value === 'object' && !Array.isArray(value)
             ? { ...value, purpose }
             : value
@@ -2388,7 +2389,7 @@ export function apply(ctx, config = {}) {
       additionalProperties: false,
       required: ['session_id', 'action'],
       properties: {
-        session_id: { type: 'string', description: '目标会话 id（本地 Host 的会话 id，不接命名空间或子代理路径）。' },
+        session_id: { type: 'string', description: '目标会话 id（本地 Host 的会话 id；传 local:self 会自动展开为发起者的会话；不接其它命名空间或子代理路径）。' },
         action: { type: 'string', enum: ['read', 'unread'], description: 'read = 标记已读；unread = 标记未读。' },
         through_turn: {
           type: 'integer',

@@ -11,7 +11,9 @@ import test from 'node:test'
 import {
   LOCAL_NAMESPACE,
   PROVIDER_OPERATIONS,
+  CALLER_SESSION_ALIAS,
   createSessionProviderRegistry,
+  expandCallerSessionRefs,
   splitNamespacedRef
 } from '../providers.js'
 
@@ -93,4 +95,27 @@ test('a duplicate registration fails without replacing the first provider', () =
   assert.throws(() => registry.register('local', second), /already registered/)
   assert.equal(registry.get('local').provider, local)
   assert.equal(registry.get('local').title, 'This machine')
+})
+
+test('expandCallerSessionRefs expands only the exact local:self alias', () => {
+  assert.equal(CALLER_SESSION_ALIAS, 'local:self')
+  const original = { session_id: 'local:self', text: 'hello', description: 'test' }
+  const expanded = expandCallerSessionRefs(original, 'session-self')
+  assert.deepEqual(expanded, { session_id: 'session-self', text: 'hello', description: 'test' })
+  assert.equal(original.session_id, 'local:self', 'the caller input object is not mutated')
+  assert.deepEqual(expandCallerSessionRefs({ session_id: '  local:self  ' }, 'session-self'), { session_id: 'session-self' })
+  assert.deepEqual(expandCallerSessionRefs({ parent_session_id: 'local:self', text: 'child' }, 'session-self'), { parent_session_id: 'session-self', text: 'child' })
+  const both = { session_id: 'local:self', parent_session_id: 'local:self' }
+  assert.deepEqual(expandCallerSessionRefs(both, 'session-self'), { session_id: 'session-self', parent_session_id: 'session-self' })
+  assert.equal(both.session_id, 'local:self')
+  for (const value of ['self', 'local:seself', 'local:self/child', 'remote:self', 'local:session-a', 'local:SELF', 'local:selfx']) {
+    const input = { session_id: value }
+    assert.equal(expandCallerSessionRefs(input, 'session-self'), input, value + ' is not the alias')
+  }
+  const unchanged = { session_id: 'session-a' }
+  assert.equal(expandCallerSessionRefs(unchanged, 'session-self'), unchanged)
+  assert.deepEqual(expandCallerSessionRefs({ session_id: 'local:self' }, ''), { session_id: 'local:self' })
+  assert.deepEqual(expandCallerSessionRefs({ session_id: 'local:self' }, undefined), { session_id: 'local:self' })
+  assert.equal(expandCallerSessionRefs(null, 'session-self'), null)
+  assert.deepEqual(expandCallerSessionRefs(['local:self'], 'session-self'), ['local:self'])
 })

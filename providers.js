@@ -69,6 +69,35 @@ export function splitNamespacedRef(raw) {
   return { namespace: match[1].toLowerCase(), ref: match[2].trim() }
 }
 
+/** Literal Session reference that expands to the calling Session. */
+export const CALLER_SESSION_ALIAS = 'local:self'
+
+/**
+ * Expand the caller-session alias in one raw tool argument object.
+ *
+ * Only the exact literal `local:self` (outer whitespace ignored) in
+ * `session_id` and `parent_session_id` is expanded; a bare `self`, other
+ * namespaces, and subagent paths keep their previous meaning. The input object
+ * is never mutated: a shallow copy is returned only when a field changed.
+ *
+ * @param {unknown} input - raw tool arguments.
+ * @param {unknown} callerId - the calling Agent's Session id.
+ * @returns {unknown} the original value, or a copy with expanded references.
+ */
+export function expandCallerSessionRefs(input, callerId) {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) return input
+  if (typeof callerId !== 'string' || callerId.length === 0) return input
+  let expanded
+  for (const field of ['session_id', 'parent_session_id']) {
+    const value = input[field]
+    if (typeof value === 'string' && value.trim() === CALLER_SESSION_ALIAS) {
+      if (expanded === undefined) expanded = { ...input }
+      expanded[field] = callerId
+    }
+  }
+  return expanded === undefined ? input : expanded
+}
+
 /**
  * Validate and normalize one namespace id.
  *

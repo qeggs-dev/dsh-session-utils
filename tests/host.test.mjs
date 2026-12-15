@@ -3049,3 +3049,41 @@ test('session_create reuses a compatible blank Session only when reuse_blank is 
     /cannot be combined with parent_session_id/
   )
 })
+
+test('local:self expands to the calling Session across read, mark, send, and create paths', async () => {
+  const h = harness()
+  h.addSession(SELF_ID)
+  const info = await h.tools.get('session_info').execute({ description: 'test', session_id: 'local:self' }, h.exec)
+  assert.equal(info.sessionId, SELF_ID)
+  assert.equal(info.self, true)
+
+  const status = fakeSessionStatus([
+    { sessionId: SELF_ID, completedTurn: 2, failed: false, readTurn: 2, manualUnread: false }
+  ])
+  h.state.services.sessionStatus = status
+  const marked = await h.tools.get('session_mark').execute({ description: 'test', session_id: 'local:self', action: 'unread' }, h.exec)
+  assert.equal(marked.sessionId, SELF_ID)
+  assert.equal(status.marks[0].sessionId, SELF_ID)
+  assert.equal(marked.unread, true)
+
+  const sent = await h.tools.get('session_send').execute({ description: 'test', session_id: 'local:self', text: 'alias note' }, h.exec)
+  assert.equal(sent.sessionId, SELF_ID)
+  assert.equal(sent.self, true)
+  assert.equal(h.state.calls.some((call) => call.kind === 'approval'), false, 'sending to the expanded self needs no approval')
+
+  const subagent = await h.tools.get('session_create').execute({ description: 'test', parent_session_id: 'local:self', text: 'subtask' }, h.exec)
+  assert.equal(subagent.mode, 'subagent')
+  assert.equal(subagent.parentSessionId, SELF_ID)
+})
+
+test('the alias is also expanded through the plugin API and local provider', async () => {
+  const h = harness()
+  h.addSession(SELF_ID)
+  const api = h.ctx.get('sessionUtils')
+  const info = await api.execute('session_info', { description: 'test', session_id: 'local:self' }, { agent: h.exec.agent })
+  assert.equal(info.sessionId, SELF_ID)
+  assert.equal(info.self, true)
+  const local = h.ctx.get('sessionProviders').get('local').provider
+  const infoAgain = await local.info({ description: 'test', session_id: 'local:self' }, h.exec)
+  assert.equal(infoAgain.sessionId, SELF_ID)
+})

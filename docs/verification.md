@@ -18,6 +18,9 @@
 - 行状态：有挂起审批的会话 `session_list` 带 `pendingInteraction: "approval"`；有活动定时任务固定投递
   到该会话时带 `schedules` 与 `nextRunAt`；`session_create({ reuse_blank: true })` 复用可用的空白会话，
   结果 `reused: true`，默认仍新建。
+- `local:self`：`session_info({ session_id: "local:self" })` 返回 `sessionId` 等于当前调用者、`self: true`；
+  `session_mark({ session_id: "local:self", action: "unread" })` 改的是当前会话的提醒；`session_send` 用别名发给
+  自己同样不审批；`session_create({ parent_session_id: "local:self", text: "..." })` 的 `parentSessionId` 是当前会话。
 - 提权：完全权限的会话直接写；把某个会话切到 workspace-write / read-only 后，四种写工具
   每次都会先弹一次审批（`approval=never` 时自动拒绝并报「未获批准」）。
 - Client：**刷新页面**后，`conversation.input.left` 的 occupants 里应出现 `session-utils-id-copy`；

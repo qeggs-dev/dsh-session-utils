@@ -232,6 +232,14 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 **命名空间**：所有会话引用都接受可选的 `<namespace>:` 前缀（`local:session-xxx`、`remote:abc`），不带前缀时默认在 `local` 空间查询。
 `local` 是内置提供方；其它命名空间由插件通过 `sessionProviders` 服务注册（见 [providers.md](providers.md)），未注册的前缀会报 `Unsupported Session namespace`。`session_info` 的结果里带 `namespace`。
 
+**发起者快捷引用 `local:self`**：任何接受 Session ID 的工具，其 `session_id`（以及 `session_create` 的 `parent_session_id`）
+传 `local:self` 时，都会在执行前自动展开为发起这次工具调用的 Session id（子代理发起时就是该子代理自己的会话 id）。
+这使“查看/标记/给自己发消息/在我下面派生子代理”等调用不必先知道自己的 id。展开发生在统一工具执行包装器里，
+所以 `sessionUtils.execute`、内置 `local` provider 与模型工具行为一致；返回结果里的 `sessionId` 等字段是展开后的真实 id。
+只匹配精确字面量 `local:self`（忽略首尾空白）：裸 `self`、其它命名空间（如 `remote:self`）和子代理路径
+（如 `local:self/child`）不会被当作别名，保持原有语义。用别名把会话工具指向自己时，各项“不能对自己做”的规则照常生效
+（例如 `session_wait` / `session_archive` / `session_move` 会按“目标是调用者自己”拒绝）。
+
 ## session_search
 
 用正则表达式搜索会话内容，返回**所有**匹配（不是只返回第一处）。参数：

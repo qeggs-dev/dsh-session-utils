@@ -135,3 +135,13 @@ test('resolveSlice implements inclusive, python-like windows', () => {
   assert.deepEqual(resolveSlice({ s: 9 }, 5), { start: 5, end: 4 }, 'start past the end is empty')
   assert.deepEqual(resolveSlice(undefined, 0), { start: 0, end: -1 }, 'an empty result set')
 })
+
+
+test('findAll stops at the requested limit and restarts for the next chunk', () => {
+  const regex = compilePattern('.', false)
+  const limited = findAll(regex, 'abcdef', { limit: 3 })
+  assert.deepEqual(limited.map((hit) => hit.index), [0, 1, 2])
+  assert.deepEqual(findAll(regex, 'abcdef', { limit: 0 }), [])
+  assert.equal(findAll(regex, 'abcdef').length, 6)
+  assert.deepEqual(findAll(regex, 'xyz', { limit: 2 }).map((hit) => hit.index), [0, 1])
+})

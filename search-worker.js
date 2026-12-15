@@ -9,6 +9,12 @@
  * reported as `{ index, error: true }` so the caller can fall back to the
  * persistence-backed read on the main thread.
  *
+ * The main thread never calls `worker.terminate()`: it sets a shared stop flag
+ * that this worker checks between zstd frames and jobs. Workers exit naturally
+ * after posting `done`. Terminating a worker while Node is constructing a zstd
+ * context trips a native assertion (`init_done_ && "close before init"`) and
+ * aborts the whole Host process.
+ *
  * Messages: `{ type: 'session', result }` per job, then `{ type: 'done' }`.
  *
  * @module @qeggs-dev/dsh-session-utils/search-worker
@@ -27,9 +33,10 @@ const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
  * Decompress every Zstandard frame in one container file.
  *
  * @param {Buffer} buffer - raw file bytes.
- * @returns {string} the concatenated JSONL text.
+ * @param {() => boolean} shouldStop - cooperative cancellation check.
+ * @returns {string | undefined} the JSONL text, or undefined when stopped early.
  */
-function decompressFrames(buffer) {
+function decompressFrames(buffer, shouldStop) {
   const starts = []
   let at = buffer.indexOf(ZSTD_MAGIC)
   while (at !== -1) {
@@ -38,6 +45,7 @@ function decompressFrames(buffer) {
   }
   const parts = []
   for (let index = 0; index < starts.length; index += 1) {
+    if (shouldStop()) return undefined
     const start = starts[index]
     const end = index + 1 < starts.length ? starts[index + 1] : buffer.length
     parts.push(zstdDecompressSync(buffer.subarray(start, end)).toString('utf8'))
@@ -75,19 +83,45 @@ function titleOf(events) {
   return title
 }
 
-const { jobs, mode, pattern, caseSensitive, maxMatches } = workerData
+const { jobs, mode, pattern, caseSensitive, maxMatches, control } = workerData
+const stopView = control instanceof SharedArrayBuffer ? new Int32Array(control) : undefined
+const stopRequested = () => stopView !== undefined && Atomics.load(stopView, 0) !== 0
 const regex = compilePattern(pattern, caseSensitive === true)
 
-for (const job of jobs) {
+let aborted = false
+outer: for (const job of jobs) {
+  if (stopRequested()) {
+    aborted = true
+    break
+  }
   try {
-    const events = parseEvents(decompressFrames(readFileSync(job.path)))
+    const buffer = readFileSync(job.path)
+    if (stopRequested()) {
+      aborted = true
+      break
+    }
+    const text = decompressFrames(buffer, stopRequested)
+    if (text === undefined || stopRequested()) {
+      aborted = true
+      break
+    }
+    const events = parseEvents(text)
     const chunks = collectChunks(events, mode)
     const matches = []
     let count = 0
     let full = false
     for (const chunk of chunks) {
+      if (stopRequested()) {
+        aborted = true
+        break outer
+      }
       if (full) break
-      for (const hit of findAll(regex, chunk.text)) {
+      const remaining = maxMatches - count
+      if (remaining <= 0) {
+        full = true
+        break
+      }
+      for (const hit of findAll(regex, chunk.text, { limit: remaining })) {
         if (count >= maxMatches) {
           full = true
           break
@@ -104,8 +138,12 @@ for (const job of jobs) {
     }
     parentPort?.postMessage({ type: 'session', result: { index: job.index, title: titleOf(events), count, matches } })
   } catch {
+    if (stopRequested()) {
+      aborted = true
+      break
+    }
     parentPort?.postMessage({ type: 'session', result: { index: job.index, error: true } })
   }
 }
 
-parentPort?.postMessage({ type: 'done' })
+if (!aborted && !stopRequested()) parentPort?.postMessage({ type: 'done' })

@@ -17,3 +17,7 @@
   `stop_activity: true` 才会停止进行中的回合、子代理、后台任务与定时提醒，审批卡会写明这一点。
 - `session_pin` / `session_unarchive` / `workspace_archive_sessions` 依赖 DSH 0.3 的 `workspaceRegistry`
   置顶与取消归档接口；在旧 Host 上调用会得到明确的 unsupported 错误。
+- `session_search` 的并行 worker 池用 SharedArrayBuffer 停止标志协作取消，**绝不调用 `worker.terminate()`**：
+  Electron / Node 24 在 worker 构造 zstd 解压上下文期间被 terminate 会触发原生断言
+  `init_done_ && "close before init"`（Host 进程 exit 134）。worker 在读帧、切块与任务之间检查停止标志并自然退出；
+  `findAll` 也按剩余匹配预算截断，避免 `pattern: "."` 这类通配正则在大文本上生成海量匹配对象。

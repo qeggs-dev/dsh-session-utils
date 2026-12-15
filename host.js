@@ -37,7 +37,6 @@ import { createRequire } from 'node:module'
 import { availableParallelism, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { Worker } from 'node:worker_threads'
 
 import { SEARCH_MODES, collectChunks, compilePattern, findAll, isSearchMode, resolveSlice } from './search.js'
 import { LOCAL_NAMESPACE, PROVIDER_OPERATIONS, createSessionProviderRegistry, splitNamespacedRef } from './providers.js'
@@ -46,6 +45,7 @@ import { createPauseGate } from './pause.js'
 import { boardKeyOf, createWorkspaceTaskBoard } from './workspace-tasks.js'
 import { createWaitHub, attachJobProvider, attachAgentWaitProvider } from './wait-hub.js'
 import { createToolShell } from './tool-shell.js'
+import { scanInWorkers } from './search-pool.js'
 
 /** Cordis plugin name used by Loader diagnostics. */
 export const name = 'session-utils'
@@ -1186,91 +1186,6 @@ export function apply(ctx, config = {}) {
     } catch {
       return undefined
     }
-  }
-
-  /**
-   * Scan cold Sessions in parallel worker threads.
-   *
-   * Each worker decompresses, parses, and matches its own slice of log files,
-   * so the CPU-bound work leaves the main thread. A failed worker reports
-   * nothing and its Sessions fall back to the main-thread read.
-   *
-   * @param {{ index: number, path: string }[]} jobs - files to scan.
-   * @param {{ concurrency: number, mode: string, pattern: string, caseSensitive: boolean, maxMatches: number, signal?: AbortSignal }} options - scan settings.
-   * @returns {Promise<Map<number, object>>} results keyed by scan index.
-   */
-  async function scanInWorkers(jobs, options) {
-    const results = new Map()
-    if (jobs.length === 0) return results
-    const workerCount = Math.max(1, Math.min(options.concurrency, jobs.length))
-    // Balance by log size: a few huge Sessions would otherwise pin one worker.
-    const ordered = jobs.slice().sort((left, right) => (right.size ?? 0) - (left.size ?? 0))
-    const slices = Array.from({ length: workerCount }, () => ({ size: 0, jobs: [] }))
-    for (const job of ordered) {
-      let target = slices[0]
-      for (const slice of slices) {
-        if (slice.size < target.size) target = slice
-      }
-      target.jobs.push(job)
-      target.size += job.size ?? 0
-    }
-    const workerUrl = new URL('./search-worker.js', import.meta.url)
-    const workers = new Set()
-    let stopped = false
-    const stopAll = () => {
-      if (stopped) return
-      stopped = true
-      for (const worker of workers) worker.terminate().catch(() => {})
-    }
-    const onAbort = () => stopAll()
-    options.signal?.addEventListener('abort', onAbort, { once: true })
-    try {
-      await Promise.all(slices.filter((slice) => slice.jobs.length > 0).map((slice) => new Promise((resolve) => {
-        const worker = new Worker(workerUrl, {
-          workerData: {
-            jobs: slice.jobs,
-            mode: options.mode,
-            pattern: options.pattern,
-            caseSensitive: options.caseSensitive,
-            maxMatches: options.maxMatches
-          }
-        })
-        workers.add(worker)
-        let settled = false
-        const finish = () => {
-          if (settled) return
-          settled = true
-          workers.delete(worker)
-          resolve()
-        }
-        worker.on('message', (message) => {
-          if (message === null || typeof message !== 'object') return
-          if (message.type === 'session') {
-            const result = message.result
-            if (result !== null && typeof result === 'object' && typeof result.index === 'number' && result.error !== true) {
-              results.set(result.index, result)
-              options.onResult?.(result)
-              if (options.shouldStop?.() === true) stopAll()
-            }
-            return
-          }
-          if (message.type === 'done') {
-            worker.terminate().catch(() => {})
-            finish()
-          }
-        })
-        worker.on('error', () => finish())
-        worker.on('exit', () => finish())
-        if (options.signal?.aborted) {
-          stopAll()
-          finish()
-        }
-      })))
-    } finally {
-      options.signal?.removeEventListener('abort', onAbort)
-      stopAll()
-    }
-    return results
   }
 
   /**
@@ -3556,7 +3471,12 @@ export function apply(ctx, config = {}) {
           let full = false
           for (const chunk of chunks) {
             if (full) break
-            for (const hit of findAll(regex, chunk.text)) {
+            const remaining = sessionCap - count
+            if (remaining <= 0) {
+              full = true
+              break
+            }
+            for (const hit of findAll(regex, chunk.text, { limit: remaining })) {
               if (count >= sessionCap) {
                 full = true
                 break

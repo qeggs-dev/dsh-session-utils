@@ -180,18 +180,19 @@ export function collectChunks(events, mode) {
  *
  * @param {RegExp} regex - the compiled pattern (its `g` flag is set here).
  * @param {string} text - text to search.
- * @param {{ radius?: number }} [options] - snippet context on each side.
+ * @param {{ radius?: number, limit?: number }} [options] - snippet context on each side and an optional match cap.
  * @returns {{ index: number, length: number, match: string, snippet: string }[]} matches.
  */
 export function findAll(regex, text, options = {}) {
   const radius = typeof options.radius === 'number' && options.radius >= 0 ? options.radius : 60
+  const limit = Number.isInteger(options.limit) && options.limit >= 0 ? options.limit : Infinity
   // Compile once per call at worst; the tool's own path passes the shared
   // global expression from `compilePattern`, so no chunk is recompiled.
   const scanner = regex.global === true ? regex : new RegExp(regex.source, `${regex.flags}g`)
   const matches = []
   scanner.lastIndex = 0
   let found = scanner.exec(text)
-  while (found !== null) {
+  while (found !== null && matches.length < limit) {
     const index = found.index
     const match = found[0]
     const start = Math.max(0, index - radius)

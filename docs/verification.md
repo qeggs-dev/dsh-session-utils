@@ -10,6 +10,14 @@
   `pinned: true`；`session_unarchive` 后已归档会话回到列表原位（不恢复置顶）；
   `workspace_archive_sessions` 只归档该工作区未归档成员，遇到活跃成员整体拒绝；
   `session_archive` 遇到残留活动会报错并列出活动，只有 `stop_activity: true` 才停止并归档。
+- 工作区生命周期（用临时目录验证，不拿真实项目试删）：`workspace_create` 后新工作区出现在
+  `workspace_list` 最前；`workspace_rename` 后标题更新且重名被拒；`workspace_move` 调整顺序；
+  `workspace_delete` 只移除注册项，目录与会话日志仍在。
+- 已读/未读：`session_mark`（action=unread）后 `session_list` / `session_info` 该会话 `unread: true`，
+  侧栏行出现未读标记；再 action=read 后消失；`failed` 只在该未读完成 turn 失败时为 true。
+- 行状态：有挂起审批的会话 `session_list` 带 `pendingInteraction: "approval"`；有活动定时任务固定投递
+  到该会话时带 `schedules` 与 `nextRunAt`；`session_create({ reuse_blank: true })` 复用可用的空白会话，
+  结果 `reused: true`，默认仍新建。
 - 提权：完全权限的会话直接写；把某个会话切到 workspace-write / read-only 后，四种写工具
   每次都会先弹一次审批（`approval=never` 时自动拒绝并报「未获批准」）。
 - Client：**刷新页面**后，`conversation.input.left` 的 occupants 里应出现 `session-utils-id-copy`；

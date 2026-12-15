@@ -29,6 +29,7 @@
 | 分组 | 工具 | 默认 |
 |---|---|---|
 | 读 | `workspace_list` | 不审批 |
+| 读 | `session_mark`（只改已读/未读提醒） | 不审批（可在设置中开启） |
 | 读 | `session_exists` | 不审批 |
 | 读 | `session_info` | 不审批 |
 | 读 | `session_list` | 不审批 |
@@ -47,6 +48,10 @@
 | 写 | `session_unarchive` | 每次审批（未归档的 no-op 不审批） |
 | 写 | `session_pin` | 每次审批（已置顶/未置顶的 no-op 不审批） |
 | 写 | `workspace_archive_sessions` | 每次审批（空工作区不审批） |
+| 写 | `workspace_create` | 每次审批（路径已注册时复用已有工作区、不审批） |
+| 写 | `workspace_rename` | 每次审批（标题未变化不审批） |
+| 写 | `workspace_delete` | 每次审批（只移除注册表项，不删除目录与日志） |
+| 写 | `workspace_move` | 每次审批（位置未变化不审批） |
 | 写 | `session_fork` | 每次审批 |
 | 写 | `session_move` | 每次审批 |
 | 写 | `session_access` | 每次审批 |

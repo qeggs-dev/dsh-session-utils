@@ -46,6 +46,7 @@ export const PROVIDER_OPERATIONS = Object.freeze([
   'archive',
   'unarchive',
   'pin',
+  'mark',
   'move',
   'access',
   'cancelSleep',

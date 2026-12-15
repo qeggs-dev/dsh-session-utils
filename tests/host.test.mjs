@@ -103,6 +103,9 @@ function harness(options = {}) {
       title: 'Demo',
       path: CALLER_CWD,
       sessionIds: ['session-source', SELF_ID],
+      async setTitle(title) {
+        this.title = title
+      },
       async attachSession(id) {
         state.calls.push({ kind: 'attach', workspace: this.id, id })
       },
@@ -115,6 +118,9 @@ function harness(options = {}) {
       title: 'Other',
       path: OTHER_CWD,
       sessionIds: [],
+      async setTitle(title) {
+        this.title = title
+      },
       async attachSession(id) {
         state.calls.push({ kind: 'attach', workspace: this.id, id })
       },
@@ -220,15 +226,17 @@ function harness(options = {}) {
       },
       async create(request) {
         state.calls.push({ kind: 'create', request })
-        const sessionId = 'session-new'
-        state.live.set(sessionId, {
-          id: sessionId,
-          seq: 0,
-          appended: [],
-          append(type, data) {
-            this.appended.push({ type, data })
-          }
-        })
+        const sessionId = typeof request.sessionId === 'string' ? request.sessionId : 'session-new'
+        if (!state.live.has(sessionId)) {
+          state.live.set(sessionId, {
+            id: sessionId,
+            seq: 0,
+            appended: [],
+            append(type, data) {
+              this.appended.push({ type, data })
+            }
+          })
+        }
         return { sessionId }
       },
       async selectModel(request) {
@@ -310,6 +318,9 @@ function harness(options = {}) {
       list() {
         return workspaces
       },
+      get(id) {
+        return workspaces.find((workspace) => workspace.id === id)
+      },
       get archivedSessionIds() {
         return [...state.archived]
       },
@@ -318,6 +329,48 @@ function harness(options = {}) {
       },
       async resolveByPath(path) {
         return workspaces.find((workspace) => workspace.path.toLowerCase() === String(path).toLowerCase())
+      },
+      async create(path, title) {
+        state.calls.push({ kind: 'workspaceCreate', path, title })
+        const existing = workspaces.find((workspace) => workspace.path.toLowerCase() === String(path).toLowerCase())
+        if (existing !== undefined) return existing
+        const workspace = {
+          id: 'ws-new',
+          title: title ?? String(path).split(/[\\/]/).filter(Boolean).at(-1) ?? 'New',
+          path,
+          sessionIds: [],
+          async setTitle(next) {
+            this.title = next
+          },
+          async attachSession() {},
+          async detachSession() {},
+          async status() {
+            return 'ok'
+          }
+        }
+        workspaces.unshift(workspace)
+        return workspace
+      },
+      async delete(id) {
+        state.calls.push({ kind: 'workspaceDelete', id })
+        const index = workspaces.findIndex((workspace) => workspace.id === id)
+        if (index === -1) return false
+        workspaces.splice(index, 1)
+        return true
+      },
+      async insertBefore(id, beforeId) {
+        state.calls.push({ kind: 'workspaceMove', id, beforeId })
+        const order = workspaces.map((workspace) => workspace.id)
+        if (!order.includes(id) || (beforeId !== undefined && !order.includes(beforeId))) {
+          throw new Error('invalid workspace order')
+        }
+        if (beforeId === id) return order
+        const moved = workspaces.find((workspace) => workspace.id === id)
+        const without = workspaces.filter((workspace) => workspace.id !== id)
+        const at = beforeId === undefined ? without.length : without.findIndex((workspace) => workspace.id === beforeId)
+        without.splice(at, 0, moved)
+        workspaces.splice(0, workspaces.length, ...without)
+        return workspaces.map((workspace) => workspace.id)
       },
       async archiveSession(id, archiveOptions) {
         state.calls.push({ kind: 'archive', id, options: archiveOptions ?? {} })
@@ -2787,5 +2840,212 @@ test('workspace_archive_sessions explains when the calling Session blocks its ow
   await assert.rejects(
     () => h.tools.get('workspace_archive_sessions').execute({ description: 'test', workspace_id: 'ws-demo' }, h.exec),
     /The calling Session session-self is active while it runs this tool/
+  )
+})
+
+/** An in-memory fake of the Host sessionStatus service (reading records + marks). */
+function fakeSessionStatus(initial = []) {
+  const records = new Map(initial.map((record) => [record.sessionId, { ...record }]))
+  const marks = []
+  const service = {
+    records,
+    marks,
+    async mark(sessionId, action) {
+      marks.push({ sessionId, action })
+      const record = records.get(sessionId) ?? { completedTurn: 0, failed: false, readTurn: 0, manualUnread: false }
+      records.set(sessionId, {
+        ...record,
+        manualUnread: action.type === 'acknowledge' ? record.manualUnread : action.type === 'unread',
+        readTurn: action.type === 'unread'
+          ? record.readTurn
+          : Math.max(record.readTurn, Math.min(action.throughTurn, record.completedTurn))
+      })
+    },
+    follow(signal) {
+      const snapshot = [...records.entries()].map(([sessionId, record]) => ({ sessionId, ...record }))
+      return (async function* () {
+        try {
+          yield { type: 'baseline', items: snapshot }
+          await new Promise((resolve) => {
+            if (signal.aborted) resolve()
+            else signal.addEventListener('abort', resolve, { once: true })
+          })
+        } finally {
+          // Iterator closed after the baseline snapshot.
+        }
+      })()
+    }
+  }
+  return service
+}
+
+test('session_list and session_info expose reading, pending interaction, and schedule status', async () => {
+  const h = harness()
+  h.addSession(SELF_ID)
+  h.state.services.sessionStatus = fakeSessionStatus([
+    { sessionId: 'session-source', completedTurn: 3, failed: true, readTurn: 2, manualUnread: false },
+    { sessionId: SELF_ID, completedTurn: 1, failed: false, readTurn: 1, manualUnread: true }
+  ])
+  h.state.services.schedule = {
+    async catalog() {
+      return [
+        {
+          id: 'sch-active', title: 'Morning check', kind: 'cron', status: 'active',
+          target: { kind: 'session', sessionId: 'session-source' },
+          scheduledAt: '2026-12-16T01:00:00.000Z', deliveryFloorEndsAt: '2026-12-16T01:01:00.000Z'
+        },
+        { id: 'sch-paused', title: 'Paused', kind: 'daily', status: 'paused', target: { kind: 'session', sessionId: 'session-source' }, scheduledAt: '2026-12-16T02:00:00.000Z' },
+        { id: 'sch-new', title: 'Fresh each run', kind: 'every', status: 'active', target: { kind: 'new', create: {} }, scheduledAt: '2026-12-16T03:00:00.000Z' }
+      ]
+    }
+  }
+  h.state.services.typertGateway.pendingRemoteEvents.set('pending-approval', {
+    frame: { event: 'approval/request', agentId: 'session-source', request: { toolName: 'demo' } }
+  })
+  const listed = await h.tools.get('session_list').execute({ description: 'test' }, h.exec)
+  const source = listed.sessions.find((session) => session.sessionId === 'session-source')
+  assert.equal(source.unread, true)
+  assert.equal(source.failed, true)
+  assert.equal(source.pendingInteraction, 'approval')
+  assert.equal(source.schedules.length, 1)
+  assert.equal(source.schedules[0].id, 'sch-active')
+  assert.equal(source.schedules[0].nextRunAt, '2026-12-16T01:01:00.000Z')
+  const self = listed.sessions.find((session) => session.sessionId === SELF_ID)
+  assert.equal(self.unread, true)
+  assert.equal(self.failed, false)
+  assert.equal(Object.hasOwn(self, 'pendingInteraction'), false)
+  assert.deepEqual(self.schedules, [])
+  const info = await h.tools.get('session_info').execute({ description: 'test', session_id: 'session-source' }, h.exec)
+  assert.equal(info.unread, true)
+  assert.equal(info.failed, true)
+  assert.equal(info.pendingInteraction, 'approval')
+  assert.equal(info.schedules.length, 1)
+  assert.equal(info.schedules[0].id, 'sch-active')
+})
+
+test('session_list reports a plan review from the live userQuestions projection', async () => {
+  const h = harness()
+  h.addSession('session-source')
+  const live = { id: 'session-source' }
+  h.state.live.set('session-source', live)
+  const originalStateOf = h.ctx.sessionProjections.stateOf
+  h.ctx.sessionProjections.stateOf = (session, key) => {
+    if (key === 'userQuestions') return { active: [{ callId: 'call-plan', questions: [{ intent: { kind: 'plan-review' } }], state: 'open' }], settled: [] }
+    return originalStateOf(session, key)
+  }
+  const listed = await h.tools.get('session_list').execute({ description: 'test' }, h.exec)
+  const source = listed.sessions.find((session) => session.sessionId === 'session-source')
+  assert.equal(source.pendingInteraction, 'plan-review')
+})
+
+test('session_mark shares read/unread state through the Host sessionStatus service', async () => {
+  const h = harness()
+  const status = fakeSessionStatus([
+    { sessionId: 'session-source', completedTurn: 4, failed: false, readTurn: 2, manualUnread: false }
+  ])
+  h.state.services.sessionStatus = status
+  const mark = h.tools.get('session_mark')
+  let result = await mark.execute({ description: 'mark unread', session_id: 'session-source', action: 'unread' }, h.exec)
+  assert.equal(result.unread, true)
+  assert.equal(result.manualUnread, true)
+  assert.deepEqual(status.marks.at(-1).action, { type: 'unread' })
+  result = await mark.execute({ description: 'mark read', session_id: 'session-source', action: 'read' }, h.exec)
+  assert.deepEqual(status.marks.at(-1).action, { type: 'read', throughTurn: 4 })
+  assert.equal(result.unread, false)
+  assert.equal(result.readTurn, 4)
+  assert.equal(result.manualUnread, false)
+  status.records.set('session-source', { completedTurn: 4, failed: false, readTurn: 1, manualUnread: true })
+  result = await mark.execute({ description: 'partial read', session_id: 'session-source', action: 'read', through_turn: 2 }, h.exec)
+  assert.deepEqual(status.marks.at(-1).action, { type: 'read', throughTurn: 2 })
+  assert.equal(result.readTurn, 2)
+  assert.equal(result.manualUnread, false)
+  assert.equal(result.unread, true, 'turn 3 and 4 remain unread')
+  assert.equal(h.state.calls.some((call) => call.kind === 'approval'), false, 'read marks are not approval-gated by default')
+})
+
+test('workspace_create registers an existing directory once', async () => {
+  const h = harness()
+  const create = h.tools.get('workspace_create')
+  let result = await create.execute({ description: 'create', path: 'D:\\Projects\\fresh', title: 'Fresh title' }, h.exec)
+  assert.equal(result.created, true)
+  assert.equal(result.workspace.id, 'ws-new')
+  assert.equal(result.workspace.title, 'Fresh title')
+  assert.equal(result.workspace.path, 'D:\\Projects\\fresh')
+  assert.equal(h.workspaces[0].id, 'ws-new', 'new workspaces are prepended to durable order')
+  assert.ok(h.state.calls.some((call) => call.kind === 'workspaceCreate' && call.path === 'D:\\Projects\\fresh' && call.title === 'Fresh title'))
+  const approvalsBefore = h.state.calls.filter((call) => call.kind === 'approval').length
+  result = await create.execute({ description: 'again', path: 'D:\\Projects\\fresh', title: 'Ignored' }, h.exec)
+  assert.equal(result.created, false)
+  assert.equal(result.workspace.title, 'Fresh title')
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, approvalsBefore, 'reusing an existing workspace needs no approval')
+})
+
+test('workspace_rename enforces unique non-blank titles and skips no-op writes', async () => {
+  const h = harness()
+  const rename = h.tools.get('workspace_rename')
+  let result = await rename.execute({ description: 'rename', workspace_id: 'ws-other', title: '  Renamed  ' }, h.exec)
+  assert.equal(result.changed, true)
+  assert.equal(result.workspace.title, 'Renamed')
+  assert.equal(h.workspaces[1].title, 'Renamed')
+  const approvalsBefore = h.state.calls.filter((call) => call.kind === 'approval').length
+  await assert.rejects(rename.execute({ description: 'conflict', workspace_id: 'ws-other', title: 'Demo' }, h.exec), /already in use/)
+  await assert.rejects(rename.execute({ description: 'blank', workspace_id: 'ws-other', title: '   ' }, h.exec), /non-blank title/)
+  result = await rename.execute({ description: 'noop', workspace_id: 'ws-other', title: 'Renamed' }, h.exec)
+  assert.equal(result.changed, false)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, approvalsBefore)
+  await assert.rejects(rename.execute({ description: 'missing', workspace_id: 'ws-none', title: 'X' }, h.exec), /not found/)
+})
+
+test('workspace_move follows insertBefore order and skips unchanged moves', async () => {
+  const h = harness()
+  const move = h.tools.get('workspace_move')
+  let result = await move.execute({ description: 'move', workspace_id: 'ws-other', before_workspace_id: 'ws-demo' }, h.exec)
+  assert.equal(result.moved, true)
+  assert.deepEqual(result.workspaceIds, ['ws-other', 'ws-demo'])
+  assert.deepEqual(h.workspaces.map((workspace) => workspace.id), ['ws-other', 'ws-demo'])
+  const movesBefore = h.state.calls.filter((call) => call.kind === 'workspaceMove').length
+  result = await move.execute({ description: 'same', workspace_id: 'ws-other', before_workspace_id: 'ws-demo' }, h.exec)
+  assert.equal(result.moved, false)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'workspaceMove').length, movesBefore)
+  result = await move.execute({ description: 'append', workspace_id: 'ws-other' }, h.exec)
+  assert.equal(result.moved, true)
+  assert.deepEqual(result.workspaceIds, ['ws-demo', 'ws-other'])
+  await assert.rejects(move.execute({ description: 'bad anchor', workspace_id: 'ws-other', before_workspace_id: 'ws-none' }, h.exec), /not found/)
+})
+
+test('workspace_delete removes only the registration and reports the remaining order', async () => {
+  const h = harness()
+  const result = await h.tools.get('workspace_delete').execute({ description: 'remove', workspace_id: 'ws-other' }, h.exec)
+  assert.equal(result.deleted, true)
+  assert.equal(result.workspaceId, 'ws-other')
+  assert.deepEqual(result.workspaceIds, ['ws-demo'])
+  assert.deepEqual(h.workspaces.map((workspace) => workspace.id), ['ws-demo'])
+  assert.ok(h.state.calls.some((call) => call.kind === 'workspaceDelete' && call.id === 'ws-other'))
+  await assert.rejects(h.tools.get('workspace_delete').execute({ description: 'again', workspace_id: 'ws-other' }, h.exec), /not found/)
+})
+
+test('session_create reuses a compatible blank Session only when reuse_blank is true', async () => {
+  const h = harness()
+  h.addSession('session-blank', {
+    events: [],
+    summary: { blank: true, running: false, cwd: CALLER_CWD, updatedAt: 2000, projections: { values: { agentPreset: 'standard' } } }
+  })
+  h.workspaces[0].sessionIds.push('session-blank')
+  const create = h.tools.get('session_create')
+  let result = await create.execute({ description: 'reuse blank', reuse_blank: true }, h.exec)
+  assert.equal(result.reused, true)
+  assert.equal(result.sessionId, 'session-blank')
+  const reusedCall = h.state.calls.filter((call) => call.kind === 'create').at(-1)
+  assert.equal(reusedCall.request.sessionId, 'session-blank')
+  assert.equal(reusedCall.request.workspaceId, 'ws-demo')
+  assert.ok(h.state.live.get('session-blank').appended.some((entry) => entry.type === 'sandbox/mode'))
+  result = await create.execute({ description: 'fresh default' }, h.exec)
+  assert.equal(result.reused, false)
+  assert.equal(result.sessionId, 'session-new')
+  const freshCall = h.state.calls.filter((call) => call.kind === 'create').at(-1)
+  assert.equal(Object.hasOwn(freshCall.request, 'sessionId'), false, 'default creation never names a blank Session')
+  await assert.rejects(
+    create.execute({ description: 'subagent plus reuse', parent_session_id: 'session-source', text: 'hi', reuse_blank: true }, h.exec),
+    /cannot be combined with parent_session_id/
   )
 })

@@ -4,11 +4,28 @@
 - `session_move` 的跨路径迁移一定换 id——这是 DSH 的 header.cwd 约束，不是本插件的选择。
 - `session_archive` 归档后，目标会话的排队消息不会被执行（其 turn 以 `blocked` 结束）。
 - 工作区边界是进程级配置，不按会话记忆。
-- 新版会话管理器里属于浏览器本地或内存的状态不由 Host 工具代管：手动拖拽排序、分组/平铺与归档筛选、
-  “最近更新/手动排序”视图模式、已读/未读提醒。`session_list` 对齐的是默认“最近更新”顺序
-  （置顶先行，再按最后活跃时间）；Host 持久的置顶列表、归档集合与工作区归属由
-  `session_pin` / `session_archive` / `session_unarchive` / `workspace_archive_sessions` 与
+- 新版会话管理器里仍属浏览器本地的状态不由 Host 工具代管：手动拖拽排序、分组/平铺与归档筛选、
+  “最近更新/手动排序”视图模式与快捷键。`session_list` 对齐的是默认“最近更新”顺序
+  （置顶先行，再按最后活跃时间）；Host 持久的置顶列表、归档集合、工作区归属与工作区顺序由
+  `session_pin` / `session_archive` / `session_unarchive` / `workspace_archive_sessions` /
+  `workspace_create` / `workspace_rename` / `workspace_delete` / `workspace_move` 与
   `session_list` / `session_info` 覆盖。
+- 已读/未读提醒保存在 Host `sessionStatus` 的内存记录中（所有客户端共享），**Host 重启后重置为已读**；
+  `session_mark` 的 `read` 把已读位置推进到 `through_turn`（Host 会限制到已知 `completedTurn`），
+  只影响提醒状态，不改会话历史。`session_list` / `session_info` 的 `unread` / `failed` 来自同一记录；
+  历史里早于本 Host 的记录读为已读。
+- `pendingInteraction` 是只读证据：`approval` 来自网关挂起的 `approval/request` 帧，
+  `plan-review` / `question` 来自在线会话的 `userQuestions` 投影（挂起的 `user-questions/request` 帧作兜底）。
+  仅客户端插件自行注册、未落到上述来源的交互不会显示；冷会话没有挂起的实时交互。
+- `schedules` 来自可选的 Host `schedule` 服务的 `catalog()`：只列 `status: active` 且固定投递到该会话
+  的任务（`target.kind === 'new'` 不列）；读取不会激活会话或任务；没有安装 schedule 服务时为空数组。
+  `nextRunAt` 取 `scheduledAt` 与 `deliveryFloorEndsAt` 的较晚者（与网页端时钟一致）。
+- `session_create` 的空白会话复用需要显式 `reuse_blank: true`，只对已注册工作区按管理器规则选
+  “列表首个满足条件的空白会话”（未归档、属于该工作区、cwd 相同、preset 兼容）；默认仍然总是新建。
+  Host 若判定不可复用会新建并返回另一个 id，结果 `reused: false`。
+- 工作区生命周期工具只操作注册表：`workspace_delete` 保留目录、会话日志与历史（会话变为无工作区归属，
+  重新创建会得到新的工作区 id）；`workspace_rename` 要求标题非空白且唯一；`workspace_move` 调整的是
+  持久工作区顺序（DOM insertBefore 语义），不会改变管理器里浏览器本地的临时视图状态。
 - 置顶是注册表全局的（最近置顶在前）。归档会在同一次持久写入里移除置顶；取消归档与取消置顶都不会恢复置顶。
 - `workspace_archive_sessions` 对应管理器的“归档所有会话”，**从不停止工作**：任一成员活跃就整体拒绝。
   要停止活动并归档，先对单个会话用 `session_archive` 的 `stop_activity: true`。

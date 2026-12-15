@@ -13,10 +13,12 @@
 3. **写工具默认要提权，读工具默认不要**：发起方不是 `danger-full-access` 时，
    `session_create`、`session_send`（发给别人）、`session_set_info`、`session_cancel_sleep`、`session_cancel_wait`、
    `session_archive`、`session_unarchive`、`session_pin`、`workspace_archive_sessions`、
-   `session_fork`、`session_move`、`session_access`、`session_stop`、`session_cancel`
+   `session_fork`、`session_move`、`session_access`、`session_stop`、`session_cancel`、
+   `workspace_create`、`workspace_rename`、`workspace_delete`、`workspace_move`
    **默认每次操作**都要一次用户授权——复用 DSH 自己的审批路径（`approval.request`：`ask` 弹窗、
    `never` 自动拒绝）。完全权限直接执行。只读的 `workspace_list` / `session_exists` / `session_info` /
    `session_list` / `session_subagent_list` / `session_search` / `session_active` / `session_wait` 默认从不要求授权；
+   `session_mark` 只改会话的已读/未读提醒（不改会话历史），默认也不要求授权。
    给自己 `session_send` 也不要求（消息没有离开本会话）。设置页可以按工具关闭写工具的审批，
    也可以给读工具打开审批。
 4. **所有写操作只对已存在的会话生效**：`session_send` 先按 id 冷读目标，不存在直接报「找不到会话」，
@@ -59,6 +61,26 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 `pathOk`（目录是否还在）与 `[你]`（当前会话所在工作区）。传 `workspace_id` 时只列该工作区。
 它的标题 / 路径 / id 可直接作为其它工具的 `workspace_id`——不用再靠猜或读错误信息。
 
+## workspace_create / workspace_rename / workspace_delete / workspace_move
+
+对齐新版管理器的工作区生命周期（走 Host `workspaceRegistry`，只改注册表，不删除目录或会话日志）：
+
+- `workspace_create`：必填 `path`（已存在目录的绝对路径），可选 `title`。路径已注册时返回
+  `created: false` 与已有工作区；新建时 `created: true`，并排在工作区顺序最前。
+- `workspace_rename`：必填 `workspace_id`、`title`（非空白且不能与其它工作区同名）。标题没变时
+  `changed: false`，不写盘、不审批。
+- `workspace_delete`：必填 `workspace_id`。只移除注册信息和顺序位置；目录、日志与历史保留，
+  相关会话变为无工作区归属。返回 `deleted: true` 与剩余 `workspaceIds`。
+- `workspace_move`：必填 `workspace_id`，可选 `before_workspace_id`（省略=移到末尾）。返回
+  `moved` 与新的 `workspaceIds`；位置没变时 `moved: false`，不写盘、不审批。
+
+## session_mark
+
+设置会话的已读/未读提醒（对齐管理器行菜单的 Mark as read / Mark as unread）。与网页客户端共享
+Host `sessionStatus` 的内存状态：`action: "read" | "unread"` 必填，`through_turn` 仅在
+`read` 时可给（省略=该会话当前 `completedTurn`）。返回 `unread`、`failed`、`completedTurn`、
+`readTurn`、`manualUnread`。不改变会话历史或模型请求；Host 重启后记录重置为已读。
+
 ## session_create
 
 新建一个会话（走 `sessionController.create`，与 GUI 的「新建会话」同一条路径），参数全部可选：
@@ -73,6 +95,7 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 | `reasoning_effort` | 当前会话当前使用的强度 | 模型参数 |
 | `text` | 无 | 首条消息；给出时创建后立即投递并开始这一轮（这就是「发起」），省略只建空会话 |
 | `callback` | false | `true` 时这一轮结束后把输出自动推回本会话；需要同时给 `text` |
+| `reuse_blank` | false | `true` 时按新版管理器规则复用目标工作区内第一个可复用空白会话：未归档、属于该工作区、`cwd` 相同、已记录的 Agent Preset 兼容（未记录或与本次一致）。返回 `reused` 表示是否真的复用了；不能与 `parent_session_id` 同用。 |
 | `parent_session_id` | 无 | 给出时**不建新会话**，而是在该会话下派生一个子代理（`subagents.startActivation`，`delivery: 'parent'`）；此时 `text` 必填（子代理的初始任务）、`title` 作为 label，`permission` / `callback` 会被拒绝；结果带 `mode: "subagent"`、`parentSessionId`、`name` |
 
 实现细节：
@@ -84,6 +107,9 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
   `model/selection`——这是 DSH 里唯一能让活动 Agent 立刻换模型的公开路径。它与 GUI 里选模型
   一样，会把该选择同时记为默认偏好；
 - 创建是**操作性工具**：非完全权限的发起方每次创建（含空白创建）都要一次授权；
+- `reuse_blank: true` 只对已注册工作区生效：把选中的空白会话 id 作为 `sessionId` 传给
+  `sessionController.create()`，Host 若判定不可复用会新建另一个会话并返回（此时 `reused: false`）；
+  默认 `false` 保持总是新建。
 - 带 `text` 时，首条消息走与 `session_send` 相同的**插件推送路径**（`agent-message` 源），只是不带发送者前缀；
 - `callback: true` 沿用 `session_send` 的回调：首条消息那一轮结束后输出推回发起方会话。
 
@@ -154,8 +180,20 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 每行带 `pinned` 布尔值与 `[你]` 标记当前会话，id 可直接喂给其它工具。默认隐藏归档、子智能体与
 `origin=side` 的会话。
 
-> 新管理器侧栏里的手动拖拽顺序、分组/平铺与归档筛选、已读/未读提醒保存在浏览器本地或内存，Host 工具
-> 不能代替用户操作这些；插件对齐的是 Host 持久的置顶、归档和工作区归属。
+**管理器行状态**（只读派生，与侧栏显示一致）：
+
+- `unread` / `failed`：来自 Host `sessionStatus` 的读取记录（`completedTurn > readTurn` 或
+  `manualUnread`）；`failed` 是未读且最新完成 turn 以错误结束。用 `session_mark` 修改提醒。
+- `pendingInteraction`：`approval`（审批请求帧挂起）/`plan-review`（userQuestions 投影中有
+  plan-review 意图）/`question`；没有挂起交互时省略。
+- `schedules`：`schedule.catalog()` 中 `status: active` 且固定投递到该会话的任务摘要
+  （`id`、`title`、`kind`、`scheduledAt`、`nextRunAt`，以及可选的 `deliveryFloorEndsAt` /
+  `executionActive`）。`nextRunAt` 取 `scheduledAt` 与投递间隔下限的较晚者；`target.kind === 'new'` 不算。
+
+`session_info` 也带同样的 `unread`、`failed`、`pendingInteraction`、`schedules` 字段。
+
+> 仍属浏览器本地的：手动拖拽顺序、分组/平铺与归档筛选、视图模式与快捷键。Host 侧的工作区/会话
+> 持久顺序由 `workspace_move` 等工具覆盖；已读/未读现在通过 `session_mark` 与 Host 内存记录对齐。
 
 ## session_stop
 

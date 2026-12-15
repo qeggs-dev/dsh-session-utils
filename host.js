@@ -46,6 +46,7 @@ import { boardKeyOf, createWorkspaceTaskBoard } from './workspace-tasks.js'
 import { createWaitHub, attachJobProvider, attachAgentWaitProvider } from './wait-hub.js'
 import { createToolShell } from './tool-shell.js'
 import { scanInWorkers } from './search-pool.js'
+import { activeScheduleSummaries, movedWorkspaceOrder, pendingInteractionKind, readingFlags, reusableBlankId } from './manager.js'
 
 /** Cordis plugin name used by Loader diagnostics. */
 export const name = 'session-utils'
@@ -122,7 +123,11 @@ const WRITE_TOOLS = Object.freeze([
   'workspace_team_task_create',
   'workspace_team_task_update',
   'workspace_team_task_archive',
-  'workspace_archive_sessions'
+  'workspace_archive_sessions',
+  'workspace_create',
+  'workspace_rename',
+  'workspace_delete',
+  'workspace_move'
 ])
 
 /** Read-only tools; their approval prompt defaults to off. */
@@ -139,7 +144,8 @@ const READ_TOOLS = Object.freeze([
   'session_wait',
   'session_approval_pass',
   'workspace_team_task_get',
-  'workspace_team_task_list'
+  'workspace_team_task_list',
+  'session_mark'
 ])
 
 /** Every tool the settings page can toggle. */
@@ -838,6 +844,98 @@ export function apply(ctx, config = {}) {
   function pinnedIds() {
     const ids = ctx.workspaceRegistry.pinnedSessionIds
     return Array.isArray(ids) ? ids : []
+  }
+
+  /**
+   * Snapshot the Host's in-memory reading records for all Sessions.
+   *
+   * sessionStatus only exposes follow(); the first frame is a complete
+   * baseline. Closing the iterator after that frame returns a point-in-time
+   * map without touching any read position.
+   *
+   * @returns {Promise<Map<string, object>>} reading records keyed by Session id.
+   */
+  async function readSessionStatusMap() {
+    const service = ctx.get('sessionStatus')
+    if (service === undefined || typeof service.follow !== 'function') return new Map()
+    const controller = new AbortController()
+    const iterator = service.follow(controller.signal)[Symbol.asyncIterator]()
+    try {
+      const first = await iterator.next()
+      const value = first.done === true ? undefined : first.value
+      if (value?.type !== 'baseline' || !Array.isArray(value.items)) return new Map()
+      return new Map(value.items.map((item) => [String(item.sessionId), item]))
+    } catch {
+      return new Map()
+    } finally {
+      controller.abort()
+      try {
+        await iterator.return?.()
+      } catch {
+        // The status service may already be closing; the snapshot is optional.
+      }
+    }
+  }
+
+  /**
+   * The manager status kind of one Session's pending interaction.
+   *
+   * Approval requests are pending gateway frames; plan reviews and questions
+   * are the active entries of the Session's userQuestions projection. The
+   * pending frame event is a fallback for a question whose projection cannot
+   * be read right now.
+   *
+   * @param {string} sessionId - target Session id.
+   * @returns {'approval' | 'plan-review' | 'question' | undefined} kind.
+   */
+  function pendingInteractionFor(sessionId) {
+    let approvalPending = false
+    let questionRequestPending = false
+    const gateway = ctx.get('typertGateway')
+    if (gateway?.pendingRemoteEvents !== undefined && typeof gateway.pendingRemoteEvents.values === 'function') {
+      for (const pending of gateway.pendingRemoteEvents.values()) {
+        const frame = pending?.frame
+        if (frame === null || typeof frame !== 'object' || String(frame.agentId ?? '') !== sessionId) continue
+        if (frame.event === 'approval/request') approvalPending = true
+        else if (frame.event === 'user-questions/request') questionRequestPending = true
+      }
+    }
+    let activeQuestions = []
+    const live = ctx.sessions.get(sessionId)
+    if (live !== undefined) {
+      try {
+        const state = ctx.sessionProjections.stateOf(live, 'userQuestions')
+        if (Array.isArray(state?.active)) activeQuestions = state.active
+      } catch {
+        // The projection is optional evidence; fall back to the pending frame.
+      }
+    }
+    return pendingInteractionKind({ approvalPending, questionRequestPending, activeQuestions })
+  }
+
+  /**
+   * Group active Host Schedule catalog entries by their fixed target Session.
+   *
+   * @returns {Promise<Map<string, object[]>>} catalog entries keyed by Session id.
+   */
+  async function readSchedulesBySession() {
+    const bySession = new Map()
+    const schedule = ctx.get('schedule')
+    if (schedule === undefined || typeof schedule.catalog !== 'function') return bySession
+    let catalog
+    try {
+      catalog = await schedule.catalog()
+    } catch {
+      return bySession
+    }
+    for (const entry of Array.isArray(catalog) ? catalog : []) {
+      if (entry === null || typeof entry !== 'object' || entry.status !== 'active' || entry.target?.kind === 'new') continue
+      const id = typeof entry.target?.sessionId === 'string' ? entry.target.sessionId : ''
+      if (id.length === 0) continue
+      if (!bySession.has(id)) bySession.set(id, [])
+      bySession.get(id).push(entry)
+    }
+    return bySession
   }
 
   /**
@@ -1981,6 +2079,391 @@ export function apply(ctx, config = {}) {
     }
   })
 
+  // ── workspace lifecycle (DSH 0.3 manager Host APIs) ─────────────────────
+
+  /** JSON-safe summary of one registered workspace. */
+  function workspaceSummary(workspace) {
+    return {
+      id: String(workspace.id),
+      title: String(workspace.title ?? ''),
+      path: String(workspace.path ?? ''),
+      sessionIds: Array.isArray(workspace.sessionIds) ? workspace.sessionIds.map(String) : []
+    }
+  }
+
+  /** Output schema shared by the workspace lifecycle tools. */
+  const WORKSPACE_SUMMARY_SCHEMA = {
+    type: 'object',
+    additionalProperties: false,
+    required: ['id', 'title', 'path', 'sessionIds'],
+    properties: {
+      id: { type: 'string' },
+      title: { type: 'string' },
+      path: { type: 'string' },
+      sessionIds: { type: 'array', items: { type: 'string' } }
+    }
+  }
+
+  /** Output schema for active Schedule summaries shown on a Session row. */
+  const SESSION_SCHEDULE_SCHEMA = {
+    type: 'object',
+    additionalProperties: false,
+    required: ['id', 'title', 'kind'],
+    properties: {
+      id: { type: 'string' },
+      title: { type: 'string' },
+      kind: { type: 'string' },
+      scheduledAt: { type: 'string' },
+      nextRunAt: { type: 'string' },
+      deliveryFloorEndsAt: { type: 'string' },
+      executionActive: { type: 'boolean' }
+    }
+  }
+
+  registerTool(ctx.tools, {
+    name: 'workspace_create',
+    description:
+      '把一个已存在的目录注册为工作区（工作区生命周期管理，走 Host workspaceRegistry）。path 必须是已存在目录的绝对路径；' +
+      'title 可选，只在新建工作区时作为显示标题使用。该路径已注册时返回已有工作区（created=false，不修改标题）。' +
+      '新工作区与新版管理器一样排在工作区顺序最前。写操作，默认需要审批。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['path'],
+      properties: {
+        path: { type: 'string', description: '要注册为工作区的已存在目录的绝对路径。' },
+        title: { type: 'string', description: '可选：新工作区的显示标题；省略表示使用 DSH 的默认标题。不能是空白字符串。' }
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'created', 'workspace'],
+        properties: {
+          ok: { type: 'boolean' },
+          created: { type: 'boolean' },
+          workspace: WORKSPACE_SUMMARY_SCHEMA
+        }
+      },
+      render: (_args, value) => jsonBlock(value)
+    },
+    timeoutMs: 30000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      callerSession(exec, 'workspace_create')
+      const rawPath = typeof input.path === 'string' ? input.path.trim() : ''
+      if (rawPath.length === 0) throw new Error('path is required: pass the absolute path of an existing directory to register.')
+      let title
+      if (input.title !== undefined) {
+        if (typeof input.title !== 'string' || input.title.trim().length === 0) {
+          throw new Error('title must be a non-blank string when provided; omit it to use the default title.')
+        }
+        title = input.title.trim()
+      }
+      let existing
+      try {
+        existing = await ctx.workspaceRegistry.resolveByPath(rawPath)
+      } catch (error) {
+        throw new Error(`Cannot create a workspace at "${rawPath}": ${messageOf(error)}`)
+      }
+      if (existing !== undefined) return { ok: true, created: false, workspace: workspaceSummary(existing) }
+      await authorizeWrite(exec, 'workspace_create', `create a workspace at ${rawPath}`, {
+        en: `Register "${preview(rawPath)}" as a workspace${title === undefined ? '' : ` titled "${preview(title)}"`}?`,
+        zh: `把「${preview(rawPath)}」注册为工作区${title === undefined ? '' : `，标题「${preview(title)}」`}？`
+      })
+      let workspace
+      try {
+        workspace = await ctx.workspaceRegistry.create(rawPath, title)
+      } catch (error) {
+        throw new Error(`Cannot create a workspace at "${rawPath}": ${messageOf(error)}`)
+      }
+      return { ok: true, created: true, workspace: workspaceSummary(workspace) }
+    }
+  })
+
+  registerTool(ctx.tools, {
+    name: 'workspace_rename',
+    description:
+      '重命名一个已注册的工作区（只改注册表里的显示标题，不改目录路径）。title 必须非空白且不能与其他工作区重名；' +
+      '标题未变化时不写盘也不审批。写操作，需要修改时默认需要审批。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['workspace_id', 'title'],
+      properties: {
+        workspace_id: WORKSPACE_ID_PARAM,
+        title: { type: 'string', description: '新的显示标题（非空白，且在工作区中唯一）。' }
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'changed', 'workspace'],
+        properties: {
+          ok: { type: 'boolean' },
+          changed: { type: 'boolean' },
+          workspace: WORKSPACE_SUMMARY_SCHEMA
+        }
+      },
+      render: (_args, value) => jsonBlock(value)
+    },
+    timeoutMs: 30000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      callerSession(exec, 'workspace_rename')
+      const workspaceId = typeof input.workspace_id === 'string' ? input.workspace_id.trim() : ''
+      if (workspaceId.length === 0) throw new Error('workspace_id is required; use workspace_list to see workspace ids.')
+      const title = typeof input.title === 'string' ? input.title.trim() : ''
+      if (title.length === 0) throw new Error('Workspace rename requires a non-blank title.')
+      const workspace = ctx.workspaceRegistry.get(workspaceId)
+      if (workspace === undefined) {
+        throw new Error(`Workspace "${workspaceId}" not found; use workspace_list to see registered workspaces.`)
+      }
+      if (title === String(workspace.title ?? '')) {
+        return { ok: true, changed: false, workspace: workspaceSummary(workspace) }
+      }
+      const conflict = ctx.workspaceRegistry.list().find((candidate) =>
+        String(candidate.id) !== String(workspace.id) && String(candidate.title ?? '') === title)
+      if (conflict !== undefined) {
+        throw new Error(`Workspace name "${title}" is already in use; choose a unique title. Use workspace_list to see current titles.`)
+      }
+      await authorizeWrite(exec, 'workspace_rename', `rename workspace ${workspaceId} to "${title}"`, {
+        en: `Rename workspace "${preview(String(workspace.title ?? ''))}" to "${preview(title)}"?`,
+        zh: `把工作区「${preview(String(workspace.title ?? ''))}」重命名为「${preview(title)}」？`
+      })
+      await workspace.setTitle(title)
+      return { ok: true, changed: true, workspace: workspaceSummary(workspace) }
+    }
+  })
+
+  registerTool(ctx.tools, {
+    name: 'workspace_delete',
+    description:
+      '从 DSH 的工作区注册表移除一个工作区（与新版管理器删除工作区相同的 Host 操作）。只移除注册信息和它在工作区顺序中的位置；' +
+      '目录内容、会话日志与历史都不会被删除，相关会话变为无工作区归属。写操作，默认需要审批。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['workspace_id'],
+      properties: {
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'deleted', 'workspaceId', 'workspaceIds'],
+        properties: {
+          ok: { type: 'boolean' },
+          deleted: { type: 'boolean' },
+          workspaceId: { type: 'string' },
+          workspaceIds: { type: 'array', items: { type: 'string' } }
+        }
+      },
+      render: (_args, value) => jsonBlock(value)
+    },
+    timeoutMs: 30000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      callerSession(exec, 'workspace_delete')
+      const workspaceId = typeof input.workspace_id === 'string' ? input.workspace_id.trim() : ''
+      if (workspaceId.length === 0) throw new Error('workspace_id is required; use workspace_list to see workspace ids.')
+      const workspace = ctx.workspaceRegistry.get(workspaceId)
+      if (workspace === undefined) {
+        throw new Error(`Workspace "${workspaceId}" not found; use workspace_list to see registered workspaces.`)
+      }
+      const title = String(workspace.title ?? '')
+      const path = String(workspace.path ?? '')
+      await authorizeWrite(exec, 'workspace_delete', `remove workspace registration ${workspaceId} (${path})`, {
+        en: `Remove workspace "${preview(title)}" (${preview(path, 120)}) from DSH? Its directory and Session logs are kept.`,
+        zh: `把工作区「${preview(title)}」（${preview(path, 120)}）从 DSH 注册表移除？目录与会话日志都会保留。`
+      })
+      let removed
+      try {
+        removed = await ctx.workspaceRegistry.delete(workspaceId)
+      } catch (error) {
+        throw new Error(`Removing workspace "${workspaceId}" failed: ${messageOf(error)}`)
+      }
+      if (removed !== true) {
+        throw new Error(`Workspace "${workspaceId}" was already removed or could not be removed.`)
+      }
+      return {
+        ok: true,
+        deleted: true,
+        workspaceId,
+        workspaceIds: ctx.workspaceRegistry.list().map((entry) => String(entry.id))
+      }
+    }
+  })
+
+  registerTool(ctx.tools, {
+    name: 'workspace_move',
+    description:
+      '调整一个工作区在工作区顺序中的位置（与新版管理器拖拽排序使用同一个 Host workspaceRegistry.insertBefore）。' +
+      '给出 before_workspace_id 时移到该工作区之前；省略时移到末尾。不改变目录、会话或标题。' +
+      '位置未变化时不写盘也不审批；写操作，需要移动时默认需要审批。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['workspace_id'],
+      properties: {
+        workspace_id: WORKSPACE_ID_PARAM,
+        before_workspace_id: {
+          type: 'string',
+          description: '可选：把 workspace_id 移到这个工作区之前；省略或空表示移到末尾。'
+        }
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'moved', 'workspaceIds'],
+        properties: {
+          ok: { type: 'boolean' },
+          moved: { type: 'boolean' },
+          workspaceIds: { type: 'array', items: { type: 'string' } }
+        }
+      },
+      render: (_args, value) => jsonBlock(value)
+    },
+    timeoutMs: 30000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      callerSession(exec, 'workspace_move')
+      const workspaceId = typeof input.workspace_id === 'string' ? input.workspace_id.trim() : ''
+      if (workspaceId.length === 0) throw new Error('workspace_id is required; use workspace_list to see workspace ids.')
+      if (ctx.workspaceRegistry.get(workspaceId) === undefined) {
+        throw new Error(`Workspace "${workspaceId}" not found; use workspace_list to see registered workspaces.`)
+      }
+      let beforeId
+      if (input.before_workspace_id !== undefined && input.before_workspace_id !== null) {
+        if (typeof input.before_workspace_id !== 'string') throw new Error('before_workspace_id must be a workspace id string when provided.')
+        const trimmed = input.before_workspace_id.trim()
+        if (trimmed.length > 0) {
+          if (ctx.workspaceRegistry.get(trimmed) === undefined) {
+            throw new Error(`Anchor workspace "${trimmed}" not found; use workspace_list to see registered workspaces.`)
+          }
+          beforeId = trimmed
+        }
+      }
+      const order = ctx.workspaceRegistry.list().map((entry) => String(entry.id))
+      const desired = movedWorkspaceOrder(order, workspaceId, beforeId)
+      if (desired === undefined) throw new Error(`Cannot move workspace "${workspaceId}" before "${String(beforeId)}".`)
+      const unchanged = desired.length === order.length && desired.every((value, index) => value === order[index])
+      if (unchanged) return { ok: true, moved: false, workspaceIds: order }
+      await authorizeWrite(exec, 'workspace_move', beforeId === undefined
+        ? `move workspace ${workspaceId} to the end of the workspace order`
+        : `move workspace ${workspaceId} before ${beforeId}`, {
+        en: beforeId === undefined
+          ? `Move workspace "${workspaceId}" to the end of the workspace order?`
+          : `Move workspace "${workspaceId}" before "${beforeId}" in the workspace order?`,
+        zh: beforeId === undefined
+          ? `把工作区「${workspaceId}」移到工作区顺序末尾？`
+          : `把工作区「${workspaceId}」移到工作区「${beforeId}」之前？`
+      })
+      let committed
+      try {
+        committed = await ctx.workspaceRegistry.insertBefore(workspaceId, beforeId)
+      } catch (error) {
+        throw new Error(`Moving workspace "${workspaceId}" failed: ${messageOf(error)}`)
+      }
+      return { ok: true, moved: true, workspaceIds: [...committed].map(String) }
+    }
+  })
+
+  // ── session_mark (read / unread reminder, shared with the manager UI) ──
+
+  registerTool(ctx.tools, {
+    name: 'session_mark',
+    description:
+      '修改一个会话的已读 / 未读提醒（与新版会话管理器行菜单的 Mark as read / Mark as unread 共用 Host sessionStatus 内存状态，所有客户端同步）。' +
+      'action=unread 设置手动未读；action=read 清除未读并把已读位置推进到 through_turn（省略时取该会话当前 completedTurn）。' +
+      '只改提醒状态，不改变会话历史或模型请求；Host 重启后记录重置为已读。默认不弹审批，可在 Session Utils 设置中开启审批。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id', 'action'],
+      properties: {
+        session_id: { type: 'string', description: '目标会话 id（本地 Host 的会话 id，不接命名空间或子代理路径）。' },
+        action: { type: 'string', enum: ['read', 'unread'], description: 'read = 标记已读；unread = 标记未读。' },
+        through_turn: {
+          type: 'integer',
+          minimum: 0,
+          description: '仅 action=read 有效：已读位置推进到该 turn（Host 会限制到它已知的 completedTurn）；省略表示当前 completedTurn。'
+        }
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'action', 'unread', 'failed', 'completedTurn', 'readTurn', 'manualUnread'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          action: { type: 'string', enum: ['read', 'unread'] },
+          unread: { type: 'boolean' },
+          failed: { type: 'boolean' },
+          completedTurn: { type: 'integer' },
+          readTurn: { type: 'integer' },
+          manualUnread: { type: 'boolean' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value)
+    },
+    timeoutMs: 30000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      callerSession(exec, 'session_mark')
+      const sessionId = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (sessionId.length === 0) throw new Error('session_id is required.')
+      if (input.action !== 'read' && input.action !== 'unread') {
+        throw new Error('action must be "read" or "unread".')
+      }
+      const service = ctx.get('sessionStatus')
+      if (service === undefined || typeof service.mark !== 'function') {
+        throw new Error('The Host sessionStatus service is unavailable, so read/unread reminders cannot be changed.')
+      }
+      await authorizeRead(exec, 'session_mark')
+      try {
+        if (input.action === 'unread') {
+          await service.mark(sessionId, { type: 'unread' })
+        } else {
+          let throughTurn
+          if (input.through_turn !== undefined) {
+            if (!Number.isInteger(input.through_turn) || input.through_turn < 0) {
+              throw new Error('through_turn must be a non-negative integer.')
+            }
+            throughTurn = input.through_turn
+          } else {
+            const before = await readSessionStatusMap()
+            const record = before.get(sessionId)
+            throughTurn = Number.isFinite(record?.completedTurn) ? record.completedTurn : 0
+          }
+          await service.mark(sessionId, { type: 'read', throughTurn })
+        }
+      } catch (error) {
+        throw new Error(`Updating the read state of Session ${sessionId} failed: ${messageOf(error)}`)
+      }
+      const after = await readSessionStatusMap()
+      const record = after.get(sessionId)
+      const flags = readingFlags(record)
+      return {
+        ok: true,
+        sessionId,
+        action: input.action,
+        ...flags,
+        completedTurn: Number.isFinite(record?.completedTurn) ? record.completedTurn : 0,
+        readTurn: Number.isFinite(record?.readTurn) ? record.readTurn : 0,
+        manualUnread: record?.manualUnread === true
+      }
+    }
+  })
+
   // ── session_info ────────────────────────────────────────────────────────
 
   registerTool(ctx.tools, {
@@ -2029,6 +2512,10 @@ export function apply(ctx, config = {}) {
           agentPreset: { type: 'string' },
           isSeeded: { type: 'boolean' },
           workspaceMatches: { type: 'boolean' },
+          unread: { type: 'boolean' },
+          failed: { type: 'boolean' },
+          pendingInteraction: { type: 'string', enum: ['approval', 'plan-review', 'question'] },
+          schedules: { type: 'array', items: SESSION_SCHEDULE_SCHEMA },
           stats: {
             type: 'object',
             additionalProperties: false,
@@ -2174,6 +2661,10 @@ export function apply(ctx, config = {}) {
           }
         }
       }
+      const [statusMap, schedulesBySession] = await Promise.all([readSessionStatusMap(), readSchedulesBySession()])
+      const flags = readingFlags(statusMap.get(targetId))
+      const pendingInteraction = pendingInteractionFor(targetId)
+      const schedules = activeScheduleSummaries(schedulesBySession.get(targetId) ?? [], targetId)
       return {
         ok: true,
         sessionId: targetId,
@@ -2198,6 +2689,10 @@ export function apply(ctx, config = {}) {
         ...(typeof header.agentPreset === 'string' ? { agentPreset: header.agentPreset } : {}),
         ...(typeof header.isSeeded === 'boolean' ? { isSeeded: header.isSeeded } : {}),
         ...(workspaceMatches === undefined ? {} : { workspaceMatches }),
+        unread: flags.unread,
+        failed: flags.failed,
+        ...(pendingInteraction === undefined ? {} : { pendingInteraction }),
+        schedules,
         stats: {
           events: events.length,
           ...(firstSeq === undefined ? {} : { firstSeq }),
@@ -2224,7 +2719,8 @@ export function apply(ctx, config = {}) {
     description:
       '列出所有未归档的会话（默认跨工作区）：置顶会话先行，其余按最后活跃时间倒序（时间相同时按会话 id 升序），' +
       '与新版会话管理器侧栏的“最近更新”顺序一致。active=true 时只返回正在运行的会话。' +
-      '每行带标题、所属工作区、id、运行/空闲、置顶状态、更新时间，当前会话标 [你]。' +
+      '每行带标题、所属工作区、id、运行/空闲、置顶状态、更新时间，当前会话标 [你]；还带管理器行状态：unread（未读提醒）、failed（未读且最新完成 turn 失败）、' +
+      'pendingInteraction（approval / plan-review / question 等待交互）、schedules（固定投递到该会话的活动定时任务及其 nextRunAt）。' +
       '默认不列出子智能体与 side 来源的会话（include_subagents=true / include_side=true 可分别包含）。' +
       '用 workspace 按工作区筛选（标题 / 路径 / id 都行），用 limit 限制条数。',
     parameters: {
@@ -2286,7 +2782,11 @@ export function apply(ctx, config = {}) {
                 self: { type: 'boolean' },
                 origin: { type: 'string' },
                 parentSessionId: { type: 'string' },
-                updatedAt: { type: 'string' }
+                updatedAt: { type: 'string' },
+                unread: { type: 'boolean' },
+                failed: { type: 'boolean' },
+                pendingInteraction: { type: 'string', enum: ['approval', 'plan-review', 'question'] },
+                schedules: { type: 'array', items: SESSION_SCHEDULE_SCHEMA }
               }
             }
           }
@@ -2340,9 +2840,13 @@ export function apply(ctx, config = {}) {
         return String(left.sessionId).localeCompare(String(right.sessionId))
       })
       const selected = matching.slice(offset, offset + limit)
+      const [statusMap, schedulesBySession] = await Promise.all([readSessionStatusMap(), readSchedulesBySession()])
       const sessions = await Promise.all(selected.map(async (summary) => {
         const title = await titleOfSummary(summary, exec.signal)
         const owned = owner.get(summary.sessionId)
+        const flags = readingFlags(statusMap.get(summary.sessionId))
+        const pendingInteraction = pendingInteractionFor(summary.sessionId)
+        const schedules = activeScheduleSummaries(schedulesBySession.get(summary.sessionId) ?? [], summary.sessionId)
         return {
           sessionId: summary.sessionId,
           ...(title === undefined ? {} : { title }),
@@ -2354,7 +2858,11 @@ export function apply(ctx, config = {}) {
           self: summary.sessionId === caller.id,
           ...(typeof summary.origin === 'string' ? { origin: summary.origin } : {}),
           ...(typeof summary.parentSessionId === 'string' ? { parentSessionId: summary.parentSessionId } : {}),
-          ...(typeof summary.updatedAt === 'number' ? { updatedAt: new Date(summary.updatedAt).toISOString() } : {})
+          ...(typeof summary.updatedAt === 'number' ? { updatedAt: new Date(summary.updatedAt).toISOString() } : {}),
+          unread: flags.unread,
+          failed: flags.failed,
+          ...(pendingInteraction === undefined ? {} : { pendingInteraction }),
+          schedules
         }
       }))
       return { ok: true, total: matching.length, sessions }
@@ -3702,6 +4210,7 @@ export function apply(ctx, config = {}) {
       '结果按 DSH 的 subagent 语义投递给它的父会话（此时不允许 permission / callback）。' +
       '发起方不是完全权限时，创建会话（无论是否带消息）都需要一次用户授权。' +
       'text 省略时只建一个空会话，之后用 session_send 让它开始。' +
+      'reuse_blank=true 时按新版管理器新建会话的规则，复用目标工作区内第一个可复用空白会话（未归档、属于该工作区、cwd 相同、已记录的 Agent Preset 兼容）；默认 false 总是新建，结果里的 reused 表示是否真的复用了。' +
       '注意：显式指定与部署默认不同的模型时，走的是 DSH 的选模型路径，它会把该模型同时记为默认偏好（与 GUI 里选模型一致）。',
     parameters: {
       type: 'object',
@@ -3749,6 +4258,10 @@ export function apply(ctx, config = {}) {
         callback: {
           type: 'boolean',
           description: 'true 时，首条消息这一轮结束后把输出自动推回当前会话；需要同时给 text，默认 false。'
+        },
+        reuse_blank: {
+          type: 'boolean',
+          description: 'true 时按新版管理器规则复用目标工作区里第一个可复用空白会话（草稿）；默认 false 总是新建。不能与 parent_session_id 同用。'
         }
       }
     },
@@ -3773,7 +4286,8 @@ export function apply(ctx, config = {}) {
           title: { type: 'string' },
           titleApplied: { type: 'boolean' },
           started: { type: 'boolean' },
-          callback: { type: 'boolean' }
+          callback: { type: 'boolean' },
+          reused: { type: 'boolean' }
         }
       },
       render: (_args, value) => jsonBlock(value),
@@ -3787,6 +4301,7 @@ export function apply(ctx, config = {}) {
       if (remoteParent !== undefined) return remoteParent.method({ ...input, parentSessionId: remoteParent.ref }, exec)
       const text = typeof input.text === 'string' ? input.text.trim() : ''
       const callback = input.callback === true
+      const reuseBlank = input.reuse_blank === true
       if (callback && text.length === 0) {
         throw new Error('callback requires text: without a first message there is nothing to call back.')
       }
@@ -3794,6 +4309,9 @@ export function apply(ctx, config = {}) {
       // A parent turns "create" into "spawn a subagent under that Session".
       const parentRaw = typeof input.parent_session_id === 'string' ? input.parent_session_id.trim() : ''
       if (parentRaw.length > 0) {
+        if (reuseBlank) {
+          throw new Error('reuse_blank cannot be combined with parent_session_id: a subagent is always a new activation.')
+        }
         if (text.length === 0) {
           throw new Error('Creating a subagent requires text: it is the child\'s initial task.')
         }
@@ -3896,7 +4414,8 @@ export function apply(ctx, config = {}) {
           ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
           started: true,
           callback: false,
-          titleApplied: false
+          titleApplied: false,
+          reused: false
         }
       }
 
@@ -3933,22 +4452,43 @@ export function apply(ctx, config = {}) {
       const selection = await resolveModelChoice(input.model, input.reasoning_effort, callerSelection(caller))
       const workspaceLabel = workspace === undefined ? cwd : (workspace.title ?? workspace.path)
 
+      let blankId
+      if (reuseBlank) {
+        if (workspace === undefined) {
+          throw new Error('reuse_blank requires a registered workspace target; pass workspace/workspace_id, or create one with workspace_create.')
+        }
+        let listedForReuse
+        try {
+          listedForReuse = await ctx.sessionController.list({}, exec.signal)
+        } catch (error) {
+          throw new Error(`Could not list Sessions to reuse a blank one: ${messageOf(error)}`)
+        }
+        blankId = reusableBlankId(Array.isArray(listedForReuse?.items) ? listedForReuse.items : [], {
+          workspacePath: workspace.path,
+          workspaceSessionIds: Array.isArray(workspace.sessionIds) ? workspace.sessionIds : [],
+          archivedIds: [...archivedSet()],
+          ...(agentPreset === undefined ? {} : { agentPreset })
+        })
+      }
+
       await authorizeWrite(
         exec,
         'session_create',
-        `create a Session in ${workspaceLabel}${text.length === 0 ? '' : ' with a first message'}`,
+        `create a Session in ${workspaceLabel}${blankId === undefined ? '' : ' (reuse a blank Session)'}${text.length === 0 ? '' : ' with a first message'}`,
         {
-          en: `Create a Session in workspace "${workspaceLabel}"${text.length === 0 ? '' : ` and send it "${preview(text)}"`}?`,
-          zh: `在工作区「${workspaceLabel}」新建会话${text.length === 0 ? '' : `并发送消息「${preview(text)}」`}？`
+          en: `${blankId === undefined ? 'Create a Session' : 'Create or reuse a blank Session'} in workspace "${workspaceLabel}"${text.length === 0 ? '' : ` and send it "${preview(text)}"`}?`,
+          zh: `在工作区「${workspaceLabel}」${blankId === undefined ? '新建会话' : '复用空白会话或新建会话'}${text.length === 0 ? '' : `并发送消息「${preview(text)}」`}？`
         }
       )
 
       const created = await ctx.sessionController.create({
         ...(workspace === undefined ? { cwd } : { workspaceId: workspace.id }),
-        ...(agentPreset === undefined ? {} : { agentPreset })
+        ...(agentPreset === undefined ? {} : { agentPreset }),
+        ...(blankId === undefined ? {} : { sessionId: blankId })
       })
       const sessionId = typeof created?.sessionId === 'string' ? created.sessionId : String(created?.sessionId ?? '')
       if (sessionId.length === 0) throw new Error('sessionController.create returned no session id.')
+      const reused = blankId !== undefined && sessionId === blankId
 
       const live = ctx.sessions.get(sessionId)
       if (live === undefined) {
@@ -4033,6 +4573,7 @@ export function apply(ctx, config = {}) {
         ...(applied.reasoningEffort === undefined ? {} : { reasoningEffort: applied.reasoningEffort }),
         started: text.length > 0,
         callback,
+        reused,
         mode: 'session'
       }
     }
@@ -6288,6 +6829,7 @@ export function apply(ctx, config = {}) {
     archive: (args, exec) => runLocalTool('session_archive', args, exec),
     unarchive: (args, exec) => runLocalTool('session_unarchive', args, exec),
     pin: (args, exec) => runLocalTool('session_pin', args, exec),
+    mark: (args, exec) => runLocalTool('session_mark', args, exec),
     move: (args, exec) => runLocalTool('session_move', args, exec),
     active: (args, exec) => runLocalTool('session_active', args, exec),
     stop: (args, exec) => runLocalTool('session_stop', args, exec),

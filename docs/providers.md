@@ -26,11 +26,17 @@ export function apply(ctx) {
 `resolve(ref, context)` 是唯一必填的方法，负责把**去掉命名空间后的引用**解析成目标：
 
 ```js
-async resolve(ref, { signal, tool, namespace }) {
+async resolve(ref, { signal, tool, namespace, agent }) {
   // ref 例如 "host-a/session-1"；返回解析后的目标
   return { sessionId: 'remote-1', kind: 'session', parentId: 'remote-0', path: ['host-a', 'session-1'] }
 }
 ```
+
+当调用来自一个 Agent 工具时，`context.agent` 是发起者的 Agent（与工具 `exec.agent` 相同），可用作可读名 /
+相对引用的解析上下文；外部直接调用时可能没有该字段。内置 `local` provider 的 `resolve(ref, context)` 也接受
+`context.agent`，因此外部插件可直接解析可读 agent 名与 `local:parent` 系列（去掉命名空间的 `ref` 如 `parent`、
+`parent/<同级>`；不传 agent 时这些字面量仍按普通 id 处理）。其它命名空间的 `resolve` 只收到去掉前缀的引用，
+不会被本地相对引用规则改写。
 
 之后框架对每个操作调用**独立的方法**，参数是框架解析后的结果（`sessionId` 已由 `resolve()` 得到，原始 `session_id` 仍在 `args` 里），第二个参数是本次工具运行的上下文：
 

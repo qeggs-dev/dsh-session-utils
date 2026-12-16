@@ -21,6 +21,17 @@
 - `local:self`：`session_info({ session_id: "local:self" })` 返回 `sessionId` 等于当前调用者、`self: true`；
   `session_mark({ session_id: "local:self", action: "unread" })` 改的是当前会话的提醒；`session_send` 用别名发给
   自己同样不审批；`session_create({ parent_session_id: "local:self", text: "..." })` 的 `parentSessionId` 是当前会话。
+- 子代理可读 ID：对发起者的树调用 `session_info({ session_id: "agent-1" })` / `"agent-1/worker"` 分别返回对应
+  子代理 / 孙代理的 `sessionId`；`session_subagent_list` 的 `name`、`path` 可直接作为地址；
+  `session_send` 也可用可读名发给子代理。根可读名 `lead` 指向树根；不存在的斜杠路径报错。
+- 相对引用（由子代理发起）：`session_info({ session_id: "local:parent" })` 返回直接父会话；
+  `session_info({ session_id: "local:parent/agent-2" })`（可读名）与 `"local:parent/<同级 Session id>"` 返回同级；
+  孙代理用 `local:parent/<同一父级下的名字>` 找到同父兄弟。顶层调用 `session_info({ session_id: "local:parent" })`
+  报错含 `top-level Session` 与 `has no parent`；`local:parent/` 空后缀报错。
+- 概念 skill 与 docs：DSH skill 目录出现 `session-utils-sessions` / `session-utils-references` /
+  `session-utils-subagents` / `session-utils-approvals`，用 `skill` 可按名读到正文；
+  `session_utils_docs({ description: "..." })` 返回 `initialPrompt` 与只含路由字段的 `skills` 索引
+  （`sessionId` 不适用；结果带 `purpose`）。`sessionUtils.operations()` 含 `session_utils_docs`。
 - 提权：完全权限的会话直接写；把某个会话切到 workspace-write / read-only 后，四种写工具
   每次都会先弹一次审批（`approval=never` 时自动拒绝并报「未获批准」）。
 - Client：**刷新页面**后，`conversation.input.left` 的 occupants 里应出现 `session-utils-id-copy`；

@@ -16,6 +16,7 @@ import test from 'node:test'
 process.env.DSH_PROFILE_DIR = mkdtempSync(join(tmpdir(), 'dsh-session-utils-test-'))
 
 import { apply, inject, name } from '../host.js'
+import { CONCEPT_SKILLS, INITIAL_PROMPT, conceptSkillIndex } from '../concepts.js'
 
 const CALLER_CWD = 'D:\\Projects\\demo'
 const OTHER_CWD = 'D:\\Projects\\other'
@@ -64,6 +65,7 @@ function harness(options = {}) {
     delivered: [],
     subagentsSent: [],
     activations: [],
+    registeredSkills: new Map(),
     mode: options.mode,
     approvalOutcome: 'allowed-once',
     approvalOverride: undefined,
@@ -72,6 +74,14 @@ function harness(options = {}) {
     defaultSelection: { provider: 'deepseek-official', model: 'deepseek-flash' },
     providers: [{ id: 'deepseek-official' }, { id: 'other-provider' }],
     services: {
+      skills: {
+        register(skill) {
+          state.registeredSkills.set(skill.name, skill)
+          return () => {
+            if (state.registeredSkills.get(skill.name) === skill) state.registeredSkills.delete(skill.name)
+          }
+        }
+      },
       subagents: {
         sendMessage(sender, targetId, content) {
           state.subagentsSent.push({ senderId: sender?.id, targetId, content })
@@ -83,6 +93,53 @@ function harness(options = {}) {
         async startActivation(spec) {
           state.activations.push({ spec })
           return { childId: 'session-sub-new', name: 'agent-1', messageId: 'message-sub-1' }
+        },
+        rootOf(agent) {
+          let id = agent?.session?.id ?? agent?.id
+          let header = agent?.session?.header ?? state.inspected.get(id)?.meta
+          const seen = new Set()
+          while (header?.origin === 'subagent' && typeof header.parentSession === 'string' && !seen.has(id)) {
+            seen.add(id)
+            id = header.parentSession
+            header = state.inspected.get(id)?.meta ?? state.agents.get(id)?.session?.header
+          }
+          return state.agents.get(id) ?? { id }
+        },
+        namesOf(agent) {
+          const id = agent?.session?.id ?? agent?.id
+          const root = this.rootOf(agent)
+          if (root.id === id) return { self: 'lead' }
+          const header = agent?.session?.header ?? state.inspected.get(id)?.meta
+          const parentId = header?.parentSession
+          if (typeof parentId !== 'string') return { self: 'lead' }
+          const rows = options.subagentRows ?? []
+          const addressOf = (sessionId) => {
+            const row = rows.find((entry) => entry?.kind === 'child' && entry.id === sessionId)
+            const path = normalizeAgentPath(row?.path)
+            return typeof path === 'string' && path.length > 0 ? path : sessionId
+          }
+          return { self: addressOf(id), parent: parentId === root.id ? 'lead' : addressOf(parentId) }
+        },
+        async resolveName(caller, name) {
+          const root = this.rootOf(caller)
+          if (name === 'lead') return root.id
+          const rows = options.subagentRows ?? []
+          const inTree = (row) => {
+            let current = row.parentId
+            for (let guard = 0; typeof current === 'string' && guard < 32; guard += 1) {
+              if (current === root.id) return true
+              const meta = state.inspected.get(current)?.meta
+              current = meta?.origin === 'subagent' ? meta.parentSession : undefined
+            }
+            return false
+          }
+          const found = rows.find((row) => row?.kind === 'child' &&
+            normalizeAgentPath(row.path) === name && inTree(row))
+          if (found !== undefined) return found.id
+          if (name.includes('/')) {
+            throw new Error(`agent name ${JSON.stringify(name)} was not found in this subagent tree; use list_agents to see the names`)
+          }
+          return name
         }
       },
       ...(options.sleepControl === undefined ? {} : { sleepControl: options.sleepControl }),
@@ -439,8 +496,14 @@ function harness(options = {}) {
     }
   }
 
+  /** DSH agent names omit the root's `lead` prefix in catalog paths. */
+  function normalizeAgentPath(path) {
+    return typeof path === 'string' && path.startsWith('lead/') ? path.slice(5) : path
+  }
+
   // The caller itself is a live Agent unless a test overrides its status.
   if (!state.agents.has(SELF_ID)) state.agents.set(SELF_ID, agentFor(SELF_ID))
+  if (options.withoutSkills === true) delete state.services.skills
 
   apply(ctx, config)
 
@@ -3086,4 +3149,182 @@ test('the alias is also expanded through the plugin API and local provider', asy
   const local = h.ctx.get('sessionProviders').get('local').provider
   const infoAgain = await local.info({ description: 'test', session_id: 'local:self' }, h.exec)
   assert.equal(infoAgain.sessionId, SELF_ID)
+})
+
+/** A rooted subagent tree used by the readable-name and relative-reference tests. */
+function readableTreeHarness() {
+  const rows = [
+    { kind: 'child', id: 'session-alpha', parentId: SELF_ID, depth: 1, path: 'agent-1', name: 'agent-1', label: 'alpha', mode: 'continuable', activity: 'inactive', hasChildren: true },
+    { kind: 'child', id: 'session-beta', parentId: SELF_ID, depth: 1, path: 'agent-2', name: 'agent-2', label: 'beta', mode: 'continuable', activity: 'inactive', hasChildren: false },
+    { kind: 'child', id: 'session-alpha-worker', parentId: 'session-alpha', depth: 2, path: 'agent-1/worker', name: 'worker', label: 'worker', mode: 'continuable', activity: 'inactive', hasChildren: false },
+    { kind: 'child', id: 'session-alpha-peer', parentId: 'session-alpha', depth: 2, path: 'agent-1/peer', name: 'peer', label: 'peer', mode: 'continuable', activity: 'inactive', hasChildren: false }
+  ]
+  const h = harness({ subagentRows: rows })
+  h.addSession(SELF_ID)
+  h.addSession('session-alpha', {
+    meta: { parentSession: SELF_ID, origin: 'subagent' },
+    summary: { parentSessionId: SELF_ID, origin: 'subagent' }
+  })
+  h.addSession('session-beta', {
+    meta: { parentSession: SELF_ID, origin: 'subagent' },
+    summary: { parentSessionId: SELF_ID, origin: 'subagent' }
+  })
+  h.addSession('session-alpha-worker', {
+    meta: { parentSession: 'session-alpha', origin: 'subagent' },
+    summary: { parentSessionId: 'session-alpha', origin: 'subagent' }
+  })
+  h.addSession('session-alpha-peer', {
+    meta: { parentSession: 'session-alpha', origin: 'subagent' },
+    summary: { parentSessionId: 'session-alpha', origin: 'subagent' }
+  })
+  const execFor = (id, parentSession) => ({
+    agent: { id, session: { id, header: { cwd: CALLER_CWD, parentSession, origin: 'subagent' } } },
+    signal: new AbortController().signal
+  })
+  return { h, alphaExec: execFor('session-alpha', SELF_ID), workerExec: execFor('session-alpha-worker', 'session-alpha') }
+}
+
+test('subagents can be addressed by DSH readable agent names and name paths', async () => {
+  const { h, alphaExec } = readableTreeHarness()
+  const child = await h.tools.get('session_info').execute({ description: 'test', session_id: 'agent-1' }, h.exec)
+  assert.equal(child.sessionId, 'session-alpha')
+  assert.equal(child.parentSessionId, SELF_ID)
+  assert.equal(child.subagent.name, 'agent-1')
+
+  const prefixed = await h.tools.get('session_info').execute({ description: 'test', session_id: 'local:agent-1' }, h.exec)
+  assert.equal(prefixed.sessionId, 'session-alpha')
+
+  const grandchild = await h.tools.get('session_info').execute({ description: 'test', session_id: 'agent-1/worker' }, h.exec)
+  assert.equal(grandchild.sessionId, 'session-alpha-worker')
+  assert.equal(grandchild.parentSessionId, 'session-alpha')
+
+  const root = await h.tools.get('session_info').execute({ description: 'test', session_id: 'lead' }, h.exec)
+  assert.equal(root.sessionId, SELF_ID)
+  assert.equal(root.self, true)
+
+  const sent = await h.tools.get('session_send').execute({ description: 'test', session_id: 'agent-1/worker', text: 'ping' }, h.exec)
+  assert.equal(sent.sessionId, 'session-alpha-worker')
+  assert.equal(h.state.subagentsSent.at(-1).targetId, 'session-alpha-worker')
+
+  const api = h.ctx.get('sessionUtils')
+  const viaApi = await api.execute('session_info', { description: 'test', session_id: 'agent-1' }, { agent: h.exec.agent })
+  assert.equal(viaApi.sessionId, 'session-alpha')
+
+  const provider = h.ctx.get('sessionProviders').get('local').provider
+  const resolvedName = await provider.resolve('agent-1/worker', {
+    signal: new AbortController().signal, tool: 'session_info', namespace: 'local', agent: h.exec.agent
+  })
+  assert.equal(resolvedName.sessionId, 'session-alpha-worker')
+  assert.equal(resolvedName.kind, 'subagent')
+  const resolvedParent = await provider.resolve('parent', {
+    signal: new AbortController().signal, tool: 'session_info', namespace: 'local', agent: alphaExec.agent
+  })
+  assert.equal(resolvedParent.sessionId, SELF_ID)
+  assert.equal(resolvedParent.kind, 'session')
+
+  await assert.rejects(
+    () => h.tools.get('session_info').execute({ description: 'test', session_id: 'agent-1/missing' }, h.exec),
+    /not found in this subagent tree|not a valid subagent path/
+  )
+})
+
+test('local:parent reaches the immediate parent and refuses a top-level caller', async () => {
+  const { h, alphaExec, workerExec } = readableTreeHarness()
+  const rootParent = await h.tools.get('session_info').execute({ description: 'test', session_id: 'local:parent' }, alphaExec)
+  assert.equal(rootParent.sessionId, SELF_ID)
+  assert.equal(rootParent.self, false)
+
+  const nestedParent = await h.tools.get('session_info').execute({ description: 'test', session_id: 'local:parent' }, workerExec)
+  assert.equal(nestedParent.sessionId, 'session-alpha')
+  assert.equal(nestedParent.parentSessionId, SELF_ID)
+  assert.equal(nestedParent.subagent.name, 'agent-1')
+
+  await assert.rejects(
+    () => h.tools.get('session_info').execute({ description: 'test', session_id: 'local:parent' }, h.exec),
+    (error) => /top-level Session/.test(error.message) && /has no parent/.test(error.message)
+  )
+  await assert.rejects(
+    () => h.tools.get('session_info').execute({ description: 'test', session_id: 'local:parent/agent-1' }, h.exec),
+    /top-level Session/
+  )
+  // A forked/ordinary top-level Session may record a lineage parent without being a subagent.
+  const lineageOnly = {
+    agent: { id: SELF_ID, session: { id: SELF_ID, header: { cwd: CALLER_CWD, parentSession: 'session-source' } } },
+    signal: new AbortController().signal
+  }
+  await assert.rejects(
+    () => h.tools.get('session_info').execute({ description: 'test', session_id: 'local:parent' }, lineageOnly),
+    /top-level Session/
+  )
+})
+
+test('local:parent/<sibling> addresses siblings by readable name or Session id', async () => {
+  const { h, alphaExec, workerExec } = readableTreeHarness()
+  const byName = await h.tools.get('session_info').execute({ description: 'test', session_id: 'local:parent/agent-2' }, alphaExec)
+  assert.equal(byName.sessionId, 'session-beta')
+  assert.equal(byName.parentSessionId, SELF_ID)
+
+  const status = fakeSessionStatus([
+    { sessionId: 'session-beta', completedTurn: 1, failed: false, readTurn: 1, manualUnread: false }
+  ])
+  h.state.services.sessionStatus = status
+  const marked = await h.tools.get('session_mark').execute(
+    { description: 'test', session_id: 'local:parent/agent-2', action: 'unread' },
+    alphaExec
+  )
+  assert.equal(marked.sessionId, 'session-beta')
+  assert.equal(status.marks.at(-1).sessionId, 'session-beta')
+
+  const byId = await h.tools.get('session_info').execute({ description: 'test', session_id: 'local:parent/session-beta' }, alphaExec)
+  assert.equal(byId.sessionId, 'session-beta')
+
+  const deepByName = await h.tools.get('session_info').execute({ description: 'test', session_id: 'local:parent/peer' }, workerExec)
+  assert.equal(deepByName.sessionId, 'session-alpha-peer')
+  assert.equal(deepByName.parentSessionId, 'session-alpha')
+
+  const deepById = await h.tools.get('session_info').execute({ description: 'test', session_id: 'local:parent/session-alpha-peer' }, workerExec)
+  assert.equal(deepById.sessionId, 'session-alpha-peer')
+
+  await assert.rejects(
+    () => h.tools.get('session_info').execute({ description: 'test', session_id: 'local:parent/' }, alphaExec),
+    /local:parent\/ must be followed by/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_info').execute({ description: 'test', session_id: 'local:parent/agent-2/not-a-child' }, alphaExec),
+    /not a valid subagent path|not found in this subagent tree/
+  )
+})
+
+
+test('the plugin registers separate concept skills and serves the initial prompt and index from session_utils_docs', async () => {
+  const h = harness()
+  assert.equal(h.state.registeredSkills.size, CONCEPT_SKILLS.length)
+  for (const skill of CONCEPT_SKILLS) {
+    const registered = h.state.registeredSkills.get(skill.name)
+    assert.equal(registered?.provider, 'dsh-session-utils')
+    assert.equal(registered?.source, 'runtime')
+    assert.equal(registered?.description, skill.description)
+    assert.equal(registered?.content, skill.content)
+    assert.equal(registered?.whenToUse, skill.whenToUse)
+  }
+
+  const result = await h.tools.get('session_utils_docs').execute({ description: 'read the concept index' }, h.exec)
+  assert.equal(result.ok, true)
+  assert.equal(result.initialPrompt, INITIAL_PROMPT)
+  assert.deepEqual(result.skills, conceptSkillIndex())
+  assert.equal(result.purpose, 'read the concept index')
+  assert.ok(result.skills.length >= 3)
+  assert.ok(result.skills.every((entry) => typeof entry.name === 'string' && typeof entry.description === 'string'))
+  assert.ok(result.skills.some((entry) => entry.name === 'session-utils-references'))
+  assert.equal('content' in result.skills[0], false, 'the index is routing metadata; bodies load through the skill tool')
+})
+
+test('session_utils_docs still serves the static prompt and index without a skills registry', async () => {
+  const h = harness({ withoutSkills: true })
+  assert.equal(h.state.registeredSkills.size, 0)
+  assert.equal(h.ctx.get('skills'), undefined)
+  const result = await h.tools.get('session_utils_docs').execute({ description: 'read docs without the registry' }, h.exec)
+  assert.equal(result.ok, true)
+  assert.equal(result.initialPrompt, INITIAL_PROMPT)
+  assert.deepEqual(result.skills, conceptSkillIndex())
 })

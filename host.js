@@ -47,6 +47,7 @@ import { createWaitHub, attachJobProvider, attachAgentWaitProvider } from './wai
 import { createToolShell } from './tool-shell.js'
 import { scanInWorkers } from './search-pool.js'
 import { activeScheduleSummaries, movedWorkspaceOrder, pendingInteractionKind, readingFlags, reusableBlankId } from './manager.js'
+import { CONCEPT_SKILLS, INITIAL_PROMPT, conceptSkillIndex } from './concepts.js'
 
 /** Cordis plugin name used by Loader diagnostics. */
 export const name = 'session-utils'
@@ -145,7 +146,8 @@ const READ_TOOLS = Object.freeze([
   'session_approval_pass',
   'workspace_team_task_get',
   'workspace_team_task_list',
-  'session_mark'
+  'session_mark',
+  'session_utils_docs'
 ])
 
 /** Every tool the settings page can toggle. */
@@ -1089,11 +1091,18 @@ export function apply(ctx, config = {}) {
    * @returns {Promise<{ id: string, parentId?: string, path: string[], subagent: boolean, flat?: boolean }>} the address.
    * @throws {Error} for a malformed reference or a path that names no subagent.
    */
-  async function resolveLocalSessionRef(ref, signal, tool) {
+  async function resolveLocalSessionRef(ref, signal, tool, callerAgent, options = {}) {
+    if ((options.explicitLocal === true || options.allowRelativeParent === true) && callerAgent !== undefined &&
+      (ref === 'parent' || ref.startsWith('parent/'))) {
+      return resolveParentSessionRef(ref, signal, tool, callerAgent)
+    }
+    const readable = await resolveReadableLocalSessionRef(ref, signal, callerAgent)
+    if (readable !== undefined) return readable
     const segments = splitSessionRef(ref)
     if (segments === undefined) {
       throw new Error(
-        `${tool}: session_id must be "<session-id>", "<root-id>/<subagent-id>", "<root-id>/<child>/<grandchild>", ` +
+        `${tool}: session_id must be "<session-id>", a readable agent name such as "agent-1" or "agent-1/worker", ` +
+          `"local:parent", "local:parent/<sibling>", "<root-id>/<subagent-id>", "<root-id>/<child>/<grandchild>", ` +
           'or a flattened "<root-id>/<descendant-id>"; an optional "<namespace>:" prefix selects a provider.'
       )
     }
@@ -1126,6 +1135,188 @@ export function apply(ctx, config = {}) {
     )
   }
 
+  /** DSH readable names: lower-case segments excluding the root-only name `lead`. */
+  function isReadableAgentSegment(segment) {
+    return /^[a-z][a-z0-9-]{0,31}$/.test(segment) && segment !== 'lead'
+  }
+
+  /**
+   * Normalize a model-supplied readable name for resolution from the tree root.
+   * The root itself is `lead`; an optional leading `lead/` is accepted for a
+   * descendant path, while the official DSH name omits it (for example
+   * `agent-1/worker`). Returns undefined when the text is not a valid name.
+   */
+  function readableAgentName(ref) {
+    if (typeof ref !== 'string' || ref.length === 0) return undefined
+    if (ref === 'lead') return 'lead'
+    let candidate = ref
+    if (candidate.startsWith('lead/')) candidate = candidate.slice('lead/'.length)
+    if (candidate.length === 0) return undefined
+    return candidate.split('/').every(isReadableAgentSegment) ? candidate : undefined
+  }
+
+  /** Locate a readable path from a catalog snapshot; paths may carry a legacy `lead/` prefix. */
+  async function readableIdFromCatalog(rootId, candidate, signal) {
+    if (candidate === 'lead') return rootId
+    const subagents = ctx.get('subagents')
+    if (subagents === undefined || typeof subagents.listDescendants !== 'function') return undefined
+    let rows
+    try {
+      rows = await subagents.listDescendants(rootId, signal)
+    } catch (error) {
+      if (signal?.aborted) throw error
+      return undefined
+    }
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (row === null || typeof row !== 'object' || row.kind !== 'child' || typeof row.id !== 'string' ||
+        typeof row.path !== 'string') continue
+      const path = row.path.startsWith('lead/') ? row.path.slice('lead/'.length) : row.path
+      if (path === candidate) return row.id
+    }
+    return undefined
+  }
+
+  /**
+   * Resolve a DSH model-facing agent name (`lead`, `agent-1`, `reviewer/checker`)
+   * in the calling Agent's subagent tree. A bare single token that is not a name
+   * stays a Session id, mirroring the official resolveName contract.
+   */
+  async function resolveReadableLocalSessionRef(ref, signal, callerAgent) {
+    if (callerAgent === undefined || callerAgent === null) return undefined
+    const candidate = readableAgentName(ref)
+    if (candidate === undefined) return undefined
+    const subagents = ctx.get('subagents')
+    if (subagents === undefined) return undefined
+    let rootId
+    let hasRoot = false
+    if (typeof subagents.rootOf === 'function') {
+      try {
+        const root = subagents.rootOf(callerAgent)
+        if (root !== null && typeof root === 'object' && typeof root.id === 'string' && root.id.length > 0) {
+          rootId = root.id
+          hasRoot = true
+        }
+      } catch {
+        // Catalog fallback below needs a root; resolveName may still work.
+      }
+    }
+    if (candidate === 'lead' && hasRoot) {
+      return { id: rootId, path: ['lead'], subagent: false }
+    }
+    if (typeof subagents.resolveName === 'function') {
+      let resolved
+      let failed = false
+      try {
+        resolved = await subagents.resolveName(callerAgent, candidate, signal)
+      } catch (error) {
+        if (signal?.aborted) throw error
+        failed = true
+      }
+      if (!failed && typeof resolved === 'string' && resolved.length > 0) {
+        if (candidate === 'lead') return { id: resolved, path: ['lead'], subagent: false }
+        if (candidate.includes('/') || resolved !== candidate) {
+          return { id: resolved, path: ref.split('/').map((segment) => segment.trim()), subagent: true }
+        }
+        // An unresolved single token is a legal Session id, not a readable name.
+        return undefined
+      }
+    }
+    if (!hasRoot) return undefined
+    const id = await readableIdFromCatalog(rootId, candidate, signal)
+    if (id === undefined) return undefined
+    return {
+      id,
+      path: ref.split('/').map((segment) => segment.trim()),
+      subagent: candidate !== 'lead'
+    }
+  }
+
+  /**
+   * Resolve `local:parent` to the caller's immediate parent, and
+   * `local:parent/<ref>` to a sibling (or a descendant below a sibling).
+   */
+  async function resolveParentSessionRef(ref, signal, tool, callerAgent) {
+    const subagents = ctx.get('subagents')
+    const caller = callerAgent.session
+    const callerId = caller.id
+    const header = caller.header ?? ctx.agents.get(callerId)?.session?.header
+    let names
+    let haveNames = false
+    if (subagents !== undefined && typeof subagents.namesOf === 'function') {
+      try {
+        names = subagents.namesOf(callerAgent)
+        haveNames = names !== null && typeof names === 'object'
+      } catch {
+        // Fall back to the durable header below.
+      }
+    }
+    const topLevel = haveNames
+      ? typeof names.parent !== 'string' || names.parent.length === 0
+      : header?.origin !== 'subagent' || typeof header?.parentSession !== 'string'
+    if (topLevel) {
+      throw new Error(`${tool}: local:parent is unavailable: the current Session is already the top-level Session and has no parent.`)
+    }
+    let parentId = typeof header?.parentSession === 'string' && header.parentSession.length > 0
+      ? header.parentSession
+      : undefined
+    if (parentId === undefined && subagents !== undefined && typeof subagents.rootOf === 'function' &&
+      typeof subagents.listDescendants === 'function') {
+      try {
+        const root = subagents.rootOf(callerAgent)
+        const rows = await subagents.listDescendants(root.id, signal)
+        const row = (Array.isArray(rows) ? rows : []).find((entry) => entry !== null && typeof entry === 'object' &&
+          entry.id === callerId && typeof entry.parentId === 'string')
+        if (row !== undefined) parentId = row.parentId
+      } catch (error) {
+        if (signal?.aborted) throw error
+      }
+    }
+    if (parentId === undefined) {
+      throw new Error(`${tool}: could not determine the parent Session of the current Session.`)
+    }
+    let parentIsSubagent = false
+    try {
+      const inspection = await inspectTarget(parentId, signal)
+      parentIsSubagent = inspection.meta?.origin === 'subagent'
+    } catch (error) {
+      if (signal?.aborted) throw error
+    }
+    if (ref === 'parent') return { id: parentId, path: ['parent'], subagent: parentIsSubagent }
+    const remainder = ref.slice('parent/'.length).trim()
+    if (remainder.length === 0) {
+      throw new Error(`${tool}: local:parent/ must be followed by a sibling Session id or readable agent name.`)
+    }
+    if (splitSessionRef(remainder) === undefined) {
+      throw new Error(`${tool}: local:parent/ must be followed by a valid sibling Session id or readable agent name.`)
+    }
+    const candidate = readableAgentName(remainder)
+    if (candidate !== undefined && candidate !== 'lead' && subagents !== undefined &&
+      typeof subagents.resolveName === 'function' && haveNames && typeof names.parent === 'string') {
+      const fullName = names.parent === 'lead' ? candidate : `${names.parent}/${candidate}`
+      let resolved
+      try {
+        resolved = await subagents.resolveName(callerAgent, fullName, signal)
+      } catch (error) {
+        if (signal?.aborted) throw error
+      }
+      if (typeof resolved === 'string' && resolved.length > 0 &&
+        (candidate.includes('/') || resolved !== fullName)) {
+        return { id: resolved, path: remainder.split('/').map((segment) => segment.trim()), subagent: true }
+      }
+    }
+    if (candidate !== undefined && candidate !== 'lead') {
+      const id = await readableIdFromCatalog(parentId, candidate, signal)
+      if (id !== undefined) {
+        return { id, path: remainder.split('/').map((segment) => segment.trim()), subagent: true }
+      }
+    }
+    try {
+      return await resolveLocalSessionRef(`${parentId}/${remainder}`, signal, tool, callerAgent)
+    } catch (error) {
+      throw new Error(`${tool}: local:parent/${remainder} did not resolve under parent ${parentId}: ${messageOf(error)}`)
+    }
+  }
+
   /**
    * Resolve one Session reference to the addressed Session.
    *
@@ -1139,10 +1330,11 @@ export function apply(ctx, config = {}) {
    * @returns {Promise<{ id: string, parentId?: string, path: string[], subagent: boolean, flat?: boolean, namespace: string }>} the address.
    * @throws {Error} for an unknown namespace, a malformed reference, or a failed provider resolve.
    */
-  async function resolveSessionRef(raw, signal, tool) {
+  async function resolveSessionRef(raw, signal, tool, callerAgent) {
+    const text = typeof raw === 'string' ? raw.trim() : ''
     const { namespace, ref } = splitNamespacedRef(raw)
     if (namespace === LOCAL_NAMESPACE) {
-      return { ...(await resolveLocalSessionRef(ref, signal, tool)), namespace }
+      return { ...(await resolveLocalSessionRef(ref, signal, tool, callerAgent, { explicitLocal: /^local:/i.test(text) })), namespace }
     }
     const entry = providerRegistry.get(namespace)
     if (entry === undefined) {
@@ -1151,7 +1343,9 @@ export function apply(ctx, config = {}) {
     }
     let resolved
     try {
-      resolved = await entry.provider.resolve(ref, { signal, tool, namespace })
+      resolved = await entry.provider.resolve(ref, {
+        signal, tool, namespace, ...(callerAgent === undefined ? {} : { agent: callerAgent })
+      })
     } catch (error) {
       throw new Error(`Provider "${namespace}" could not resolve "${ref}": ${messageOf(error)}`)
     }
@@ -2420,8 +2614,10 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       callerSession(exec, 'session_mark')
-      const sessionId = typeof input.session_id === 'string' ? input.session_id.trim() : ''
-      if (sessionId.length === 0) throw new Error('session_id is required.')
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id is required.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_mark', exec.agent)
+      const sessionId = targetRef.id
       if (input.action !== 'read' && input.action !== 'unread') {
         throw new Error('action must be "read" or "unread".')
       }
@@ -2481,7 +2677,7 @@ export function apply(ctx, config = {}) {
       properties: {
         session_id: {
           type: 'string',
-          description: '要查询的会话 id（或 `<父会话 id>/<子代理 id>`）；省略表示调用方自己。'
+        description: '要查询的会话 id（或 `<父会话 id>/<子代理 id>`）；省略表示调用方自己。Also accepts readable DSH agent names (lead, agent-1, agent-1/worker), local:self, and for subagent callers local:parent and local:parent/<sibling>.'
         },
         workspace_id: WORKSPACE_ID_PARAM
       }
@@ -2568,7 +2764,7 @@ export function apply(ctx, config = {}) {
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       const targetRef = rawTarget.length > 0
-        ? await resolveSessionRef(rawTarget, exec.signal, 'session_info')
+        ? await resolveSessionRef(rawTarget, exec.signal, 'session_info', exec.agent)
         : { id: caller.id, subagent: false }
       const targetId = targetRef.id
       const archived = archivedSet().has(targetId)
@@ -3025,7 +3221,7 @@ export function apply(ctx, config = {}) {
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session to stop.')
-      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_stop')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_stop', exec.agent)
       const targetId = targetRef.id
       const inspection = await inspectTarget(targetId, exec.signal)
       if (!targetRef.subagent) assertNotSubagent(inspection.meta, targetId)
@@ -3103,7 +3299,7 @@ export function apply(ctx, config = {}) {
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session to cancel.')
-      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_cancel')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_cancel', exec.agent)
       const targetId = targetRef.id
       const inspection = await inspectTarget(targetId, exec.signal)
       if (!targetRef.subagent) assertNotSubagent(inspection.meta, targetId)
@@ -3189,7 +3385,7 @@ export function apply(ctx, config = {}) {
       const remote = remoteTarget(input.session_id, 'acquiesceAndContinue')
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
-      const targetRef = rawTarget.length === 0 ? { id: caller.id, subagent: false } : await resolveSessionRef(rawTarget, exec.signal, 'session_acquiesce_and_continue')
+      const targetRef = rawTarget.length === 0 ? { id: caller.id, subagent: false } : await resolveSessionRef(rawTarget, exec.signal, 'session_acquiesce_and_continue', exec.agent)
       const targetId = targetRef.id
       const inspection = await inspectTarget(targetId, exec.signal)
       if (!targetRef.subagent) assertNotSubagent(inspection.meta, targetId)
@@ -3282,7 +3478,7 @@ export function apply(ctx, config = {}) {
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the waiting session.')
-      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_jump_wait')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_jump_wait', exec.agent)
       const targetId = targetRef.id
       if (targetId === caller.id) throw new Error('Cannot cancel the caller\'s own wait: it is blocking this tool call.')
       const inspection = await inspectTarget(targetId, exec.signal)
@@ -3399,7 +3595,7 @@ export function apply(ctx, config = {}) {
       const remote = remoteTarget(input.session_id, 'lastStep')
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
-      const targetRef = rawTarget.length === 0 ? { id: caller.id, subagent: false } : await resolveSessionRef(rawTarget, exec.signal, 'session_last_step')
+      const targetRef = rawTarget.length === 0 ? { id: caller.id, subagent: false } : await resolveSessionRef(rawTarget, exec.signal, 'session_last_step', exec.agent)
       const targetId = targetRef.id
       const inspection = await inspectTarget(targetId, exec.signal)
       await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
@@ -3505,7 +3701,7 @@ export function apply(ctx, config = {}) {
       const remote = remoteTarget(input.session_id, 'totalUsage')
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
-      const targetRef = rawTarget.length === 0 ? { id: caller.id, subagent: false } : await resolveSessionRef(rawTarget, exec.signal, 'session_total_usage')
+      const targetRef = rawTarget.length === 0 ? { id: caller.id, subagent: false } : await resolveSessionRef(rawTarget, exec.signal, 'session_total_usage', exec.agent)
       const targetId = targetRef.id
       const inspection = await inspectTarget(targetId, exec.signal)
       await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
@@ -3590,7 +3786,8 @@ export function apply(ctx, config = {}) {
       '子代理可以直接用 `<父会话 id>/<子会话 id>` 的形式传给其它工具的 `session_id`（本工具同样接受这种写法，这时列出该子代理自己的子代理）。' +
       '每行带子会话 id、可直接寻址的 `ref`（`<父会话 id>/<子代理 id>`）、可读身份（`path` / `name` / `label` / `mode` / `activity` / `depth` / `hasChildren`）、标题、运行 / 加载状态与更新时间；' +
       '读不到下级的 diagnostic 行单独给出（`diagnostic` = corrupt / unsupported / unavailable），默认不列已归档的子代理（include_archived=true 可包含）。' +
-      '只读工具，不需要授权。',
+      '只读工具，不需要授权。' +
+      ' Also accepts readable DSH agent names (lead, agent-1, agent-1/worker); a subagent caller may use local:parent and local:parent/<sibling>.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -3598,7 +3795,7 @@ export function apply(ctx, config = {}) {
       properties: {
         session_id: {
           type: 'string',
-          description: '父会话 id；也接受 `<父会话 id>/<子代理 id>` 来列出子代理自己的下级。'
+          description: '父会话 id；也接受 `<父会话 id>/<子代理 id>` 来列出子代理自己的下级。Also accepts readable DSH agent names, local:self, and for subagent callers local:parent and local:parent/<sibling>.'
         },
         workspace_id: WORKSPACE_ID_PARAM,
         include_archived: {
@@ -3657,7 +3854,7 @@ export function apply(ctx, config = {}) {
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the parent session id.')
-      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_subagent_list')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_subagent_list', exec.agent)
       const targetId = targetRef.id
       const inspection = await inspectTarget(targetId, exec.signal)
       await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
@@ -4140,7 +4337,7 @@ export function apply(ctx, config = {}) {
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session id to check.')
-      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_exists')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_exists', exec.agent)
       const targetId = targetRef.id
       const wantedWorkspace = await resolveWorkspaceArg(input)
       const archived = archivedSet().has(targetId)
@@ -4322,7 +4519,7 @@ export function apply(ctx, config = {}) {
         if (callback) {
           throw new Error('callback is not supported when creating a subagent; its result is delivered to the parent Session.')
         }
-        const parentRef = await resolveSessionRef(parentRaw, exec.signal, 'session_create')
+        const parentRef = await resolveSessionRef(parentRaw, exec.signal, 'session_create', exec.agent)
         const parentId = parentRef.id
         const parentInspection = await inspectTarget(parentId, exec.signal)
         await assertScopeIn(caller, parentId, parentInspection.meta.cwd, await resolveWorkspaceArg(input))
@@ -4637,7 +4834,7 @@ export function apply(ctx, config = {}) {
       }
       const title = wantsTitle ? input.title.trim() : ''
       if (wantsTitle && title.length === 0) throw new Error('title must not be empty when supplied.')
-      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_set_info')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_set_info', exec.agent)
       const targetId = targetRef.id
       const inspection = await inspectTarget(targetId, exec.signal)
       if (!targetRef.subagent) assertNotSubagent(inspection.meta, targetId)
@@ -4789,7 +4986,7 @@ export function apply(ctx, config = {}) {
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the target session id.')
-      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_send')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_send', exec.agent)
       const targetId = targetRef.id
       const text = typeof input.text === 'string' ? input.text.trim() : ''
       if (text.length === 0) throw new Error('text must not be empty.')
@@ -4934,7 +5131,7 @@ export function apply(ctx, config = {}) {
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session id to wait for.')
-      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_wait')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_wait', exec.agent)
       const targetId = targetRef.id
       if (targetId === caller.id) {
         throw new Error('Cannot wait for the caller itself: the tool cannot return until this turn ends, which would deadlock.')
@@ -5178,7 +5375,7 @@ export function apply(ctx, config = {}) {
         if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
         const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
         if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the sleeping session id.')
-        const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_cancel_sleep')
+        const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_cancel_sleep', exec.agent)
         const targetId = targetRef.id
         if (targetId === caller.id) {
           throw new Error("Cannot cancel the caller's own sleep: a sleeping session cannot issue tool calls.")
@@ -5319,7 +5516,7 @@ export function apply(ctx, config = {}) {
         if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
         const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
         if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the blocked session id.')
-        const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_cancel_wait')
+        const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_cancel_wait', exec.agent)
         const targetId = targetRef.id
         if (targetId === caller.id) {
           throw new Error("Cannot cancel the caller's own wait: a blocked session cannot issue tool calls.")
@@ -5431,7 +5628,7 @@ export function apply(ctx, config = {}) {
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session id to archive.')
-      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_archive')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_archive', exec.agent)
       const targetId = targetRef.id
       if (targetId === caller.id) throw new Error('Cannot archive the caller itself.')
       const found = await inspectOrSummary(targetId, exec.signal)
@@ -5524,7 +5721,7 @@ export function apply(ctx, config = {}) {
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session id to unarchive.')
-      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_unarchive')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_unarchive', exec.agent)
       const targetId = targetRef.id
       const found = await inspectOrSummary(targetId, exec.signal)
       const header = found.inspection?.meta ?? { cwd: found.summary?.cwd, origin: found.summary?.origin }
@@ -5596,7 +5793,7 @@ export function apply(ctx, config = {}) {
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the Session id to pin or unpin.')
-      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_pin')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_pin', exec.agent)
       const targetId = targetRef.id
       const found = await inspectOrSummary(targetId, exec.signal)
       const header = found.inspection?.meta ?? { cwd: found.summary?.cwd, origin: found.summary?.origin }
@@ -5782,7 +5979,7 @@ export function apply(ctx, config = {}) {
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawSource = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       const sourceRef = rawSource.length > 0
-        ? await resolveSessionRef(rawSource, exec.signal, 'session_fork')
+        ? await resolveSessionRef(rawSource, exec.signal, 'session_fork', exec.agent)
         : undefined
       const sourceId = sourceRef === undefined ? caller.id : sourceRef.id
       if (sourceId === caller.id) {
@@ -5875,7 +6072,7 @@ export function apply(ctx, config = {}) {
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawSource = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawSource.length === 0) throw new Error('session_id must not be empty: pass the session id to move.')
-      const sourceRef = await resolveSessionRef(rawSource, exec.signal, 'session_move')
+      const sourceRef = await resolveSessionRef(rawSource, exec.signal, 'session_move', exec.agent)
       const sourceId = sourceRef.id
       if (sourceId === caller.id) throw new Error('Cannot move the caller itself: it is running this turn.')
       const target = await resolveWorkspaceArg(input)
@@ -6022,7 +6219,7 @@ export function apply(ctx, config = {}) {
       if (!Object.hasOwn(SANDBOX_RANK, mode)) {
         throw new Error(`permission must be one of read-only / workspace-write / danger-full-access; got "${mode}".`)
       }
-      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_access')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_access', exec.agent)
       const targetId = targetRef.id
       if (targetId === caller.id) throw new Error('Cannot change the caller\'s own access while it is running.')
       const inspection = await inspectTarget(targetId, exec.signal)
@@ -6124,7 +6321,7 @@ export function apply(ctx, config = {}) {
       const caller = callerSession(exec, 'session_export')
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the session to export.')
-      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_export')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_export', exec.agent)
       const targetId = targetRef.id
       const inspection = await inspectTarget(targetId, exec.signal)
       await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
@@ -6767,13 +6964,15 @@ export function apply(ctx, config = {}) {
       },
       render: (_args, value) => jsonBlock(value)
     },
-    async execute(args) {
+    async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       if (general.allowCrossSessionApproval !== true) {
         throw new Error('Cross-session approval is disabled in General settings (allowCrossSessionApproval). Enable it before inspecting or passing another Session approval.')
       }
-      const sessionId = typeof input.session_id === 'string' ? input.session_id.trim() : ''
-      if (sessionId.length === 0) throw new Error('session_id is required.')
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id is required.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_approval_pass', exec.agent)
+      const sessionId = targetRef.id
       const gateway = approvalGateway
       if (gateway === undefined) {
         throw new Error('The Host approval gateway is unavailable, so pending approvals cannot be inspected.')
@@ -6796,6 +6995,61 @@ export function apply(ctx, config = {}) {
     }
   })
 
+  // ── concept docs and runtime skills ─────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_utils_docs',
+    description:
+      'Use when you need to learn Session Utils concepts or choose which concept skill to load. ' +
+      'Returns the Session Utils initial prompt and the index of its concept skills (name, description, whenToUse). ' +
+      'Read-only; use the skill tool with a listed name to load that skill body.',
+    parameters: { type: 'object', additionalProperties: false, properties: {} },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'initialPrompt', 'skills'],
+        properties: {
+          ok: { type: 'boolean' },
+          initialPrompt: { type: 'string' },
+          skills: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['name', 'description'],
+              properties: {
+                name: { type: 'string' },
+                description: { type: 'string' },
+                whenToUse: { type: 'string' }
+              }
+            }
+          }
+        }
+      },
+      render: (_args, value) => jsonBlock(value)
+    },
+    timeoutMs: 5000,
+    isConcurrencySafe: () => true,
+    async execute() {
+      return { ok: true, initialPrompt: INITIAL_PROMPT, skills: conceptSkillIndex() }
+    }
+  })
+
+  // Runtime concept skills are optional while the skills registry is absent.
+  ctx.inject(['skills'], (skillCtx) => {
+    for (const skill of CONCEPT_SKILLS) {
+      skillCtx.skills.register({
+        name: skill.name,
+        description: skill.description,
+        ...(skill.whenToUse === undefined ? {} : { whenToUse: skill.whenToUse }),
+        source: 'runtime',
+        provider: 'dsh-session-utils',
+        content: skill.content
+      })
+    }
+  })
+
   // ── built-in provider ───────────────────────────────────────────────────
 
   /**
@@ -6808,7 +7062,7 @@ export function apply(ctx, config = {}) {
    */
   const localProvider = {
     resolve: async (ref, context) => {
-      const resolved = await resolveLocalSessionRef(ref, context?.signal, context?.tool ?? 'session')
+      const resolved = await resolveLocalSessionRef(ref, context?.signal, context?.tool ?? 'session', context?.agent, { allowRelativeParent: true })
       return {
         sessionId: resolved.id,
         ...(resolved.parentId === undefined ? {} : { parentId: resolved.parentId }),

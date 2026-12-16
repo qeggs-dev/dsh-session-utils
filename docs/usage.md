@@ -223,11 +223,21 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 读不到下级的 diagnostic 行会单独给出（`diagnostic` = `corrupt` / `unsupported` / `unavailable`，此时只带 `sessionId` / `ref` / `path` / `depth`）。
 可读身份来自 `subagents.listDescendants()`，读不到时省略、只回落 summary 字段。只读，不需要授权。
 
-**子代理寻址**：所有接受 `session_id` 的工具都支持在末尾追加子代理 id 直接访问：
+**子代理可读 ID**：DSH 给每个子代理一个模型可见的可读名称。根会话固定叫 `lead`；子代理名在创建者
+的孩子中唯一（1–32 位小写字母/数字/连字符、以字母开头、不能是 `lead`，省略时自动分配 `agent-N`）；
+子代理的完整名称是从根开始、不含 `lead/` 前缀的斜杠路径（如 `agent-1`、`agent-1/worker`）。
+所有接受 Session ID 的工具都可直接传这些可读名（带不带 `local:` 前缀均可，也接受可选的 `lead/` 路径前缀），
+解析范围是**调用者所在的那棵子代理树**（通过 DSH `subagents.resolveName`，并辅以目录快照回退）。
+单个 token 若在树中找不到同名成员，仍按 Session id 处理（与官方 `resolveName` 一致）；
+带斜杠却找不到的路径直接报错。`session_subagent_list` 的 `name` / `path` 字段就是可读名；
+历史无名条目及无名称祖先之下的后代只能回退到 Session id 寻址。不同树中的同名 agent 互不相关。
+
+**子代理 id 路径（兼容保留）**：仍支持在末尾追加子代理 id 直接访问：
 
 - **嵌套**：`<根>/<子>/<孙>`，每一段都必须是上一段的直接子代理；
 - **平铺**：`<根>/<后代>`，任意深度的子代理都能直接挂到根会话下寻址（会沿 `parentSession` 链校验它确实在该根的树下）；
 - 两种写法都会校验归属，不匹配直接报错；用这种形式寻址时，工具不再拒绝子代理会话（普通 id 仍然按原规则拒绝）。
+- 以上旧式 id 路径只在 `local` 命名空间生效；可读名、`local:self`、`local:parent` 也只在本地解析。
 
 **命名空间**：所有会话引用都接受可选的 `<namespace>:` 前缀（`local:session-xxx`、`remote:abc`），不带前缀时默认在 `local` 空间查询。
 `local` 是内置提供方；其它命名空间由插件通过 `sessionProviders` 服务注册（见 [providers.md](providers.md)），未注册的前缀会报 `Unsupported Session namespace`。`session_info` 的结果里带 `namespace`。
@@ -239,6 +249,25 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 只匹配精确字面量 `local:self`（忽略首尾空白）：裸 `self`、其它命名空间（如 `remote:self`）和子代理路径
 （如 `local:self/child`）不会被当作别名，保持原有语义。用别名把会话工具指向自己时，各项“不能对自己做”的规则照常生效
 （例如 `session_wait` / `session_archive` / `session_move` 会按“目标是调用者自己”拒绝）。
+
+**相对引用 `local:parent` / `local:parent/<同级>`**：仅子代理调用者可用，且必须显式写 `local:`：
+
+- `local:parent` 解析为调用者的**直接父会话**（顶层会话的子代理→根；孙代理→其直接父代理）。所有 Session ID 参数
+  （包括 `session_create` 的 `parent_session_id`）都可用。
+- 发起者已经是顶层会话（含普通 fork 等非子代理会话，即使 header 有谱系）时，`local:parent` 与 `local:parent/...`
+  都会报错：`local:parent is unavailable: the current Session is already the top-level Session and has no parent.`
+- `local:parent/<同级>` 从父会话下寻址：`<同级>` 可以是相对该父级目录的可读名 / 路径（如 `agent-2`、`agent-2/worker`），
+  也可以是同级的真实 Session id（或其后代 id 路径）；支持继续向下访问该同级分支的后代。空后缀 `local:parent/` 报错。
+- 是否为顶层由 DSH `subagents.namesOf(caller)` 判断（无服务时回退到子代理 header），不会把普通会话谱系误当成父子代理关系。
+
+**概念 skill 与 `session_utils_docs`**：插件通过 `ctx.inject(['skills'], …)` 在 skill 服务存在时注册 4 个独立
+运行时 skill（`source: "runtime"`、`provider: "dsh-session-utils"`、默认模型与用户都可调用）：
+`session-utils-sessions`（会话与工具族）、`session-utils-references`（引用语法）、
+`session-utils-subagents`（子代理树/可读名/父级同级）、`session-utils-approvals`（description、审批、权限与边界）。
+它们的内容来自 `concepts.js`，都是模型可见的英文说明；正文用内置 `skill({ name })` 加载。
+`session_utils_docs({ description })` 是只读工具，返回 `{ ok, initialPrompt, skills: [{ name, description, whenToUse? }] }`：
+`initialPrompt` 是初始提示词，`skills` 是路由索引（不含正文），`purpose` 由统一包装器附带；该工具也通过
+`sessionUtils.execute` 可用。即使 skill 服务未加载，docs 工具仍可返回静态提示词与索引。
 
 ## session_search
 

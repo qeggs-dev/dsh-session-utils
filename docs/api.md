@@ -50,6 +50,13 @@ api.describe('session_send')
 // { name, description, parameters, output? } 与工具 schema 一致；未知名字返回 undefined
 ```
 
+插件还注册模型文档入口 `session_utils_docs`（也出现在 `api.operations()` 中）：执行后返回
+`{ ok, initialPrompt, skills: [{ name, description, whenToUse? }], purpose }`。同一份概念内容
+（`concepts.js` 的 `INITIAL_PROMPT` 与 `CONCEPT_SKILLS`）在 skill 服务存在时通过
+`ctx.inject(['skills'], scope => scope.skills.register(...))` 注册为独立运行时 skill，正文由内置
+`skill` 工具读取；服务缺失时 docs 工具仍可返回初始提示词与索引。工具本身不读取会话上下文（无需 `callerSession`），
+但通过 `api.execute('session_utils_docs', …)` 调用仍按统一约定需要 `options.agent`，并需要 `description`。
+
 ## 注册提供方
 
 `providers` 与 [providers.md](providers.md) 里的 `sessionProviders` 是同一注册表：

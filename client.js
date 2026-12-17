@@ -35,13 +35,18 @@ window.__ModuleLoader__.load({
     } catch {
       // Keep the empty bag; every ToolView still renders its text sections.
     }
-    if (typeof Primitives.DisclosureRow !== 'function') {
+    if (!primitiveComponent(Primitives.DisclosureRow)) {
       try {
         const clientPrimitives = require('@deepseek-ai/dsh-client-ui-primitives/client')
-        if (clientPrimitives && typeof clientPrimitives.DisclosureRow === 'function') Primitives = clientPrimitives
+        if (primitiveComponent(clientPrimitives?.DisclosureRow)) Primitives = clientPrimitives
       } catch {
         // No /client subpath: keep the root bag.
       }
+    }
+
+/** React.memo and forwardRef components are objects rather than functions. */
+    function primitiveComponent(value) {
+      return typeof value === 'function' || (typeof value === 'object' && value !== null)
     }
 
     const FALLBACK = {
@@ -2386,19 +2391,27 @@ window.__ModuleLoader__.load({
     const TOOLVIEW_NAMES = Object.keys(TOOLVIEW_SPECS)
     for (const toolName of TOOLVIEW_NAMES) TOOLVIEW_SPECS[toolName].name = toolName
 
+    /** Result blocks are ToolResultNode ({ kind: 'tool-result' }), not a phase field. */
+    function toolviewIsResult(block) {
+      return !!block && (block.kind === 'tool-result' || block.phase === 'result')
+    }
+
     function toolviewState(block) {
       if (!block || typeof block !== 'object') return 'preparing'
       if (block.phase === 'preparing') return 'preparing'
       if (block.phase === 'start') return 'running'
-      if (block.error && block.error.code === 'interrupted') return 'stopped'
-      const stopped = block.meta !== null && typeof block.meta === 'object' && !Array.isArray(block.meta) && block.meta.stopped === true
-      return block.isError === true || stopped ? 'error' : 'ok'
+      if (toolviewIsResult(block)) {
+        if (block.error && block.error.code === 'interrupted') return 'stopped'
+        const stopped = block.meta !== null && typeof block.meta === 'object' && !Array.isArray(block.meta) && block.meta.stopped === true
+        return block.isError === true || stopped ? 'error' : 'ok'
+      }
+      return 'preparing'
     }
 
     function toolviewRawArgs(block) {
       if (!block || typeof block !== 'object') return null
       if (block.phase === 'start' && typeof block.argsRaw === 'string') return block.argsRaw
-      if (block.phase === 'result') {
+      if (toolviewIsResult(block)) {
         if (block.call && typeof block.call.argsRaw === 'string') return block.call.argsRaw
         const args = block.args
         if (args && typeof args.keys === 'function') {
@@ -2421,7 +2434,7 @@ window.__ModuleLoader__.load({
     }
 
     function toolviewRawOutput(block) {
-      if (!block || block.phase !== 'result') return null
+      if (!toolviewIsResult(block)) return null
       const content = block.content
       if (typeof content === 'string') return content.length > 0 ? content : null
       if (!Array.isArray(content)) return null
@@ -2523,7 +2536,7 @@ window.__ModuleLoader__.load({
       const title = t(model.titleKey)
       const open = Boolean(disclosure.expanded) && model.expandable
       const Icon = Primitives[spec.icon]
-      const icon = typeof Icon === 'function' ? h(Icon, { size: 14 }) : null
+      const icon = primitiveComponent(Icon) ? h(Icon, { size: 14 }) : null
       const DisclosureRow = Primitives.DisclosureRow
       const InspectButton = Primitives.InspectButton
       const statusText = model.statusKey !== null ? t(model.statusKey) : null
@@ -2537,7 +2550,7 @@ window.__ModuleLoader__.load({
         )
         : null
 
-      if (typeof DisclosureRow !== 'function') {
+      if (!primitiveComponent(DisclosureRow)) {
         return h(
           'div',
           { className: 'su-tv-root', 'data-tool': props.toolName, 'data-state': model.state },
@@ -2572,7 +2585,7 @@ window.__ModuleLoader__.load({
           'div',
           { className: 'su-tv-body' },
           h('div', { className: 'su-tv-io' }, sections),
-          typeof props.inspect === 'function' && typeof InspectButton === 'function'
+          typeof props.inspect === 'function' && primitiveComponent(InspectButton)
             ? h(InspectButton, { label: t('tv.inspect'), onClick: props.inspect })
             : null
         )
@@ -2749,8 +2762,10 @@ window.__ModuleLoader__.load({
         TOOLVIEW_ZH,
         TOOLVIEW_EN,
         TOOLVIEW_MAX_PREVIEW,
+        primitiveComponent,
         toolviewModel,
         toolviewState,
+        toolviewIsResult,
         toolviewRawArgs,
         toolviewRawOutput,
         toolviewPretty,

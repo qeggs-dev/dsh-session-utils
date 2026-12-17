@@ -208,6 +208,16 @@ test('lifecycle state, error summary, and pretty I/O stay in the pure model', as
   assert.match(settled.outputText, /\n  "ok": true/)
   assert.equal(settled.statusKey, null)
 
+  const liveShape = api.toolviewModel({
+    kind: 'tool-result', seq: 1, time: 1, callId: 'c', name: 'session_info', content: [{ type: 'text', text: '{"ok":true}' }],
+    args: argsOf({ session_id: 'abc' }), call: { name: 'session_info', argsRaw: '{"session_id":"abc"}' }, isError: false, subCalls: []
+  }, spec, tZh)
+  assert.equal(liveShape.state, 'ok')
+  assert.equal(liveShape.expandable, true)
+  assert.equal(liveShape.summaryText, 'abc')
+  assert.match(liveShape.inputText, /"session_id": "abc"/)
+  assert.match(liveShape.outputText, /"ok": true/)
+
   const failed = api.toolviewModel(resultBlock('session_info', { session_id: 'abc' }, 'Error: not found\n  at lookup', { isError: true }), spec, tZh)
   assert.equal(failed.state, 'error')
   assert.equal(failed.summaryText, 'Error: not found')
@@ -249,4 +259,15 @@ test('toolview dictionaries share the same key set and every referenced label ex
   for (const name of api.TOOLVIEW_NAMES) assert.ok(api.TOOLVIEW_ZH['tv.title.' + name])
   assert.ok(api.TOOLVIEW_ZH['tv.inspect'])
   assert.ok(api.TOOLVIEW_EN['tv.inspect'])
+})
+
+test('React.memo component objects from the official primitives count as renderable', async () => {
+  const plugin = await loadClientPlugin()
+  const { primitiveComponent } = plugin.__sessionUtilsToolviewTest
+  assert.equal(primitiveComponent(null), false)
+  assert.equal(primitiveComponent(undefined), false)
+  assert.equal(primitiveComponent('DisclosureRow'), false)
+  assert.equal(primitiveComponent(() => null), true)
+  assert.equal(primitiveComponent({ $$typeof: Symbol.for('react.memo') }), true)
+  assert.equal(primitiveComponent({ $$typeof: Symbol.for('react.forward_ref') }), true)
 })

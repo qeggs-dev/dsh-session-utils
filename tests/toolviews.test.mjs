@@ -102,6 +102,13 @@ test('client registers a keyed ToolView for every Host tool, shadowing built-ins
   assert.ok(search.spec.priority < 0, 'session_search must outrank the built-in details-toolview')
 })
 
+test('the client manifest orders the official primitives before this immediately-loaded bundle', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(manifest.dsh.client.platform, 'web')
+  assert.ok(Array.isArray(manifest.dsh.client.external))
+  assert.ok(manifest.dsh.client.external.includes('@deepseek-ai/dsh-client-ui-primitives'))
+})
+
 test('every tool has zh/en titles, an icon name, and a renderable model in every stage', async () => {
   const plugin = await loadClientPlugin()
   const api = plugin.__sessionUtilsToolviewTest

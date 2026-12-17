@@ -25,6 +25,25 @@ window.__ModuleLoader__.load({
       // No shared primitives module: keep the fallback.
     }
 
+    // Official primitives used by the keyed ToolViews. The client package may
+    // expose them at either its root or its /client subpath depending on how
+    // the host aliases the shared browser table; prefer the root that the
+    // Switch lookup above already uses, and fall back to /client.
+    let Primitives = {}
+    try {
+      Primitives = require('@deepseek-ai/dsh-client-ui-primitives') || {}
+    } catch {
+      // Keep the empty bag; every ToolView still renders its text sections.
+    }
+    if (typeof Primitives.DisclosureRow !== 'function') {
+      try {
+        const clientPrimitives = require('@deepseek-ai/dsh-client-ui-primitives/client')
+        if (clientPrimitives && typeof clientPrimitives.DisclosureRow === 'function') Primitives = clientPrimitives
+      } catch {
+        // No /client subpath: keep the root bag.
+      }
+    }
+
     const FALLBACK = {
       button: 'Session ID',
       copy: 'Copy session ID',
@@ -332,6 +351,157 @@ window.__ModuleLoader__.load({
       'usage.tokens.groupSeparator': ','
     }
 
+    /** Human-facing labels and summaries for the keyed session-utils ToolViews. */
+    const TOOLVIEW_ZH = {
+      'tv.title.workspace_list': '工作区列表',
+      'tv.title.workspace_create': '创建工作区',
+      'tv.title.workspace_rename': '重命名工作区',
+      'tv.title.workspace_delete': '删除工作区',
+      'tv.title.workspace_move': '调整工作区顺序',
+      'tv.title.session_mark': '标记会话已读状态',
+      'tv.title.session_info': '会话信息',
+      'tv.title.session_list': '会话列表',
+      'tv.title.session_active': '运行中的会话',
+      'tv.title.session_stop': '强制停止会话',
+      'tv.title.session_cancel': '取消当前轮次',
+      'tv.title.session_acquiesce_and_continue': '继续目标任务',
+      'tv.title.session_jump_wait': '结束等待',
+      'tv.title.session_last_step': '最近会话事件',
+      'tv.title.session_total_usage': '会话用量',
+      'tv.title.session_subagent_list': '子代理列表',
+      'tv.title.session_search': '搜索会话',
+      'tv.title.session_exists': '检查会话',
+      'tv.title.session_create': '创建会话',
+      'tv.title.session_set_info': '更新会话信息',
+      'tv.title.session_send': '发送会话消息',
+      'tv.title.session_wait': '等待会话回复',
+      'tv.title.session_cancel_sleep': '取消 sleep',
+      'tv.title.session_cancel_wait': '取消等待',
+      'tv.title.session_archive': '归档会话',
+      'tv.title.session_unarchive': '取消归档会话',
+      'tv.title.session_pin': '置顶会话',
+      'tv.title.workspace_archive_sessions': '归档工作区会话',
+      'tv.title.session_fork': '分叉会话',
+      'tv.title.session_move': '移动会话',
+      'tv.title.session_access': '修改会话权限',
+      'tv.title.session_export': '导出会话',
+      'tv.title.session_import': '导入会话',
+      'tv.title.workspace_team_task_create': '创建任务',
+      'tv.title.workspace_team_task_get': '查看任务',
+      'tv.title.workspace_team_task_list': '任务列表',
+      'tv.title.workspace_team_task_update': '更新任务',
+      'tv.title.workspace_team_task_archive': '归档任务',
+      'tv.title.session_approval_pass': '处理跨会话审批',
+      'tv.title.session_utils_docs': 'Session Utils 概念',
+      'tv.allWorkspaces': '所有工作区',
+      'tv.movedToEnd': '末尾',
+      'tv.allSessions': '全部会话',
+      'tv.runningOnly': '仅运行中的会话',
+      'tv.withSubagents': '含子代理',
+      'tv.allWaits': '所有等待',
+      'tv.includeArchived': '含已归档',
+      'tv.newSession': '新会话',
+      'tv.under': '父级',
+      'tv.updateMetadata': '更新会话信息',
+      'tv.stopActivity': '同时停止活动',
+      'tv.pin': '置顶',
+      'tv.unpin': '取消置顶',
+      'tv.currentSession': '当前会话',
+      'tv.taskBoard': '工作区任务板',
+      'tv.allow': '允许',
+      'tv.reject': '拒绝',
+      'tv.query': '仅查询',
+      'tv.conceptGuide': '概念说明与技能索引',
+      'tv.continue': '继续',
+      'tv.acquiesce': '接受当前状态',
+      'tv.interrupt': '立即插话',
+      'tv.overwrite': '覆盖',
+      'tv.inspect': '检查',
+      'tv.input': '输入',
+      'tv.output': '输出',
+      'tv.more': '… 另有 {count} 个字符',
+      'tv.preparing': '准备中…',
+      'tv.statusPreparing': '正在准备调用',
+      'tv.statusRunning': '调用运行中',
+      'tv.statusError': '调用失败',
+      'tv.statusStopped': '调用已停止'
+    }
+
+    const TOOLVIEW_EN = {
+      'tv.title.workspace_list': 'Workspaces',
+      'tv.title.workspace_create': 'Create workspace',
+      'tv.title.workspace_rename': 'Rename workspace',
+      'tv.title.workspace_delete': 'Delete workspace',
+      'tv.title.workspace_move': 'Reorder workspaces',
+      'tv.title.session_mark': 'Mark session read state',
+      'tv.title.session_info': 'Session info',
+      'tv.title.session_list': 'List sessions',
+      'tv.title.session_active': 'Running sessions',
+      'tv.title.session_stop': 'Stop session',
+      'tv.title.session_cancel': 'Cancel current turn',
+      'tv.title.session_acquiesce_and_continue': 'Continue task',
+      'tv.title.session_jump_wait': 'End waits',
+      'tv.title.session_last_step': 'Recent session events',
+      'tv.title.session_total_usage': 'Session usage',
+      'tv.title.session_subagent_list': 'List subagents',
+      'tv.title.session_search': 'Search sessions',
+      'tv.title.session_exists': 'Check session',
+      'tv.title.session_create': 'Create session',
+      'tv.title.session_set_info': 'Update session info',
+      'tv.title.session_send': 'Send session message',
+      'tv.title.session_wait': 'Wait for session reply',
+      'tv.title.session_cancel_sleep': 'Cancel sleep',
+      'tv.title.session_cancel_wait': 'Cancel waits',
+      'tv.title.session_archive': 'Archive session',
+      'tv.title.session_unarchive': 'Unarchive session',
+      'tv.title.session_pin': 'Pin session',
+      'tv.title.workspace_archive_sessions': 'Archive workspace sessions',
+      'tv.title.session_fork': 'Fork session',
+      'tv.title.session_move': 'Move session',
+      'tv.title.session_access': 'Change session access',
+      'tv.title.session_export': 'Export session',
+      'tv.title.session_import': 'Import session',
+      'tv.title.workspace_team_task_create': 'Create task',
+      'tv.title.workspace_team_task_get': 'Read task',
+      'tv.title.workspace_team_task_list': 'List tasks',
+      'tv.title.workspace_team_task_update': 'Update task',
+      'tv.title.workspace_team_task_archive': 'Archive task',
+      'tv.title.session_approval_pass': 'Answer cross-session approval',
+      'tv.title.session_utils_docs': 'Session Utils concepts',
+      'tv.allWorkspaces': 'all workspaces',
+      'tv.movedToEnd': 'end',
+      'tv.allSessions': 'all sessions',
+      'tv.runningOnly': 'running sessions only',
+      'tv.withSubagents': 'with subagents',
+      'tv.allWaits': 'all waits',
+      'tv.includeArchived': 'including archived',
+      'tv.newSession': 'new session',
+      'tv.under': 'under',
+      'tv.updateMetadata': 'update session info',
+      'tv.stopActivity': 'stop activity',
+      'tv.pin': 'pin',
+      'tv.unpin': 'unpin',
+      'tv.currentSession': 'current session',
+      'tv.taskBoard': 'workspace task board',
+      'tv.allow': 'allow',
+      'tv.reject': 'reject',
+      'tv.query': 'query only',
+      'tv.conceptGuide': 'concept guide and skill index',
+      'tv.continue': 'continue',
+      'tv.acquiesce': 'acquiesce',
+      'tv.interrupt': 'interrupt',
+      'tv.overwrite': 'overwrite',
+      'tv.inspect': 'Inspect',
+      'tv.input': 'Input',
+      'tv.output': 'Output',
+      'tv.more': '… {count} more characters',
+      'tv.preparing': 'Preparing…',
+      'tv.statusPreparing': 'Preparing tool call',
+      'tv.statusRunning': 'Tool call running',
+      'tv.statusError': 'Tool call failed',
+      'tv.statusStopped': 'Tool call stopped'
+    }
+
     /**
      * The two digit-grouping words the platform keeps in its shared `common`
      * namespace. The locale service resolves them for any namespace; this copy
@@ -351,6 +521,7 @@ window.__ModuleLoader__.load({
       CONTINUE_ZH,
       WAIT_ZH,
       USAGE_ZH,
+      TOOLVIEW_ZH,
       FALLBACK_COMMON
     )
 
@@ -1888,7 +2059,556 @@ window.__ModuleLoader__.load({
       )
     }
 
-    return {
+    /* ------------------------------------------------------------------ */
+    /* Keyed ToolViews                                                     */
+    /* ------------------------------------------------------------------ */
+
+    const TOOLVIEW_MAX_PREVIEW = 24000
+
+    /** Read a string field from the streaming PartialArguments view without throwing. */
+    function toolviewArgText(args, key) {
+      if (!args || typeof args.text !== 'function') return undefined
+      try {
+        const value = args.text(key)
+        if (typeof value !== 'string') return undefined
+        const trimmed = value.trim()
+        return trimmed === '' ? undefined : trimmed
+      } catch {
+        return undefined
+      }
+    }
+
+    /** Read a JSON field from the streaming PartialArguments view without throwing. */
+    function toolviewArgValue(args, key) {
+      if (!args || typeof args.value !== 'function') return undefined
+      try {
+        return args.value(key)
+      } catch {
+        return undefined
+      }
+    }
+
+    function toolviewShort(value, max) {
+      const text = String(value ?? '').replace(/\s+/g, ' ').trim()
+      const limit = max ?? 64
+      return text.length > limit ? text.slice(0, limit - 1) + '…' : text
+    }
+
+    function toolviewJoin() {
+      const parts = []
+      for (let index = 0; index < arguments.length; index += 1) {
+        const part = arguments[index]
+        if (part !== undefined && part !== null && part !== '') parts.push(String(part))
+      }
+      return parts.join(' · ')
+    }
+
+    function toolviewRef(args) {
+      return toolviewArgText(args, 'session_id') || 'local:self'
+    }
+
+    /**
+     * One entry per registered model tool. Summaries favour the call's own
+     * concrete arguments over repeating the title.
+     */
+    const TOOLVIEW_SPECS = {
+      workspace_list: {
+        icon: 'IconWorkspaceTreeOutlineRegular',
+        summary(args, t) { return t('tv.allWorkspaces') }
+      },
+      workspace_create: {
+        icon: 'IconProjectAddOutlineRegular',
+        summary(args) {
+          return toolviewJoin(
+            toolviewShort(toolviewArgText(args, 'path'), 56),
+            toolviewShort(toolviewArgText(args, 'title'), 36)
+          )
+        }
+      },
+      workspace_rename: {
+        icon: 'IconEditOutlineRegular',
+        summary(args) {
+          return toolviewJoin(
+            toolviewShort(toolviewArgText(args, 'workspace_id'), 28),
+            toolviewArgText(args, 'title') ? '→ ' + toolviewShort(toolviewArgText(args, 'title'), 40) : undefined
+          )
+        }
+      },
+      workspace_delete: {
+        icon: 'IconTrashOutlineRegular',
+        summary(args) { return toolviewShort(toolviewArgText(args, 'workspace_id'), 48) }
+      },
+      workspace_move: {
+        icon: 'IconChevronsUpDownOutlineRegular',
+        summary(args, t) {
+          return toolviewJoin(
+            toolviewShort(toolviewArgText(args, 'workspace_id'), 28),
+            '→ ' + toolviewShort(toolviewArgText(args, 'before_workspace_id') || t('tv.movedToEnd'), 32)
+          )
+        }
+      },
+      session_mark: {
+        icon: 'IconMailReadOutlineRegular',
+        summary(args) {
+          return toolviewJoin(toolviewRef(args), toolviewArgText(args, 'action'))
+        }
+      },
+      session_info: {
+        icon: 'IconInfoOutlineRegular',
+        summary(args) { return toolviewShort(toolviewRef(args), 56) }
+      },
+      session_list: {
+        icon: 'IconFlatListOutlineRegular',
+        summary(args, t) {
+          const active = toolviewArgValue(args, 'active')
+          return toolviewJoin(
+            active === true ? t('tv.runningOnly') : t('tv.allSessions'),
+            toolviewArgValue(args, 'include_subagents') === true ? t('tv.withSubagents') : undefined
+          )
+        }
+      },
+      session_active: {
+        icon: 'IconGaugeOutlineRegular',
+        summary(args, t) { return t('tv.runningOnly') }
+      },
+      session_stop: {
+        icon: 'IconStopFillRegular',
+        summary(args) { return toolviewShort(toolviewRef(args), 56) }
+      },
+      session_cancel: {
+        icon: 'IconCloseOutlineRegular',
+        summary(args) { return toolviewShort(toolviewRef(args), 56) }
+      },
+      session_acquiesce_and_continue: {
+        icon: 'IconPlayOutlineRegular',
+        summary(args, t) {
+          const mode = toolviewArgText(args, 'mode')
+          const label = mode === 'continue' ? t('tv.continue') : mode === 'acquiesce' ? t('tv.acquiesce') : mode
+          return toolviewJoin(toolviewShort(toolviewRef(args), 32), label)
+        }
+      },
+      session_jump_wait: {
+        icon: 'IconChevronRightOutlineRegular',
+        summary(args, t) {
+          return toolviewJoin(toolviewShort(toolviewRef(args), 32), toolviewArgText(args, 'kind') || t('tv.allWaits'))
+        }
+      },
+      session_last_step: {
+        icon: 'IconClockOutlineRegular',
+        summary(args) { return toolviewShort(toolviewRef(args), 56) }
+      },
+      session_total_usage: {
+        icon: 'IconDataOutlineRegular',
+        summary(args) { return toolviewShort(toolviewRef(args), 56) }
+      },
+      session_subagent_list: {
+        icon: 'IconAgentsOutlineRegular',
+        summary(args, t) {
+          return toolviewJoin(
+            toolviewShort(toolviewRef(args), 32),
+            toolviewArgValue(args, 'include_archived') === true ? t('tv.includeArchived') : undefined
+          )
+        }
+      },
+      session_search: {
+        icon: 'IconSearchOutlineRegular',
+        summary(args) {
+          const pattern = toolviewArgText(args, 'pattern')
+          return toolviewJoin(
+            pattern ? '/' + toolviewShort(pattern, 48) + '/' : undefined,
+            toolviewArgText(args, 'mode'),
+            toolviewArgValue(args, 'case_sensitive') === true ? 'Aa' : undefined,
+            toolviewArgText(args, 'workspace_id') ? toolviewShort(toolviewArgText(args, 'workspace_id'), 32) : undefined
+          )
+        }
+      },
+      session_exists: {
+        icon: 'IconQuestionOutlineRegular',
+        summary(args) { return toolviewShort(toolviewRef(args), 56) }
+      },
+      session_create: {
+        icon: 'IconNewChatOutlineRegular',
+        summary(args, t) {
+          const parent = toolviewArgText(args, 'parent_session_id')
+          const title = toolviewArgText(args, 'title')
+          const text = toolviewArgText(args, 'text')
+          const label = title || (text ? toolviewShort(text, 44) : undefined) || toolviewArgText(args, 'model')
+          if (parent) return toolviewJoin(label, t('tv.under'), toolviewShort(parent, 28))
+          return label || t('tv.newSession')
+        }
+      },
+      session_set_info: {
+        icon: 'IconEditOutlineRegular',
+        summary(args, t) {
+          const fields = ['title', 'model', 'reasoning_effort', 'agent_preset']
+            .filter((key) => toolviewArgValue(args, key) !== undefined)
+          return toolviewJoin(
+            toolviewShort(toolviewRef(args), 32),
+            fields.length > 0 ? fields.join(', ') : t('tv.updateMetadata')
+          )
+        }
+      },
+      session_send: {
+        icon: 'IconSendOutlineRegular',
+        summary(args, t) {
+          const text = toolviewArgText(args, 'text')
+          return toolviewJoin(
+            toolviewShort(toolviewRef(args), 32),
+            text ? '“' + toolviewShort(text, 44) + '”' : undefined,
+            toolviewArgValue(args, 'interrupt') === true ? t('tv.interrupt') : toolviewArgText(args, 'delivery')
+          )
+        }
+      },
+      session_wait: {
+        icon: 'IconAlarmClockOutlineRegular',
+        summary(args) {
+          const timeout = toolviewArgValue(args, 'timeout_ms')
+          return toolviewJoin(
+            toolviewShort(toolviewRef(args), 36),
+            timeout !== undefined ? String(timeout) + ' ms' : undefined
+          )
+        }
+      },
+      session_cancel_sleep: {
+        icon: 'IconAlarmClockOutlineRegular',
+        summary(args) { return toolviewShort(toolviewRef(args), 56) }
+      },
+      session_cancel_wait: {
+        icon: 'IconStopFillRegular',
+        summary(args) {
+          return toolviewJoin(toolviewShort(toolviewRef(args), 36), toolviewArgText(args, 'kind'))
+        }
+      },
+      session_archive: {
+        icon: 'IconArchiveOutlineRegular',
+        summary(args, t) {
+          return toolviewJoin(
+            toolviewShort(toolviewRef(args), 36),
+            toolviewArgValue(args, 'stop_activity') === true ? t('tv.stopActivity') : undefined
+          )
+        }
+      },
+      session_unarchive: {
+        icon: 'IconUnarchiveOutlineRegular',
+        summary(args) { return toolviewShort(toolviewRef(args), 56) }
+      },
+      session_pin: {
+        icon: 'IconPinOutlineRegular',
+        summary(args, t) {
+          const action = toolviewArgText(args, 'action')
+          const label = action === 'pin' ? t('tv.pin') : action === 'unpin' ? t('tv.unpin') : action
+          return toolviewJoin(toolviewShort(toolviewRef(args), 36), label)
+        }
+      },
+      workspace_archive_sessions: {
+        icon: 'IconArchiveOutlineRegular',
+        summary(args) { return toolviewShort(toolviewArgText(args, 'workspace_id'), 56) }
+      },
+      session_fork: {
+        icon: 'IconBranchOutlineRegular',
+        summary(args, t) {
+          const source = toolviewArgText(args, 'session_id') ? toolviewShort(toolviewArgText(args, 'session_id'), 36) : t('tv.currentSession')
+          const at = toolviewArgValue(args, 'at_seq')
+          return toolviewJoin(source, at !== undefined ? '#' + String(at) : undefined)
+        }
+      },
+      session_move: {
+        icon: 'IconWorkspaceTreeOutlineRegular',
+        summary(args) {
+          return toolviewJoin(
+            toolviewShort(toolviewRef(args), 28),
+            '→ ' + toolviewShort(toolviewArgText(args, 'workspace_id') || toolviewArgText(args, 'workspace'), 36)
+          )
+        }
+      },
+      session_access: {
+        icon: 'IconShieldOutlineRegular',
+        summary(args) {
+          return toolviewJoin(toolviewShort(toolviewRef(args), 32), toolviewArgText(args, 'permission'))
+        }
+      },
+      session_export: {
+        icon: 'IconDownloadOutlineRegular',
+        summary(args, t) {
+          return toolviewJoin(
+            toolviewShort(toolviewRef(args), 28),
+            toolviewArgText(args, 'path') ? '→ ' + toolviewShort(toolviewArgText(args, 'path'), 44) : undefined,
+            toolviewArgValue(args, 'overwrite') === true ? t('tv.overwrite') : undefined
+          )
+        }
+      },
+      session_import: {
+        icon: 'IconUploadOutlineRegular',
+        summary(args) {
+          const target = toolviewArgText(args, 'workspace') || toolviewArgText(args, 'workspace_id')
+          return toolviewJoin(
+            toolviewShort(toolviewArgText(args, 'path'), 52),
+            target ? '→ ' + toolviewShort(target, 32) : undefined
+          )
+        }
+      },
+      workspace_team_task_create: {
+        icon: 'IconListPenOutlineRegular',
+        summary(args) { return toolviewShort(toolviewArgText(args, 'subject'), 56) }
+      },
+      workspace_team_task_get: {
+        icon: 'IconInfoOutlineRegular',
+        summary(args) { return toolviewShort(toolviewArgText(args, 'task_id'), 56) }
+      },
+      workspace_team_task_list: {
+        icon: 'IconChecklistOutlineRegular',
+        summary(args, t) { return t('tv.taskBoard') }
+      },
+      workspace_team_task_update: {
+        icon: 'IconListPenOutlineRegular',
+        summary(args) {
+          return toolviewJoin(toolviewShort(toolviewArgText(args, 'task_id'), 32), toolviewArgText(args, 'action'))
+        }
+      },
+      workspace_team_task_archive: {
+        icon: 'IconArchiveOutlineRegular',
+        summary(args) { return toolviewShort(toolviewArgText(args, 'task_id'), 56) }
+      },
+      session_approval_pass: {
+        icon: 'IconShieldOutlineRegular',
+        summary(args, t) {
+          const allow = toolviewArgValue(args, 'allow')
+          const label = allow === true ? t('tv.allow') : allow === false ? t('tv.reject') : t('tv.query')
+          return toolviewJoin(toolviewShort(toolviewRef(args), 36), label)
+        }
+      },
+      session_utils_docs: {
+        icon: 'IconSkillOutlineRegular',
+        summary(args, t) { return t('tv.conceptGuide') }
+      }
+    }
+
+    const TOOLVIEW_NAMES = Object.keys(TOOLVIEW_SPECS)
+    for (const toolName of TOOLVIEW_NAMES) TOOLVIEW_SPECS[toolName].name = toolName
+
+    function toolviewState(block) {
+      if (!block || typeof block !== 'object') return 'preparing'
+      if (block.phase === 'preparing') return 'preparing'
+      if (block.phase === 'start') return 'running'
+      if (block.error && block.error.code === 'interrupted') return 'stopped'
+      const stopped = block.meta !== null && typeof block.meta === 'object' && !Array.isArray(block.meta) && block.meta.stopped === true
+      return block.isError === true || stopped ? 'error' : 'ok'
+    }
+
+    function toolviewRawArgs(block) {
+      if (!block || typeof block !== 'object') return null
+      if (block.phase === 'start' && typeof block.argsRaw === 'string') return block.argsRaw
+      if (block.phase === 'result') {
+        if (block.call && typeof block.call.argsRaw === 'string') return block.call.argsRaw
+        const args = block.args
+        if (args && typeof args.keys === 'function') {
+          try {
+            const keys = args.keys()
+            if (Array.isArray(keys) && keys.length > 0) {
+              const value = {}
+              for (const key of keys) {
+                const field = args.value(key)
+                if (field !== undefined) value[key] = field
+              }
+              return JSON.stringify(value)
+            }
+          } catch {
+            return null
+          }
+        }
+      }
+      return null
+    }
+
+    function toolviewRawOutput(block) {
+      if (!block || block.phase !== 'result') return null
+      const content = block.content
+      if (typeof content === 'string') return content.length > 0 ? content : null
+      if (!Array.isArray(content)) return null
+      const pieces = []
+      for (const part of content) {
+        if (typeof part === 'string') {
+          pieces.push(part)
+        } else if (part && typeof part === 'object') {
+          if (part.type === 'text' && typeof part.text === 'string') pieces.push(part.text)
+          else if (part.type === 'image') pieces.push('[image]')
+          else if (part.type !== 'text' && typeof part.text === 'string') pieces.push(part.text)
+        }
+      }
+      const text = pieces.join('\n')
+      return text.length > 0 ? text : null
+    }
+
+    function toolviewPretty(raw) {
+      if (typeof raw !== 'string') return ''
+      try {
+        const parsed = JSON.parse(raw)
+        const pretty = JSON.stringify(parsed, null, 2)
+        return typeof pretty === 'string' ? pretty : raw
+      } catch {
+        return raw
+      }
+    }
+
+    function toolviewFirstLine(text) {
+      if (typeof text !== 'string') return null
+      const line = text.split(/\r?\n/).map((part) => part.trim()).find((part) => part !== '')
+      return line ? toolviewShort(line, 120) : null
+    }
+
+    function toolviewCap(text, t) {
+      if (typeof text !== 'string') return null
+      if (text.length <= TOOLVIEW_MAX_PREVIEW) return text
+      return text.slice(0, TOOLVIEW_MAX_PREVIEW) + '\n' + t('tv.more', { count: text.length - TOOLVIEW_MAX_PREVIEW })
+    }
+
+    /** Pure render model for one ToolView; React below only maps it to elements. */
+    function toolviewModel(block, spec, t) {
+      const tr = typeof t === 'function' ? t : fallbackTranslate
+      const state = toolviewState(block)
+      let summary = ''
+      try {
+        summary = spec && typeof spec.summary === 'function' ? spec.summary(block && block.args, tr) || '' : ''
+      } catch {
+        summary = ''
+      }
+      const rawArgs = toolviewRawArgs(block)
+      const rawOutput = toolviewRawOutput(block)
+      const firstError = state === 'error' ? toolviewFirstLine(rawOutput) : null
+      const toolName = (spec && spec.name) || (block && block.name) || ''
+      let summaryText = firstError || String(summary).trim()
+      if (summaryText === '') summaryText = state === 'preparing' ? tr('tv.preparing') : tr('tv.title.' + toolName)
+      const statusKey = state === 'preparing' ? 'tv.statusPreparing'
+        : state === 'running' ? 'tv.statusRunning'
+          : state === 'error' ? 'tv.statusError'
+            : state === 'stopped' ? 'tv.statusStopped'
+              : null
+      return {
+        state,
+        titleKey: 'tv.title.' + toolName,
+        running: state === 'preparing' || state === 'running',
+        summaryText,
+        expandable: state !== 'preparing' && (rawArgs !== null || rawOutput !== null),
+        inputText: rawArgs === null ? null : toolviewCap(toolviewPretty(rawArgs), tr),
+        outputText: rawOutput === null ? null : toolviewCap(toolviewPretty(rawOutput), tr),
+        statusKey
+      }
+    }
+
+    const TOOLVIEW_CSS = [
+      '.su-tv-root{display:flex;flex-direction:column;min-width:0}',
+      '.su-tv-title{font-weight:400}',
+      '.su-tv-sep{flex:none;width:2px;height:2px;border-radius:1px;margin:0 8px;background:var(--dsw-alias-label-caption)}',
+      '.su-tv-summary{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--dsh-content-font-size-secondary,13px);line-height:calc(24px + var(--dsh-content-font-delta,0px))}',
+      '.su-tv-error{color:var(--dsw-alias-state-error-primary)}',
+      '.su-tv-stopped{color:var(--dsw-alias-state-warn-label)}',
+      '.su-tv-body{display:flex;flex-direction:column}',
+      '.su-tv-io{display:grid;grid-template-columns:max-content minmax(0,1fr);column-gap:14px;margin:4px 0 4px 4px;border:0.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-markdown-code-block);font:var(--dsw-font-markdown-code-block-small)}',
+      '.su-tv-section{display:grid;grid-column:1 / -1;grid-template-columns:subgrid;align-items:baseline;padding:12px 16px;max-height:150px;overflow-y:auto}',
+      '.su-tv-section::-webkit-scrollbar-thumb{border:2px solid transparent;background-clip:padding-box;border-radius:var(--dsw-radius-sm)}',
+      '.su-tv-section::-webkit-scrollbar-track{margin:6px 0}',
+      '.su-tv-label{position:sticky;top:0;align-self:start;color:var(--dsw-alias-label-caption)}',
+      '.su-tv-divider{grid-column:1 / -1;height:0.5px;background:var(--dsw-alias-border-l2)}',
+      '.su-tv-text{min-width:0;white-space:pre-wrap;word-break:break-word;color:var(--dsw-alias-label-secondary)}',
+      '.su-tv-text[data-error]{color:var(--dsw-alias-state-error-primary)}',
+      '.su-tv-visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}'
+    ].join('\n')
+
+    function SessionUtilsToolView(props) {
+      const disclosure = props.useDisclosure()
+      const spec = props.spec
+      const t = typeof props.t === 'function' ? props.t : fallbackTranslate
+      const block = props.block
+      const model = toolviewModel(block, spec, t)
+      const title = t(model.titleKey)
+      const open = Boolean(disclosure.expanded) && model.expandable
+      const Icon = Primitives[spec.icon]
+      const icon = typeof Icon === 'function' ? h(Icon, { size: 14 }) : null
+      const DisclosureRow = Primitives.DisclosureRow
+      const InspectButton = Primitives.InspectButton
+      const statusText = model.statusKey !== null ? t(model.statusKey) : null
+      const stateClass = model.state === 'error' ? ' su-tv-error' : model.state === 'stopped' ? ' su-tv-stopped' : ''
+      const collapsedContent = model.summaryText !== ''
+        ? h(
+          React.Fragment,
+          null,
+          h('span', { className: 'su-tv-sep', 'data-shimmer-decoration': true, 'aria-hidden': true }),
+          h('span', { className: 'su-tv-summary' + stateClass }, model.summaryText)
+        )
+        : null
+
+      if (typeof DisclosureRow !== 'function') {
+        return h(
+          'div',
+          { className: 'su-tv-root', 'data-tool': props.toolName, 'data-state': model.state },
+          h('span', { className: 'su-tv-title' }, title),
+          model.summaryText !== '' ? h('span', { className: 'su-tv-summary' }, ' · ' + model.summaryText) : null
+        )
+      }
+
+      let expandedContent = null
+      if (open) {
+        const sections = []
+        if (model.inputText !== null) {
+          sections.push(h(
+            'div',
+            { key: 'input', className: 'su-tv-section' },
+            h('span', { className: 'su-tv-label' }, t('tv.input')),
+            h('span', { className: 'su-tv-text' }, model.inputText)
+          ))
+        }
+        if (model.inputText !== null && model.outputText !== null) {
+          sections.push(h('span', { key: 'divider', className: 'su-tv-divider', 'aria-hidden': true }))
+        }
+        if (model.outputText !== null) {
+          sections.push(h(
+            'div',
+            { key: 'output', className: 'su-tv-section' },
+            h('span', { className: 'su-tv-label' }, t('tv.output')),
+            h('span', { className: 'su-tv-text', 'data-error': model.state === 'error' || undefined }, model.outputText)
+          ))
+        }
+        expandedContent = h(
+          'div',
+          { className: 'su-tv-body' },
+          h('div', { className: 'su-tv-io' }, sections),
+          typeof props.inspect === 'function' && typeof InspectButton === 'function'
+            ? h(InspectButton, { label: t('tv.inspect'), onClick: props.inspect })
+            : null
+        )
+      }
+
+      return h(
+        'div',
+        {
+          className: 'su-tv-root',
+          'data-inspect-scope': true,
+          'data-tool': props.toolName,
+          'data-state': model.state
+        },
+        statusText !== null ? h('span', { className: 'su-tv-visually-hidden' }, statusText) : null,
+        h(
+          DisclosureRow,
+          {
+            rowClassName: 'su-tv-row',
+            leadingClassName: 'su-tv-leading',
+            titleClassName: 'su-tv-title',
+            icon,
+            title,
+            running: model.running,
+            open,
+            expandable: model.expandable,
+            expandOnRowClick: true,
+            keepContentWhenOpen: true,
+            onToggle: disclosure.toggle,
+            collapsedContent
+          },
+          expandedContent
+        )
+      )
+    }
+
+    const plugin = {
       inject: ['slots'],
       apply(ctx) {
         const locale = ctx.get('locale')
@@ -1907,8 +2627,8 @@ window.__ModuleLoader__.load({
           }
           // One namespace, four prefixed key groups: the ported controls keep
           // their original texts without owning a namespace each.
-          Object.assign(dict, SETTINGS, PAUSE_ZH, CONTINUE_ZH, WAIT_ZH, USAGE_ZH)
-          Object.assign(en, SETTINGS_EN, PAUSE_EN, CONTINUE_EN, WAIT_EN, USAGE_EN)
+          Object.assign(dict, SETTINGS, PAUSE_ZH, CONTINUE_ZH, WAIT_ZH, USAGE_ZH, TOOLVIEW_ZH)
+          Object.assign(en, SETTINGS_EN, PAUSE_EN, CONTINUE_EN, WAIT_EN, USAGE_EN, TOOLVIEW_EN)
           ctx.effect(() => locale.register('session-utils', 'zh', dict))
           ctx.effect(() => locale.register('session-utils', 'zh-CN', dict))
           ctx.effect(() => locale.register('session-utils', 'en', en))
@@ -1920,6 +2640,39 @@ window.__ModuleLoader__.load({
 
         /** Every control receives this plugin's translator, overriding the slot's own. */
         const withT = (props) => ({ ...props, t })
+
+        // The keyed renderer uses the official DisclosureRow primitive; its
+        // scoped stylesheet is supplied once here because this plain client
+        // bundle has no CSS-module import.
+        ctx.effect(() => {
+          if (typeof document === 'undefined') return undefined
+          const styleId = 'session-utils-toolview-style'
+          const token = String(Date.now()) + '-' + Math.random().toString(36).slice(2)
+          let style = document.getElementById(styleId)
+          if (style === null) {
+            style = document.createElement('style')
+            style.id = styleId
+            document.head.appendChild(style)
+          }
+          style.dataset.owner = token
+          style.textContent = TOOLVIEW_CSS
+          return () => {
+            if (style && style.parentNode && style.dataset.owner === token) style.parentNode.removeChild(style)
+          }
+        }, 'session-utils: toolview styles')
+
+        // A lower priority shadows the built-in recorded-result rows (notably
+        // session_search), so every session-utils tool gets this presentation.
+        ctx.slots.inject('tool.call.toolview', function* () {
+          for (const toolName of TOOLVIEW_NAMES) {
+            const spec = TOOLVIEW_SPECS[toolName]
+            yield ctx.slots.register({
+              name: 'tool.call.toolview',
+              key: toolName,
+              priority: -10
+            }, (props) => h(SessionUtilsToolView, { ...props, spec, t }))
+          }
+        })
 
         /** Register one compact control at the left of the composer tool row. */
         const control = (id, order, Component) => {
@@ -1989,5 +2742,24 @@ window.__ModuleLoader__.load({
         })
       }
     }
+    Object.defineProperty(plugin, '__sessionUtilsToolviewTest', {
+      value: {
+        TOOLVIEW_NAMES,
+        TOOLVIEW_SPECS,
+        TOOLVIEW_ZH,
+        TOOLVIEW_EN,
+        TOOLVIEW_MAX_PREVIEW,
+        toolviewModel,
+        toolviewState,
+        toolviewRawArgs,
+        toolviewRawOutput,
+        toolviewPretty,
+        toolviewFirstLine,
+        toolviewCap,
+        toolviewArgText,
+        toolviewArgValue
+      }
+    })
+    return plugin
   }
 })

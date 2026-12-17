@@ -34,5 +34,8 @@
   （`sessionId` 不适用；结果带 `purpose`）。`sessionUtils.operations()` 含 `session_utils_docs`。
 - 提权：完全权限的会话直接写；把某个会话切到 workspace-write / read-only 后，四种写工具
   每次都会先弹一次审批（`approval=never` 时自动拒绝并报「未获批准」）。
+- ToolView：**刷新页面**后工具调用不再显示通用的「工具调用」行，而是各自的中英双语标题与上下文摘要
+  （如 `搜索会话 · /pattern/ · context`）；点击行可展开格式化输入/输出，执行中/失败时状态与颜色正确；
+  `session_search` 也使用本插件视图；控制台没有 `already has an entry` 等 slot 冲突错误。
 - Client：**刷新页面**后，`conversation.input.left` 的 occupants 里应出现 `session-utils-id-copy`；
   点击它应把当前 Session ID 写入剪贴板并显示「已复制」（悬停可见完整 id）。

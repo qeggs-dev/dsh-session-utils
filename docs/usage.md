@@ -545,6 +545,19 @@ zip 内只有一个 `session.json`：`format: "dsh-session-utils/session-export"
 - 中途某个事件回放失败时，会归档这个不完整的会话并报错；
 - 返回新会话 id、标题与回放的事件数。写操作，默认需要审批。
 
+## 会话中的 ToolView
+
+40 个工具都在 `tool.call.toolview` keyed slot 注册了自定义行（priority `-10`，覆盖内置的 `session_search` 行）。
+标题与摘要跟随宿主语言（zh / zh-CN / en / en-US），图标使用 DSH 官方 primitives；不依赖 Host 的 `presentCall`。
+
+- 折叠时是「官方图标 + 工具标题 · 本次摘要」，例如 `搜索会话 · /needle/i · context`、`移动会话 · session-src → repo-beta`；
+  摘要只取本次调用参数，缺少可选参数时给出简短默认说明。
+- 展开后是格式化 JSON 的 **输入 / 输出** 卡片（超长输出预览保留前 24,000 字符并注明省略数量），
+  同时显示官方 Inspect 按钮（宿主提供时）。错误结果折叠摘要显示首条错误行，输出保留完整错误文本并标红；
+  停止/中断的调用保留业务图标，状态可供读屏识别。
+- 运行前 / 运行中沿用宿主 `DisclosureRow` 的 shimmer、悬停与键盘展开交互；ToolView 的样式与主题 token 随宿主亮暗主题变化。
+- 纯视图逻辑（ToolView 模型、摘要、注册键）由 `tests/toolviews.test.mjs` 同步测试；实际浏览器渲染在安装后刷新页面验证。
+
 ## 客户端：复制会话 ID
 
 `conversation.input.left` 槽位里一个紧凑按钮：点击把当前 Session ID 写入剪贴板，

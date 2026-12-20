@@ -45,6 +45,7 @@ import { createPauseGate } from './pause.js'
 import { boardKeyOf, createWorkspaceTaskBoard } from './workspace-tasks.js'
 import { createWaitHub, attachJobProvider, attachAgentWaitProvider } from './wait-hub.js'
 import { createToolShell } from './tool-shell.js'
+import { createSessionLiveUpdates, openSessionEventStream } from './live-updates.js'
 import { scanInWorkers } from './search-pool.js'
 import { activeScheduleSummaries, movedWorkspaceOrder, pendingInteractionKind, readingFlags, reusableBlankId } from './manager.js'
 import { CONCEPT_SKILLS, INITIAL_PROMPT, conceptSkillIndex } from './concepts.js'
@@ -1667,6 +1668,19 @@ export function apply(ctx, config = {}) {
    */
   const publishedWaits = new Map()
   let waitSequence = 0
+  /** Hub change hooks watching publishedWaits; notified on entry/exit. */
+  const publishedWaitObservers = new Set()
+
+  /** Tell registered hub hooks that the published session-wait list changed. */
+  function notifyPublishedWaits() {
+    for (const listener of [...publishedWaitObservers]) {
+      try {
+        listener()
+      } catch {
+        // A broken observer must not prevent a wait from being published or removed.
+      }
+    }
+  }
 
   /** Publish one blocking wait and return its handle. */
   function publishWait(sessionId, requestedMs) {
@@ -1680,12 +1694,13 @@ export function apply(ctx, config = {}) {
       backgrounded: false
     }
     publishedWaits.set(entry.id, entry)
+    notifyPublishedWaits()
     return entry
   }
 
   /** Stop publishing one wait (it settled, timed out, or was cancelled). */
   function unpublishWait(entry) {
-    publishedWaits.delete(entry.id)
+    if (publishedWaits.delete(entry.id)) notifyPublishedWaits()
   }
 
   /** True when `endWait` was caused by the toolbar button, not the turn. */
@@ -5455,6 +5470,14 @@ export function apply(ctx, config = {}) {
         entry.reason = reason
         entry.controller.abort(reason)
         return true
+      },
+      /** Hub hook: waiting starts/ends reach event-driven toolbars immediately. */
+      subscribe(onChange) {
+        if (typeof onChange !== 'function') return () => {}
+        publishedWaitObservers.add(onChange)
+        return () => {
+          publishedWaitObservers.delete(onChange)
+        }
       }
     }), 'session-utils: publish session waits')
 
@@ -7219,6 +7242,13 @@ export function apply(ctx, config = {}) {
   ctx.provide('waitControl', waitHub)
   attachJobProvider(ctx, waitHub)
   attachAgentWaitProvider(ctx, waitHub)
+  const liveUpdates = createSessionLiveUpdates({
+    pauseGate,
+    waitHub,
+    toolShell,
+    isShellEnabled: () => general.toolShellEnabled === true
+  })
+  ctx.effect(() => () => liveUpdates.dispose())
   ctx.on('agent/pre-step', async (payload, next) => {
     await pauseGate.wait(payload?.agent?.id, payload?.signal)
     return next()
@@ -7396,6 +7426,7 @@ export function apply(ctx, config = {}) {
           return
         }
         applyGeneralSettings(body?.general)
+        liveUpdates.refresh()
         try {
           await persistGeneralSettings()
         } catch (error) {
@@ -7466,6 +7497,26 @@ export function apply(ctx, config = {}) {
         runningTool: id === undefined ? null : (toolShell.activeOf(id) ?? null),
         runningTools: id === undefined ? [] : toolShell.listActive(id),
         waits
+      })
+    })
+
+    route('/session-utils/api/events', (request, response) => {
+      if (request.method !== 'GET') return response.writeHead(405).end()
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request)) return sendSettingsJson(response, 403, { error: 'forbidden' })
+      let id
+      try {
+        id = new URL(request.url ?? '/', 'http://localhost').searchParams.get('session') ?? ''
+      } catch {
+        id = ''
+      }
+      if (id.length === 0) return sendSettingsJson(response, 400, { error: 'session is required' })
+      openSessionEventStream({
+        request,
+        response,
+        sessionId: id,
+        getSnapshot: liveUpdates.snapshot,
+        subscribe: liveUpdates.subscribe
       })
     })
 

@@ -181,7 +181,33 @@ const hubStates = new WeakMap()
  */
 export function createWaitHub() {
   /** Registered providers, keyed by their unique kind. */
-  const state = { providers: new Map(), agentWaitHooked: false }
+  const state = { providers: new Map(), agentWaitHooked: false, listeners: new Set() }
+  /** Unsubscribe functions handed back by provider `subscribe` hooks. */
+  const providerUnsubscribes = new Map()
+
+  /** Notify observers after a wait or provider-state change. */
+  function notify() {
+    for (const listener of [...state.listeners]) {
+      try {
+        listener()
+      } catch {
+        // A broken observer must not stop cancellation or provider cleanup.
+      }
+    }
+  }
+
+  /**
+   * Observe changes to the set of live waits and providers.
+   * @param listener - called after each change.
+   * @returns unsubscribe function.
+   */
+  function subscribe(listener) {
+    if (typeof listener !== 'function') throw new TypeError('waitControl.subscribe: listener must be a function')
+    state.listeners.add(listener)
+    return () => {
+      state.listeners.delete(listener)
+    }
+  }
 
   /**
    * Publish a plugin's cancellable waits.
@@ -206,8 +232,29 @@ export function createWaitHub() {
       throw new Error(`waitControl.register: kind "${provider.kind}" is already registered`)
     }
     state.providers.set(provider.kind, provider)
+    if (typeof provider.subscribe === 'function') {
+      try {
+        const dispose = provider.subscribe(() => notify())
+        if (typeof dispose === 'function') providerUnsubscribes.set(provider.kind, dispose)
+      } catch {
+        // A provider whose change signal fails still lists on demand.
+      }
+    }
+    notify()
     return () => {
-      if (state.providers.get(provider.kind) === provider) state.providers.delete(provider.kind)
+      if (state.providers.get(provider.kind) === provider) {
+        state.providers.delete(provider.kind)
+        const dispose = providerUnsubscribes.get(provider.kind)
+        providerUnsubscribes.delete(provider.kind)
+        if (typeof dispose === 'function') {
+          try {
+            dispose()
+          } catch {
+            // The provider is going away anyway.
+          }
+        }
+        notify()
+      }
     }
   }
 
@@ -279,7 +326,9 @@ export function createWaitHub() {
    * @returns `{ cancelled, cancelledCount, waits }`.
    */
   function cancel(selector, reason) {
-    return cancelByProvider(selector, reasonText(reason))
+    const result = cancelByProvider(selector, reasonText(reason))
+    notify()
+    return result
   }
 
   /**
@@ -319,11 +368,16 @@ export function createWaitHub() {
   }
 
   function background(selector, reason) {
-    return backgroundByProvider(selector, reasonText(reason))
+    const result = backgroundByProvider(selector, reasonText(reason))
+    notify()
+    return result
   }
 
   const hub = {
     register,
+    subscribe,
+    /** Compatibility alias for the original waitControl change hook. */
+    onChange: subscribe,
     active,
     cancel,
     background,
@@ -347,7 +401,33 @@ export function createWaitHub() {
  */
 function setAgentWaitHooked(hub, value) {
   const state = hubStates.get(hub)
-  if (state !== undefined) state.agentWaitHooked = value === true
+  if (state === undefined) return
+  const next = value === true
+  if (state.agentWaitHooked === next) return
+  state.agentWaitHooked = next
+  for (const listener of [...state.listeners]) {
+    try {
+      listener()
+    } catch {
+      // Observability must not break adapter attachment.
+    }
+  }
+}
+
+/**
+ * Notify one hub's subscribers from adapter lifecycle points.
+ * @param hub - hub an adapter attached to.
+ */
+function notifyHub(hub) {
+  const state = hubStates.get(hub)
+  if (state === undefined) return
+  for (const listener of [...state.listeners]) {
+    try {
+      listener()
+    } catch {
+      // Observability must not interrupt a provider's wait lifecycle.
+    }
+  }
 }
 
 /**
@@ -468,6 +548,7 @@ function installJobProvider(ctx, hub) {
       reason: undefined
     }
     waits.set(entry.id, entry)
+    notifyHub(hub)
     try {
       return await previousWait.call(jobs, id, timeoutMs, caller, combineSignals(signal, entry.controller.signal))
     } catch (error) {
@@ -481,6 +562,7 @@ function installJobProvider(ctx, hub) {
       }
     } finally {
       waits.delete(entry.id)
+      notifyHub(hub)
     }
   }
 
@@ -593,10 +675,12 @@ function installAgentWaitProvider(ctx, hub) {
         reason: undefined
       }
       waits.set(entry.id, entry)
+      notifyHub(hub)
       try {
         return await original.call(definition, args, exec)
       } finally {
         waits.delete(entry.id)
+        notifyHub(hub)
       }
     }
     definition.execute = patched

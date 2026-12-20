@@ -141,3 +141,40 @@ test('a released hold ignores a later abort', async () => {
   assert.equal(await parked, true)
   assert.equal(gate.heldCount('session-a'), 0)
 })
+
+test('subscribe announces latch and hold changes once per real change', async () => {
+  const gate = createPauseGate()
+  let events = 0
+  const off = gate.subscribe(() => { events += 1 })
+  // A throwing observer must not block later observers or the gate itself.
+  gate.subscribe(() => { throw new Error('broken observer') })
+
+  gate.pause('session-a')
+  assert.equal(events, 1)
+  gate.pause('session-a')
+  assert.equal(events, 1, 're-pausing is a no-op')
+  const parked = gate.wait('session-a')
+  assert.equal(events, 2)
+  assert.equal(gate.resume('session-a'), 1)
+  await parked
+  assert.equal(events, 3, 'resume announces once when it clears both latch and hold')
+
+  gate.pause('session-b')
+  gate.pause('session-c')
+  assert.equal(events, 5)
+  assert.equal(gate.releaseAll(), 0)
+  assert.equal(events, 6, 'releaseAll announces clearing idle latches')
+
+  gate.pause('session-d')
+  const controller = new AbortController()
+  const aborted = gate.wait('session-d', controller.signal)
+  assert.equal(events, 8)
+  controller.abort()
+  await assert.rejects(aborted, { name: 'AbortError' })
+  assert.equal(events, 9, 'abort removes the hold and announces it')
+
+  off()
+  gate.pause('session-e')
+  gate.resume('session-e')
+  assert.equal(events, 9, 'unsubscribed observers hear nothing')
+})

@@ -128,21 +128,20 @@ window.__ModuleLoader__.load({
     /**
      * Host endpoints behind the four ported composer controls. The gate state
      * and the continue trigger live in this plugin's Host half now, so their
-     * paths moved under `/session-utils/api` and all of them carry the page
-     * token above.
+     * paths moved under `/session-utils/api`. State is pushed over the shared
+     * SSE stream; POST actions carry the page token above.
      */
-    const PAUSE_STATE_URL = '/session-utils/api/pause/state'
     const PAUSE_SET_URL = '/session-utils/api/pause/set'
-    const WAIT_STATE_URL = '/session-utils/api/wait/state'
     const WAIT_CANCEL_URL = '/session-utils/api/wait/cancel'
     const WAIT_BACKGROUND_URL = '/session-utils/api/wait/background'
     const TOOL_BACKGROUND_URL = '/session-utils/api/tool/background'
     const CONTINUE_TRIGGER_URL = '/session-utils/api/continue/trigger'
+    const LIVE_EVENTS_URL = '/session-utils/api/events'
 
     /**
-     * Shared token cache for the composer controls. They poll on their own
-     * cadence, so one cache avoids re-minting the token per control; a 403
-     * clears it exactly as it does for the settings page.
+     * Shared token cache for the composer controls' POST actions. One cache
+     * avoids re-minting the token per control; a 403 clears it exactly as it
+     * does for the settings page. Live state arrives over the SSE feed below.
      */
     const API_TOKEN = { current: '' }
 
@@ -602,6 +601,125 @@ window.__ModuleLoader__.load({
       })
     }
 
+    /* --- Live Session state (event-driven composer controls) ------------- */
+
+    /** One shared EventSource bucket per Session; controls subscribe to it. */
+    const liveSessionFeeds = new Map()
+    /** First reconnect attempt after a fatal EventSource error (ms). */
+    const LIVE_RECONNECT_MIN_MS = 2000
+    /** Cap on reconnect attempts after a fatal EventSource error (ms). */
+    const LIVE_RECONNECT_MAX_MS = 30000
+
+    /**
+     * Open (or reopen) the single SSE feed for one Session bucket.
+     * @param {string} sessionId - Session whose live snapshot is streamed.
+     * @param {object} feed - shared bucket for this Session.
+     */
+    function openLiveFeed(sessionId, feed) {
+      if (feed.closed || typeof EventSource !== 'function') return
+      let source
+      try {
+        source = new EventSource(`${LIVE_EVENTS_URL}?session=${encodeURIComponent(sessionId)}`)
+      } catch {
+        return
+      }
+      feed.source = source
+      source.addEventListener('open', () => {
+        if (feed.source !== source) return
+        feed.failures = 0
+        if (feed.retryTimer !== undefined) {
+          clearTimeout(feed.retryTimer)
+          feed.retryTimer = undefined
+        }
+      })
+      source.addEventListener('state', (event) => {
+        if (feed.closed || feed.source !== source) return
+        let payload
+        try {
+          payload = JSON.parse(event.data)
+        } catch {
+          return
+        }
+        if (payload === null || typeof payload !== 'object') return
+        feed.failures = 0
+        if (feed.retryTimer !== undefined) {
+          clearTimeout(feed.retryTimer)
+          feed.retryTimer = undefined
+        }
+        feed.last = payload
+        for (const listener of [...feed.listeners]) {
+          try {
+            listener(payload)
+          } catch (error) {
+            console.error('[session-utils] live listener', error)
+          }
+        }
+      })
+      source.addEventListener('error', () => {
+        if (feed.closed || feed.source !== source) return
+        // CONNECTING means EventSource is retrying natively. CLOSED is fatal
+        // (for example a failed HTTP response): retry with capped backoff.
+        if (source.readyState !== 2 || feed.retryTimer !== undefined) return
+        const delay = Math.min(LIVE_RECONNECT_MAX_MS, LIVE_RECONNECT_MIN_MS * 2 ** feed.failures)
+        feed.failures += 1
+        feed.retryTimer = setTimeout(() => {
+          feed.retryTimer = undefined
+          if (feed.closed || feed.source !== source) return
+          try {
+            source.close()
+          } catch {
+            // Already closed.
+          }
+          feed.source = null
+          openLiveFeed(sessionId, feed)
+        }, delay)
+      })
+    }
+
+    /**
+     * Subscribe one control to its Session's pushed live state. The first
+     * control opens the EventSource; later controls reuse it, and disposing the
+     * last control closes it. The latest snapshot is replayed to late joiners.
+     * @param {string} sessionId - Session to observe.
+     * @param {(payload: object) => void} listener - receives each snapshot.
+     * @returns {() => void} unsubscribe function.
+     */
+    function subscribeSessionLive(sessionId, listener) {
+      let feed = liveSessionFeeds.get(sessionId)
+      if (feed === undefined) {
+        feed = { listeners: new Set(), source: null, last: null, closed: false, failures: 0, retryTimer: undefined }
+        liveSessionFeeds.set(sessionId, feed)
+        openLiveFeed(sessionId, feed)
+      }
+      feed.listeners.add(listener)
+      if (feed.last !== null) {
+        try {
+          listener(feed.last)
+        } catch (error) {
+          console.error('[session-utils] live listener', error)
+        }
+      }
+      let subscribed = true
+      return () => {
+        if (!subscribed) return
+        subscribed = false
+        feed.listeners.delete(listener)
+        if (feed.listeners.size > 0 || liveSessionFeeds.get(sessionId) !== feed) return
+        feed.closed = true
+        if (feed.retryTimer !== undefined) clearTimeout(feed.retryTimer)
+        feed.retryTimer = undefined
+        if (feed.source !== null) {
+          try {
+            feed.source.close()
+          } catch {
+            // Already closed.
+          }
+        }
+        feed.source = null
+        liveSessionFeeds.delete(sessionId)
+      }
+    }
+
     const TAB_STYLE = (active) => ({
       border: 'none',
       borderBottom: `2px solid ${active ? 'var(--dsw-alias-state-business-primary, #2f5fc4)' : 'transparent'}`,
@@ -1054,8 +1172,6 @@ window.__ModuleLoader__.load({
 
     /* --- Pause switch (from `@local/dsh-agent-stop`) -------------------- */
 
-    /** How often the switch re-reads the Host's gate while a turn runs. */
-    const PAUSE_POLL_MS = 1200
     /** How long a failed flip stays visible before the switch retries cleanly. */
     const PAUSE_FAILURE_MS = 2400
 
@@ -1128,44 +1244,31 @@ window.__ModuleLoader__.load({
       const flipping = React.useRef(false)
       flipping.current = phase === 'busy'
 
-      // Reads are driven by `running`. A gate cannot change while a Session is
-      // idle — no step boundary can park — so an idle switch only needs one
-      // reconciliation read per transition (plus one at mount, which is how a
-      // latched pause survives a page reload). While a turn runs, the switch
-      // syncs at PAUSE_POLL_MS so `held` appears shortly after the boundary.
-      // Clicks refresh state from the Host's own answer, so they never wait for
-      // a poll.
+      // The Host pushes this Session's gate snapshot on connect and whenever
+      // the pause flag or a live hold changes; the shared EventSource replaces
+      // periodic reads. Clicks still apply the Host's POST answer immediately.
       React.useEffect(() => {
         if (sessionId.length === 0) return undefined
         let alive = true
-        let timer
-        const tick = () => {
-          apiGet(`${PAUSE_STATE_URL}?session=${encodeURIComponent(sessionId)}`).then((payload) => {
-            if (!alive) return
-            reachable.current = true
-            setAvailable(true)
-            if (flipping.current) return
-            setGate(() => ({
-              paused: payload?.paused === true,
-              // A hold only exists inside a running turn; an idle latch must not
-              // keep rendering the stale "suspended" state.
-              held: running && Number.isFinite(payload?.held) ? payload.held : 0
-            }))
-          }, () => {
-            if (!alive) return
-            // No Host endpoint (package half not composed): stay invisible
-            // rather than noisy.
-            if (!reachable.current) setAvailable(false)
-          }).then(() => {
-            if (alive && running) timer = setTimeout(tick, PAUSE_POLL_MS)
-          })
-        }
-        tick()
+        // Never flash the previous Session's gate while the new feed connects.
+        reachable.current = false
+        setAvailable(false)
+        setGate({ paused: false, held: 0 })
+        const unsubscribe = subscribeSessionLive(sessionId, (payload) => {
+          if (!alive) return
+          reachable.current = true
+          setAvailable(true)
+          if (flipping.current) return
+          setGate(() => ({
+            paused: payload?.paused === true,
+            held: Number.isFinite(payload?.held) ? Math.max(0, payload.held) : 0
+          }))
+        })
         return () => {
           alive = false
-          clearTimeout(timer)
+          unsubscribe()
         }
-      }, [sessionId, running])
+      }, [sessionId])
 
       if (!available || sessionId.length === 0) return null
       // The switch belongs to a turn that is running. While the Session is idle
@@ -1176,7 +1279,9 @@ window.__ModuleLoader__.load({
 
       const busy = phase === 'busy'
       const failed = phase === 'error'
-      const held = gate.held > 0
+      // A hold only exists inside a running turn; an idle latch must not keep
+      // rendering the stale "suspended" state from the previous turn.
+      const held = running && gate.held > 0
 
       const label = busy
         ? t('pause.busy')
@@ -1456,8 +1561,6 @@ window.__ModuleLoader__.load({
 
     /* --- Interrupt wait (from `@local/dsh-job-wait`) -------------------- */
 
-    /** How often the toolbar checks whether this Session is blocked on a wait. */
-    const WAIT_POLL_MS = 1200
     /** How long a failure stays on the button before it resets. */
     const WAIT_FAILURE_MS = 2400
 
@@ -1536,26 +1639,21 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (sessionId.length === 0) return undefined
         let alive = true
-        let timer
-        const tick = () => {
-          apiGet(`${WAIT_STATE_URL}?session=${encodeURIComponent(sessionId)}`).then((payload) => {
-            if (!alive) return
-            setWaits(Array.isArray(payload?.waits) ? payload.waits : [])
-            setTool(payload?.runningTool ?? null)
-            setShellEnabled(payload?.shellEnabled !== false)
-          }, () => {
-            if (!alive) return
-            // No Host endpoint (package half not composed): stay invisible
-            // rather than noisy.
-            setWaits([])
-          }).then(() => {
-            if (alive) timer = setTimeout(tick, WAIT_POLL_MS)
-          })
-        }
-        tick()
+        // Clear the previous Session's toolbar until its own snapshot arrives.
+        setWaits([])
+        setTool(null)
+        setShellEnabled(true)
+        // The Host pushes this Session's waits and active tool call on connect
+        // and on every change. The shared feed reconnects without polling.
+        const unsubscribe = subscribeSessionLive(sessionId, (payload) => {
+          if (!alive) return
+          setWaits(Array.isArray(payload?.waits) ? payload.waits : [])
+          setTool(payload?.runningTool ?? null)
+          setShellEnabled(payload?.shellEnabled !== false)
+        })
         return () => {
           alive = false
-          clearTimeout(timer)
+          unsubscribe()
         }
       }, [sessionId])
 
@@ -2773,6 +2871,15 @@ window.__ModuleLoader__.load({
         toolviewCap,
         toolviewArgText,
         toolviewArgValue
+      }
+    })
+    Object.defineProperty(plugin, '__sessionUtilsLiveTest', {
+      value: {
+        LIVE_EVENTS_URL,
+        liveSessionFeeds,
+        subscribeSessionLive,
+        LIVE_RECONNECT_MIN_MS,
+        LIVE_RECONNECT_MAX_MS
       }
     })
     return plugin

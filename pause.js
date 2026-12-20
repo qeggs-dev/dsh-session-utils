@@ -65,6 +65,32 @@ export function createPauseGate() {
   const paused = new Set()
   /** Live holds, keyed by Session id, so resume releases exactly those. */
   const holds = new Map()
+  /** Observers told after a pause flag or live hold changes. */
+  const listeners = new Set()
+
+  /** Notify observers after a committed state change. */
+  function notify() {
+    for (const listener of [...listeners]) {
+      try {
+        listener()
+      } catch {
+        // Observability must never interfere with a held step or its release.
+      }
+    }
+  }
+
+  /**
+   * Observe pause state changes (flags and live step-boundary holds).
+   * @param listener - called after each committed change.
+   * @returns unsubscribe function.
+   */
+  function subscribe(listener) {
+    if (typeof listener !== 'function') throw new TypeError('agent-stop: subscribe expects a function')
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+    }
+  }
 
   /**
    * Whether this Session is paused right now.
@@ -93,6 +119,7 @@ export function createPauseGate() {
     requireSessionId(sessionId)
     const changed = !paused.has(sessionId)
     paused.add(sessionId)
+    if (changed) notify()
     return changed
   }
 
@@ -103,8 +130,11 @@ export function createPauseGate() {
    */
   function resume(sessionId) {
     requireSessionId(sessionId)
+    const wasPaused = paused.has(sessionId)
     paused.delete(sessionId)
-    return releaseHolds(sessionId)
+    const released = releaseHolds(sessionId)
+    if (wasPaused && released === 0) notify()
+    return released
   }
 
   /**
@@ -118,6 +148,7 @@ export function createPauseGate() {
     holds.delete(sessionId)
     const entries = [...set]
     for (const entry of entries) entry.release()
+    notify()
     return entries.length
   }
 
@@ -128,11 +159,14 @@ export function createPauseGate() {
    */
   function releaseAll() {
     let released = 0
+    let wasPaused = false
     for (const sessionId of [...paused]) {
+      wasPaused = true
       paused.delete(sessionId)
       released += releaseHolds(sessionId)
     }
     for (const sessionId of [...holds.keys()]) released += releaseHolds(sessionId)
+    if (wasPaused && released === 0) notify()
     return released
   }
 
@@ -154,20 +188,22 @@ export function createPauseGate() {
     return new Promise((resolve, reject) => {
       let settled = false
 
-      const detach = () => {
+      const detach = (announce = true) => {
         const set = holds.get(sessionId)
+        let removed = false
         if (set !== undefined) {
-          set.delete(entry)
+          removed = set.delete(entry)
           if (set.size === 0) holds.delete(sessionId)
         }
         signal?.removeEventListener?.('abort', onAbort)
+        if (announce && removed) notify()
       }
 
       const entry = {
         release() {
           if (settled) return
           settled = true
-          detach()
+          detach(false)
           resolve(true)
         }
       }
@@ -185,11 +221,13 @@ export function createPauseGate() {
         holds.set(sessionId, set)
       }
       set.add(entry)
+      notify()
       signal?.addEventListener?.('abort', onAbort, { once: true })
     })
   }
 
   return {
+    subscribe,
     isPaused,
     heldCount,
     pause,

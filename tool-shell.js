@@ -29,6 +29,32 @@ let sequence = 0
 export function createToolShell({ isEnabled, deliver, now }) {
   /** callId -> entry, while the body is parked or running unbackgrounded. */
   const active = new Map()
+  /** Observers told when the set of active tool calls changes. */
+  const listeners = new Set()
+
+  /** Notify observers after a committed active-set change. */
+  function notify() {
+    for (const listener of [...listeners]) {
+      try {
+        listener()
+      } catch {
+        // Observability must not alter a tool's result or detach path.
+      }
+    }
+  }
+
+  /**
+   * Observe changes to the active tool-call set.
+   * @param listener - called after each change.
+   * @returns unsubscribe function.
+   */
+  function subscribe(listener) {
+    if (typeof listener !== 'function') throw new TypeError('toolShell.subscribe expects a function')
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+    }
+  }
 
   /** One task summary for the toolbar. */
   function view(entry) {
@@ -122,6 +148,7 @@ export function createToolShell({ isEnabled, deliver, now }) {
     }
     const backgroundSignal = new Promise((resolve) => { entry.signalBackground = resolve })
     active.set(entry.callId, entry)
+    notify()
     let body
     try {
       // The pipeline freezes the execution object when the synthetic result commits.
@@ -141,6 +168,7 @@ export function createToolShell({ isEnabled, deliver, now }) {
       body = Promise.resolve(next())
     } catch (error) {
       active.delete(entry.callId)
+      notify()
       throw error
     }
     const winner = await Promise.race([
@@ -148,6 +176,7 @@ export function createToolShell({ isEnabled, deliver, now }) {
       backgroundSignal.then(() => ({ kind: 'background' }))
     ])
     active.delete(entry.callId)
+    notify()
     if (winner.kind !== 'background') {
       if (winner.kind === 'failed') throw winner.error
       return winner.value
@@ -196,5 +225,5 @@ export function createToolShell({ isEnabled, deliver, now }) {
     return root ?? any
   }
 
-  return { run, requestBackground, activeOf, listActive }
+  return { subscribe, run, requestBackground, activeOf, listActive }
 }

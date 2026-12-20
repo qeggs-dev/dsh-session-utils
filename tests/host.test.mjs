@@ -7,7 +7,9 @@
  */
 
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { Readable } from 'node:stream'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -40,6 +42,7 @@ function sampleEvents(id = 'session-source') {
  */
 function harness(options = {}) {
   const config = { wakeGraceMs: 0, ...(options.config ?? {}) }
+  const webRoutes = new Map()
   const waitProviders = new Map()
   const waitControl = options.waitControl === undefined ? undefined : {
     active: options.waitControl.active ?? (() => []),
@@ -495,6 +498,19 @@ function harness(options = {}) {
       }
     }
   }
+  if (options.webServer === true) {
+    state.services.webServer = {
+      getOrigin() {
+        return 'http://127.0.0.1:5474'
+      },
+      register(route) {
+        webRoutes.set(route.path, route)
+        return () => {
+          if (webRoutes.get(route.path) === route) webRoutes.delete(route.path)
+        }
+      }
+    }
+  }
 
   /** DSH agent names omit the root's `lead` prefix in catalog paths. */
   function normalizeAgentPath(path) {
@@ -556,7 +572,7 @@ function harness(options = {}) {
     listener({ id: sessionId }, event)
   }
 
-  return { ctx, tools, exec, state, workspaces, addSession, emitSession, setAgentStatus, agentFor, waitProviders }
+  return { ctx, tools, exec, state, workspaces, webRoutes, addSession, emitSession, setAgentStatus, agentFor, waitProviders }
 }
 
 test('plugin identity', () => {
@@ -1884,9 +1900,14 @@ test('session_cancel_wait refuses self and asks a confined caller first', async 
 
 test('session_wait publishes itself so the toolbar button can end it', async () => {
   const h = harness({ waitControl: { active: () => [], cancel: () => 0 } })
+  const provider0 = h.waitProviders.get('session-wait')
+  assert.ok(provider0, 'the session-wait provider is registered before creating a wait')
+  const waitCounts = []
+  const offWait = provider0.subscribe(() => waitCounts.push(provider0.list().length))
   h.state.agents.set('session-source', h.agentFor('session-source', 'running'))
   const pending = h.tools.get('session_wait').execute({ description: 'test', session_id: 'session-source', timeout_ms: 5000 }, h.exec)
   await new Promise((resolve) => setTimeout(resolve, 60))
+  assert.deepEqual(waitCounts, [1], 'publishing a session wait fires the hub change signal')
 
   const provider = h.waitProviders.get('session-wait')
   assert.ok(provider, 'the session-wait provider must be registered with waitControl')
@@ -1901,6 +1922,8 @@ test('session_wait publishes itself so the toolbar button can end it', async () 
   assert.deepEqual(result.messages, [])
   assert.equal(result.cancelReason, 'user clicked the button')
   assert.equal(provider.list().length, 0, 'a settled wait is unpublished')
+  assert.deepEqual(waitCounts, [1, 0], 'unpublishing a session wait fires the hub change signal')
+  offWait()
 })
 
 test('session_wait is not published when waitControl is absent', async () => {
@@ -3327,4 +3350,222 @@ test('session_utils_docs still serves the static prompt and index without a skil
   assert.equal(result.ok, true)
   assert.equal(result.initialPrompt, INITIAL_PROMPT)
   assert.deepEqual(result.skills, conceptSkillIndex())
+})
+
+/** ServerResponse-like recorder for the Host route tests. */
+class FakeHttpResponse extends EventEmitter {
+  constructor() {
+    super()
+    this.status = undefined
+    this.headers = undefined
+    this.chunks = []
+    this.payload = ''
+    this.writableEnded = false
+    this.flushed = false
+    this.finished = new Promise((resolve) => { this.resolveFinished = resolve })
+  }
+  writeHead(status, headers) {
+    this.status = status
+    this.headers = headers
+    return this
+  }
+  flushHeaders() {
+    this.flushed = true
+  }
+  write(chunk) {
+    this.chunks.push(String(chunk))
+    return true
+  }
+  end(payload) {
+    if (payload !== undefined) this.payload += String(payload)
+    this.writableEnded = true
+    this.resolveFinished()
+    this.emit('finish')
+    this.emit('close')
+  }
+}
+
+/** Invoke one registered Host route against the in-memory request/response. */
+async function callApi(h, path, options = {}) {
+  const route = h.webRoutes.get(path)
+  assert.ok(route, `expected route ${path} to be registered`)
+  const headers = options.headers ?? {}
+  const method = options.method ?? 'GET'
+  const url = options.url ?? path
+  const request = options.body === undefined
+    ? { method, url, headers }
+    : Object.assign(Readable.from([Buffer.from(options.body)]), { method, url, headers })
+  const response = new FakeHttpResponse()
+  await route.handler(request, response)
+  if (options.wait !== false) await response.finished
+  return response
+}
+
+/** Read every state event already written to a fake SSE response. */
+function sseStates(response) {
+  return response.chunks
+    .filter((chunk) => chunk.startsWith('event: state\ndata: '))
+    .map((chunk) => JSON.parse(chunk.slice('event: state\ndata: '.length).trim()))
+}
+
+/** Flush pending async route handlers and queued SSE microtasks. */
+async function settleTurn() {
+  await new Promise((resolve) => setImmediate(resolve))
+}
+
+test('the Host SSE route pushes pause, wait and active-tool changes for one Session', async () => {
+  const h = harness({ webServer: true })
+  const eventsPath = '/session-utils/api/events'
+  assert.equal(h.webRoutes.has(eventsPath), true)
+
+  // Method, missing-session and Origin guards match the other GET routes.
+  let res = await callApi(h, eventsPath, { method: 'POST', url: eventsPath })
+  assert.equal(res.status, 405)
+  res = await callApi(h, eventsPath)
+  assert.equal(res.status, 400)
+  assert.match(res.payload, /session is required/)
+  res = await callApi(h, eventsPath, {
+    url: `${eventsPath}?session=${SELF_ID}`,
+    headers: { origin: 'http://evil.example' }
+  })
+  assert.equal(res.status, 403)
+
+  const tokenRes = await callApi(h, '/session-utils/api/token')
+  assert.equal(tokenRes.status, 200)
+  const token = JSON.parse(tokenRes.payload).token
+  const post = (body) => ({
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-dsh-session-utils': token },
+    body: JSON.stringify(body)
+  })
+
+  const stream = await callApi(h, eventsPath, {
+    url: `${eventsPath}?session=${SELF_ID}`,
+    wait: false
+  })
+  assert.equal(stream.status, 200)
+  assert.match(stream.headers['content-type'], /^text\/event-stream/)
+  assert.match(stream.headers['cache-control'], /no-cache/)
+  assert.equal(stream.headers['x-accel-buffering'], 'no')
+  assert.equal(stream.flushed, true)
+  assert.equal(stream.chunks[0], 'retry: 3000\n\n')
+  let events = sseStates(stream)
+  assert.equal(events.length, 1)
+  assert.equal(events[0].sessionId, SELF_ID)
+  assert.equal(events[0].paused, false)
+  assert.equal(events[0].held, 0)
+  assert.deepEqual(events[0].waits, [])
+  assert.equal(events[0].runningTool, null)
+  assert.equal(events[0].shellEnabled, true)
+
+  // Flipping the pause latch pushes a fresh snapshot without a client read.
+  res = await callApi(h, '/session-utils/api/pause/set', post({ sessionId: SELF_ID, paused: true }))
+  assert.equal(res.status, 200)
+  await settleTurn()
+  events = sseStates(stream)
+  assert.equal(events.length, 2)
+  assert.equal(events.at(-1).paused, true)
+  assert.equal(events.at(-1).held, 0)
+
+  // A parked pre-step hold changes heldCount and reaches the same stream.
+  const gate = h.state.services.agentStop
+  const parked = gate.wait(SELF_ID)
+  await settleTurn()
+  events = sseStates(stream)
+  assert.equal(events.at(-1).paused, true)
+  assert.equal(events.at(-1).held, 1)
+
+  // Resuming releases the parked step and pushes the cleared latch/hold.
+  res = await callApi(h, '/session-utils/api/pause/set', post({ sessionId: SELF_ID, paused: false }))
+  assert.equal(res.status, 200)
+  await settleTurn()
+  assert.equal(await parked, true)
+  events = sseStates(stream)
+  assert.equal(events.at(-1).paused, false)
+  assert.equal(events.at(-1).held, 0)
+
+  // A change belonging to another Session leaves this stream untouched.
+  let count = events.length
+  gate.pause('session-elsewhere')
+  await settleTurn()
+  assert.equal(sseStates(stream).length, count)
+  gate.resume('session-elsewhere')
+
+  // The tool-shell listener reports active calls before and after completion.
+  const runTool = h.state.listeners.get('tools/execute')
+  assert.equal(typeof runTool, 'function')
+  let releaseTool
+  const toolBody = new Promise((resolve) => { releaseTool = resolve })
+  const running = runTool({
+    agent: { id: SELF_ID, session: { id: SELF_ID } },
+    callId: 'call-live',
+    name: 'demo_tool',
+    signal: new AbortController().signal
+  }, () => toolBody)
+  await settleTurn()
+  events = sseStates(stream)
+  assert.equal(events.at(-1).runningTool.callId, 'call-live')
+  assert.equal(events.at(-1).runningTool.toolName, 'demo_tool')
+  releaseTool({ content: [{ type: 'text', text: 'done' }] })
+  assert.deepEqual(await running, { content: [{ type: 'text', text: 'done' }] })
+  await settleTurn()
+  events = sseStates(stream)
+  assert.equal(events.at(-1).runningTool, null)
+
+  // A wait provider's live record appears through the wait hub and clears
+  // through the toolbar's existing cancel POST route.
+  const waitControl = h.state.services.waitControl
+  const records = []
+  let providerChanged
+  let providerDisposed = false
+  const unregister = waitControl.register({
+    kind: 'demo',
+    list: () => records,
+    cancel: (id) => {
+      const index = records.findIndex((entry) => entry.id === id)
+      if (index < 0) return false
+      records.splice(index, 1)
+      return true
+    },
+    background: () => false,
+    subscribe(onChange) {
+      providerChanged = onChange
+      return () => {
+        providerDisposed = true
+        providerChanged = undefined
+      }
+    }
+  })
+  await settleTurn()
+  events = sseStates(stream)
+  assert.ok(events.at(-1).providers.includes('demo'))
+  records.push({ id: 'wait-live', sessionId: SELF_ID, requestedMs: 1000, elapsedMs: 4, remainingMs: 996 })
+  providerChanged()
+  await settleTurn()
+  events = sseStates(stream)
+  assert.deepEqual(events.at(-1).waits.map((entry) => entry.id), ['wait-live'])
+  res = await callApi(h, '/session-utils/api/wait/cancel', post({ sessionId: SELF_ID }))
+  assert.equal(res.status, 200)
+  await settleTurn()
+  events = sseStates(stream)
+  assert.deepEqual(events.at(-1).waits, [])
+  unregister()
+  assert.equal(providerDisposed, true, 'the provider change hook is disposed with its registration')
+  await settleTurn()
+  assert.equal(sseStates(stream).at(-1).providers.includes('demo'), false)
+
+  // The generic tool-shell setting is pushed by the settings route too.
+  res = await callApi(h, '/session-utils/api/general', post({ general: { toolShellEnabled: false } }))
+  assert.equal(res.status, 200)
+  await settleTurn()
+  events = sseStates(stream)
+  assert.equal(events.at(-1).shellEnabled, false)
+
+  // Closing the response stops pushes; the old stream writes nothing more.
+  stream.emit('close')
+  const frozen = stream.chunks.length
+  gate.pause(SELF_ID)
+  await settleTurn()
+  assert.equal(stream.chunks.length, frozen)
+  gate.releaseAll()
 })

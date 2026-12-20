@@ -576,6 +576,7 @@ zip 内只有一个 `session.json`：`format: "dsh-session-utils/session-export"
 - PTC 模式优先把**最外层**的 `run_code` 转后台，因此整段代码会继续在后台运行，最终输出稍后作为消息送达。
 - 在 PTC 程序内部主动等待某个子工具时，如果把它转后台，程序收到的是 `ToolCallError`；请用 `.catch()` 接住，否则 PTC 会把它当成未处理拒绝终止程序。
 - 设置 → 通用 → `toolShellEnabled` 关闭该中间层后，所有工具恢复普通同步调用，工具栏不再出现「转后台」。
+- 暂停开关与等待/转后台按钮的状态由 Host 推送，不再周期读取：每个 Session 在客户端共享一个 `EventSource`，订阅 `/session-utils/api/events?session=<id>`；连接建立即收到首帧快照，之后仅在暂停标志、step 边界 hold、活动等待、活动工具或 `toolShellEnabled` 真正变化时收到新快照（同步多次变更合并、相同快照去重）。心跳仅为空闲连接每 25 秒一行注释；断线由 `EventSource` 原生重连，致命 HTTP 错误以 2 秒起指数退避重连（封顶 30 秒）；最后一个控件卸载时关闭连接并清理退避定时器。原有的 `/api/pause/state`、`/api/wait/state` GET 路由保留作兼容与诊断，但客户端控件不再调用。
 
 ## session_approval_pass
 

@@ -39,3 +39,4 @@
   `session_search` 也使用本插件视图；控制台没有 `already has an entry` 等 slot 冲突错误。
 - Client：**刷新页面**后，`conversation.input.left` 的 occupants 里应出现 `session-utils-id-copy`；
   点击它应把当前 Session ID 写入剪贴板并显示「已复制」（悬停可见完整 id）。
+- 事件驱动工具栏：打开 DevTools 的 Network 后，当前会话只建立一条 `/session-utils/api/events?session=...` 长连接，**没有**每 1.2 秒重复的 `pause/state` / `wait/state` 请求；暂停/恢复、工具执行/结束与等待出现/取消都会在界面上随 SSE `state` 事件即时更新；切换或关闭会话后旧连接被关闭（无残留心跳）。

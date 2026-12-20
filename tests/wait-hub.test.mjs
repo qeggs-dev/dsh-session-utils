@@ -564,3 +564,90 @@ test('background detaches matching waits and falls back to cancel', () => {
   assert.deepEqual(fallbackCalls, [{ id: 'j1', reason: 'move' }])
   assert.deepEqual(hub.background({ id: 'missing' }, 'x'), { backgrounded: false, backgroundedCount: 0, waits: [] })
 })
+
+test('subscribe reports provider registration, cancel/background and unregister', () => {
+  const hub = createWaitHub()
+  let events = 0
+  const off = hub.subscribe(() => { events += 1 })
+  hub.subscribe(() => { throw new Error('broken observer') })
+  const active = [{ id: 'w1', sessionId: 'session-a' }]
+  const unregister = hub.register({
+    kind: 'demo',
+    list: () => active,
+    cancel: () => true,
+    background: () => false
+  })
+  assert.equal(events, 1)
+  hub.cancel({ id: 'w1' }, 'stop')
+  assert.equal(events, 2)
+  hub.background({ id: 'w1' }, 'later')
+  assert.equal(events, 3)
+  unregister()
+  assert.equal(events, 4)
+  unregister()
+  assert.equal(events, 4, 'unregistering twice is a no-op')
+  off()
+  hub.register({ kind: 'quiet', list: () => [], cancel: () => false })
+  assert.equal(events, 4, 'unsubscribed observers hear nothing')
+})
+
+test('job adapter wait records announce entering and leaving the hub', async () => {
+  const hub = createWaitHub()
+  const events = []
+  hub.subscribe(() => events.push(hub.active().length))
+  const jobs = {
+    async wait(id, timeoutMs, caller, signal) {
+      return new Promise((resolve, reject) => {
+        signal?.addEventListener?.('abort', () => reject(new Error('job wait aborted')), { once: true })
+      })
+    },
+    get(id) {
+      return { id, status: 'running' }
+    }
+  }
+  const detach = attachJobProvider({ jobs }, hub)
+  const parked = jobs.wait('job-1', 60_000, 'session-a')
+  assert.deepEqual(events, [0, 1], 'registration then wait entry')
+  hub.cancel({ jobId: 'job-1' }, 'stop it')
+  await parked
+  assert.equal(events.at(-1), 0, 'the settled wait leaves the hub')
+  detach()
+  assert.equal(events.at(-1), 0)
+})
+
+test('provider.subscribe hooks feed the hub and are disposed with the registration', () => {
+  const hub = createWaitHub()
+  const events = []
+  let onChange
+  let disposed = 0
+  hub.subscribe(() => events.push(hub.active().map((entry) => entry.id)))
+  assert.equal(typeof hub.onChange, 'function', 'the original change-hook API stays available')
+  const records = []
+  const unregister = hub.register({
+    kind: 'sleep',
+    list: () => records,
+    cancel: () => true,
+    subscribe(callback) {
+      onChange = callback
+      return () => {
+        disposed += 1
+        onChange = undefined
+      }
+    }
+  })
+  assert.equal(events.length, 1)
+  records.push({ id: 'sleep-1', sessionId: 'session-a' })
+  onChange()
+  assert.deepEqual(events.at(-1), ['sleep-1'])
+  unregister()
+  assert.equal(disposed, 1)
+  assert.equal(onChange, undefined)
+  assert.deepEqual(events.at(-1), [])
+  unregister()
+  assert.equal(disposed, 1, 'double unregister disposes once')
+
+  // A provider whose subscribe hook throws still registers and lists on demand.
+  const other = createWaitHub()
+  other.register({ kind: 'broken-signal', list: () => [], cancel: () => true, subscribe() { throw new Error('no signal') } })
+  assert.deepEqual(other.providers, ['broken-signal'])
+})

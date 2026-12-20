@@ -109,3 +109,41 @@ test('PTC-style nested calls background the outer root call, not the inner tool'
   inner.resolve({ content: [] })
   await runInner
 })
+
+test('subscribe announces active calls entering and leaving, and unsubscribes', async () => {
+  const { shell } = makeShell()
+  const seen = []
+  const off = shell.subscribe(() => seen.push(shell.listActive('session-a').map((entry) => entry.callId)))
+  // A throwing observer must not alter the tool result.
+  shell.subscribe(() => { throw new Error('broken observer') })
+
+  const body = deferred()
+  const pending = shell.run({ agent: { session: { id: 'session-a' } }, callId: 'a', name: 'demo' }, () => body.promise)
+  assert.deepEqual(seen, [['a']])
+  body.resolve({ content: [{ type: 'text', text: 'ok' }] })
+  assert.deepEqual(await pending, { content: [{ type: 'text', text: 'ok' }] })
+  assert.deepEqual(seen.at(-1), [])
+
+  const detached = deferred()
+  const running = shell.run({ agent: { session: { id: 'session-a' } }, callId: 'b', name: 'demo' }, () => detached.promise)
+  assert.equal(shell.requestBackground('session-a').found, true)
+  await running
+  assert.deepEqual(seen.at(-1), [], 'a detached call leaves the active set')
+  detached.resolve({ content: [] })
+
+  // Disabled calls are transparent and do not announce an active entry.
+  const count = seen.length
+  const disabled = makeShell({ isEnabled: () => false })
+  let disabledEvents = 0
+  disabled.shell.subscribe(() => { disabledEvents += 1 })
+  await disabled.shell.run({ agent: { session: { id: 'session-a' } }, callId: 'c', name: 'demo' }, async () => ({ content: [] }))
+  assert.equal(disabledEvents, 0)
+  assert.equal(seen.length, count)
+
+  off()
+  const later = deferred()
+  const quiet = shell.run({ agent: { session: { id: 'session-a' } }, callId: 'd', name: 'demo' }, () => later.promise)
+  later.resolve({ content: [] })
+  await quiet
+  assert.equal(seen.length, count, 'unsubscribed observers hear nothing after setup change')
+})

@@ -7,7 +7,7 @@
 <p>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2f5fc4?style=flat-square"></a>
   <a href="https://github.com/qeggs-dev/dsh-session-utils"><img alt="DSH plugin" src="https://img.shields.io/badge/DSH-plugin-2f5fc4?style=flat-square"></a>
-  <img alt="Version" src="https://img.shields.io/badge/version-0.21.0-informational?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.21.1-informational?style=flat-square">
   <img alt="Tools" src="https://img.shields.io/badge/tools-41-2f5fc4?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/qeggs-dev/dsh-session-utils?style=flat-square">
   <img alt="Issues" src="https://img.shields.io/github/issues/qeggs-dev/dsh-session-utils?style=flat-square">
@@ -23,7 +23,7 @@
 
 - **工作区与会话**：`workspace_list`、`workspace_create` / `workspace_rename` / `workspace_delete` / `workspace_move`（新版管理器的工作区生命周期与排序）、`session_list`（支持 offset；对齐置顶优先排序与默认可见性，并带 unread / failed / pendingInteraction / schedules 行状态）、`session_active`、`session_exists`、`session_info`、`session_mark`（已读/未读提醒，与侧栏共享）
 - **新建与整理**：`session_create`（可 `reuse_blank: true` 复用可用的空白会话，也可按父会话派生子代理）、`session_set_info`（改标题/模型/推理强度/preset）、`session_fork`、`session_archive`（可选 `stop_activity` 停止并归档）、`session_unarchive`、`session_pin`（置顶/取消置顶）、`workspace_archive_sessions`（按工作区归档全部未归档会话）、`session_move`
-- **推理等级**：`session_reasoning_effort` 可读取或修改任意会话当前模型的推理等级（`session_id` 必填，`effort` 省略读取、传入设置）；按目标模型目录枚举校验，只写目标会话的持久模型选择，不改全局默认；用于替代 `@local/dsh-model-reasoning-effort` 的 `reasoning_effort`
+- **推理等级**：`session_reasoning_effort` 可读取或修改任意会话当前模型的推理等级（`session_id` 必填，`effort` 省略读取、传入设置）；按目标模型目录枚举校验，只写目标会话的持久模型选择，不改全局默认；用于替代 `@local/dsh-model-reasoning-effort` 的 `reasoning_effort`。对应 ToolView 在设置完成后显示「修改前 → 修改后」等级（如 `high → max`）
 - **协作**：`session_send`、`session_wait`、`session_stop`、`session_cancel`、`session_cancel_sleep`、`session_cancel_wait`、`session_approval_pass`、`session_access`（修改目标会话权限）
 - **检索与子代理**：`session_search`（8 种搜索范围）、`session_subagent_list`
 - **备份与迁移**：`session_export`（打包成 zip）、`session_import`（从 zip 还原成新会话）

@@ -184,6 +184,57 @@ test('summaries use each call\'s concrete arguments', async () => {
   assert.match(summarize('session_search', { pattern: 'x'.repeat(80) }), /…/)
 })
 
+test('session_reasoning_effort shows previous → new once a settled result is available', async () => {
+  const plugin = await loadClientPlugin()
+  const api = plugin.__sessionUtilsToolviewTest
+  const tZh = (key) => api.TOOLVIEW_ZH[key] ?? key
+  const spec = api.TOOLVIEW_SPECS.session_reasoning_effort
+  const fields = { session_id: 'session-target', effort: 'max' }
+  const output = {
+    ok: true,
+    action: 'set',
+    sessionId: 'session-target',
+    currentEffort: 'max',
+    previousEffort: 'high',
+    changed: true
+  }
+
+  const running = api.toolviewModel(startBlock('session_reasoning_effort', fields), spec, tZh)
+  assert.equal(running.summaryText, 'session-target · → max')
+
+  const settled = api.toolviewModel(resultBlock('session_reasoning_effort', fields, output), spec, tZh)
+  assert.equal(settled.summaryText, 'session-target · high → max')
+
+  const liveShape = api.toolviewModel({
+    kind: 'tool-result', seq: 1, time: 1, callId: 'c', name: 'session_reasoning_effort',
+    content: [{ type: 'text', text: JSON.stringify(output) }],
+    args: argsOf(fields), call: { name: 'session_reasoning_effort', argsRaw: JSON.stringify(fields) },
+    isError: false, subCalls: []
+  }, spec, tZh)
+  assert.equal(liveShape.summaryText, 'session-target · high → max')
+
+  const unchanged = api.toolviewModel(resultBlock('session_reasoning_effort', { session_id: 'session-target', effort: 'high' }, {
+    ...output, currentEffort: 'high', previousEffort: 'high', changed: false
+  }), spec, tZh)
+  assert.equal(unchanged.summaryText, 'session-target · high → high')
+
+  for (const fallback of [
+    resultBlock('session_reasoning_effort', fields, { ...output, previousEffort: null }),
+    resultBlock('session_reasoning_effort', fields, { ...output, previousEffort: '   ' }),
+    resultBlock('session_reasoning_effort', fields, 'not json'),
+    resultBlock('session_reasoning_effort', fields, { ...output, ok: false }),
+    resultBlock('session_reasoning_effort', fields, { ...output, action: 'get' })
+  ]) {
+    const model = api.toolviewModel(fallback, spec, tZh)
+    assert.equal(model.summaryText, 'session-target · → max')
+  }
+
+  const read = api.toolviewModel(resultBlock('session_reasoning_effort', { session_id: 'session-target' }, {
+    ...output, action: 'get', currentEffort: 'high', previousEffort: 'high', changed: false
+  }), spec, tZh)
+  assert.equal(read.summaryText, 'session-target · ' + api.TOOLVIEW_ZH['tv.readReasoning'])
+})
+
 test('lifecycle state, error summary, and pretty I/O stay in the pure model', async () => {
   const plugin = await loadClientPlugin()
   const api = plugin.__sessionUtilsToolviewTest

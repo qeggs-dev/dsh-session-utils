@@ -2357,11 +2357,20 @@ window.__ModuleLoader__.load({
       },
       session_reasoning_effort: {
         icon: 'IconSlidersTwoOutlineRegular',
-        summary(args, t) {
+        summary(args, t, block) {
+          const target = toolviewShort(toolviewRef(args), 32)
           const effort = toolviewArgText(args, 'effort')
+          if (!effort) return toolviewJoin(target, t('tv.readReasoning'))
+          const result = toolviewResultObject(block)
+          const previous = result && result.ok === true && result.action === 'set' &&
+            typeof result.previousEffort === 'string' && result.previousEffort.trim() !== ''
+            ? result.previousEffort.trim()
+            : undefined
           return toolviewJoin(
-            toolviewShort(toolviewRef(args), 32),
-            effort ? '→ ' + toolviewShort(effort, 24) : t('tv.readReasoning')
+            target,
+            previous
+              ? toolviewShort(previous, 24) + ' → ' + toolviewShort(effort, 24)
+              : '→ ' + toolviewShort(effort, 24)
           )
         }
       },
@@ -2564,6 +2573,19 @@ window.__ModuleLoader__.load({
       return text.length > 0 ? text : null
     }
 
+    /** Parse a settled result as a plain object so summaries can use its fields. */
+    function toolviewResultObject(block) {
+      if (!toolviewIsResult(block)) return null
+      const raw = toolviewRawOutput(block)
+      if (typeof raw !== 'string') return null
+      try {
+        const parsed = JSON.parse(raw)
+        return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+      } catch {
+        return null
+      }
+    }
+
     function toolviewPretty(raw) {
       if (typeof raw !== 'string') return ''
       try {
@@ -2593,7 +2615,7 @@ window.__ModuleLoader__.load({
       const state = toolviewState(block)
       let summary = ''
       try {
-        summary = spec && typeof spec.summary === 'function' ? spec.summary(block && block.args, tr) || '' : ''
+        summary = spec && typeof spec.summary === 'function' ? spec.summary(block && block.args, tr, block) || '' : ''
       } catch {
         summary = ''
       }

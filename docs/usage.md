@@ -150,6 +150,8 @@ Host `sessionStatus` 的内存状态：`action: "read" | "unread"` 必填，`thr
 - 当前生效值已等于请求值（包括模型默认值）时返回 `changed: false` 且不写日志；只有真正变更且非完全权限时才请求一次审批。
 - 远程命名空间通过 provider 操作 `reasoningEffort(args, exec)` 派发。
 
+ToolView：设置调用完成后，行摘要从结果读取 `previousEffort`，在箭头两侧显示修改前后的等级（如 `high → max`，同值设置显示 `high → high`）；结果到达前的运行中状态只显示 `→ max`，没有有效 `previousEffort` 时也回退到该形式。读取调用仍显示「读取当前等级」。
+
 ## session_exists
 
 只读。参数 `session_id`。判定顺序：`inspectTarget()` 先在会话已加载时读内存快照，否则用

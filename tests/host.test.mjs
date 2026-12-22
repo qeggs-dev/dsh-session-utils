@@ -55,6 +55,7 @@ function harness(options = {}) {
   const state = {
     calls: [],
     persisted: [],
+    modelSelections: new Map(),
     archived: new Set(options.archived ?? []),
     pinned: [...(options.pinned ?? [])],
     summaries: new Map(),
@@ -206,6 +207,23 @@ function harness(options = {}) {
         const listener = state.listeners.get('api-session/status')
         if (listener !== undefined) listener(id, false)
       },
+      model: {
+        current() {
+          const chosen = state.modelSelections.get(id)
+          return chosen === undefined ? undefined : { ...chosen }
+        },
+        select(selection) {
+          const previous = state.modelSelections.get(id)
+          const next = { ...selection }
+          state.modelSelections.set(id, next)
+          state.calls.push({
+            kind: 'modelSelect',
+            id,
+            selection: next,
+            ...(previous === undefined ? {} : { previous: { ...previous } })
+          })
+        }
+      },
       followup(message) {
         state.delivered.push({ id, mode: 'queue', message })
       },
@@ -324,6 +342,26 @@ function harness(options = {}) {
     llm: {
       listProviders() {
         return state.providers
+      },
+      resolveModelInfo(provider, model) {
+        if (options.modelInfo !== undefined) {
+          return Promise.resolve(typeof options.modelInfo === 'function' ? options.modelInfo(provider, model) : options.modelInfo)
+        }
+        return Promise.resolve({
+          provider,
+          id: model,
+          name: model,
+          reasoning: {
+            efforts: [
+              { id: 'off', name: 'Off' },
+              { id: 'low', name: 'Low' },
+              { id: 'medium', name: 'Medium' },
+              { id: 'high', name: 'High' },
+              { id: 'max', name: 'Max', description: 'Hardest tasks.' }
+            ],
+            defaultEffort: 'high'
+          }
+        })
       },
       async resolveCallConfig(config) {
         state.calls.push({ kind: 'resolveCallConfig', config })
@@ -2097,7 +2135,7 @@ test('the built-in local provider is registered with every operation', async () 
   const local = registry.get('local')
   assert.equal(local.title, 'This machine')
   assert.equal(typeof local.provider.resolve, 'function')
-  for (const operation of ['exists', 'info', 'list', 'subagents', 'search', 'active', 'stop', 'cancel', 'create', 'setInfo', 'send', 'wait', 'fork', 'archive', 'unarchive', 'pin', 'move', 'cancelSleep', 'cancelWait', 'access']) {
+  for (const operation of ['exists', 'info', 'list', 'subagents', 'search', 'active', 'stop', 'cancel', 'create', 'setInfo', 'reasoningEffort', 'send', 'wait', 'fork', 'archive', 'unarchive', 'pin', 'move', 'cancelSleep', 'cancelWait', 'access']) {
     assert.equal(typeof local.provider[operation], 'function', operation)
   }
 })
@@ -3568,4 +3606,269 @@ test('the Host SSE route pushes pause, wait and active-tool changes for one Sess
   await settleTurn()
   assert.equal(stream.chunks.length, frozen)
   gate.releaseAll()
+})
+
+
+// ── session_reasoning_effort ──────────────────────────────────────────────
+
+test('session_reasoning_effort requires an explicit target and is registered as a write capability', () => {
+  const h = harness()
+  const tool = h.tools.get('session_reasoning_effort')
+  assert.ok(tool, 'the tool must be registered')
+  assert.equal(tool.parameters.additionalProperties, false)
+  assert.deepEqual([...tool.parameters.required].sort(), ['description', 'session_id'])
+  assert.equal(tool.parameters.properties.effort.type, 'string')
+  assert.equal(tool.parameters.properties.workspace_id.type, 'string')
+  assert.equal(tool.parameters.properties.session_id.type, 'string')
+  assert.equal(tool.output.schema.properties.previousEffort.oneOf.length, 2)
+  assert.ok(h.state.services.sessionUtils.operations().includes('session_reasoning_effort'))
+  const local = h.state.services.sessionProviders.get('local')
+  assert.ok(local.capabilities.includes('reasoningEffort'))
+  assert.equal(typeof local.provider.reasoningEffort, 'function')
+})
+
+test('session_reasoning_effort reads a target default or explicit effort without writing', async () => {
+  const h = harness()
+  h.addSession('session-source')
+  h.state.modelSelections.set('session-source', { provider: 'deepseek-official', model: 'deepseek-flash' })
+  const byDefault = await h.tools.get('session_reasoning_effort').execute(
+    { description: 'inspect before raising effort', session_id: 'session-source' }, h.exec
+  )
+  assert.equal(byDefault.ok, true)
+  assert.equal(byDefault.action, 'get')
+  assert.equal(byDefault.sessionId, 'session-source')
+  assert.equal(byDefault.provider, 'deepseek-official')
+  assert.equal(byDefault.model, 'deepseek-flash')
+  assert.equal(byDefault.currentEffort, 'high')
+  assert.equal(byDefault.previousEffort, 'high')
+  assert.equal(byDefault.source, 'default')
+  assert.equal(byDefault.defaultEffort, 'high')
+  assert.equal(byDefault.changed, false)
+  assert.equal(byDefault.reasoningSupported, true)
+  assert.deepEqual(byDefault.supported.map((entry) => entry.id), ['off', 'low', 'medium', 'high', 'max'])
+  assert.equal(byDefault.supported.find((entry) => entry.id === 'high').current, true)
+  assert.equal(byDefault.supported.filter((entry) => entry.current).length, 1)
+  assert.equal(byDefault.purpose, 'inspect before raising effort')
+  assert.equal(h.state.calls.filter((call) => call.kind === 'modelSelect').length, 0)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'resolveAgent').some((call) => call.sessionId === 'session-source'), true, 'a cold target is resumed for its model state')
+
+  h.state.modelSelections.set('session-source', { provider: 'deepseek-official', model: 'deepseek-pro', reasoningEffort: 'low' })
+  const selected = await h.tools.get('session_reasoning_effort').execute(
+    { description: 'inspect explicit choice', session_id: 'session-source' }, h.exec
+  )
+  assert.equal(selected.currentEffort, 'low')
+  assert.equal(selected.source, 'selected')
+  assert.equal(selected.defaultEffort, 'high')
+  assert.equal(selected.model, 'deepseek-pro')
+  assert.equal(selected.changed, false)
+})
+
+test('session_reasoning_effort writes only the target Session durable selection', async () => {
+  const h = harness()
+  h.addSession('session-source')
+  const initial = { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' }
+  h.state.modelSelections.set('session-source', { ...initial })
+  const defaultBefore = { ...h.state.defaultSelection }
+  const result = await h.tools.get('session_reasoning_effort').execute(
+    { description: 'raise reasoning effort for a hard task', session_id: 'session-source', effort: '  max  ' }, h.exec
+  )
+  assert.equal(result.ok, true)
+  assert.equal(result.action, 'set')
+  assert.equal(result.sessionId, 'session-source')
+  assert.equal(result.provider, initial.provider)
+  assert.equal(result.model, initial.model)
+  assert.equal(result.previousEffort, 'low')
+  assert.equal(result.currentEffort, 'max')
+  assert.equal(result.source, 'selected')
+  assert.equal(result.defaultEffort, 'high')
+  assert.equal(result.changed, true)
+  assert.equal(result.reasoningSupported, true)
+  assert.equal(result.supported.find((entry) => entry.id === 'max').current, true)
+  assert.deepEqual(h.state.modelSelections.get('session-source'), {
+    provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'max'
+  })
+  const writes = h.state.calls.filter((call) => call.kind === 'modelSelect')
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].id, 'session-source')
+  assert.deepEqual(writes[0].selection, { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'max' })
+  assert.deepEqual(writes[0].previous, initial)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'selectModel').length, 0, 'must not use the controller path that also saves the global default')
+  assert.deepEqual(h.state.defaultSelection, defaultBefore)
+  assert.equal(h.state.delivered.length, 0, 'changing reasoning effort sends no message')
+  assert.equal(h.state.live.get('session-source')?.appended?.length ?? 0, 0)
+
+  const again = await h.tools.get('session_reasoning_effort').execute(
+    { description: 'no-op check', session_id: 'session-source', effort: 'max' }, h.exec
+  )
+  assert.equal(again.action, 'set')
+  assert.equal(again.changed, false)
+  assert.equal(again.previousEffort, 'max')
+  assert.equal(again.currentEffort, 'max')
+  assert.equal(again.source, 'selected')
+  assert.equal(h.state.calls.filter((call) => call.kind === 'modelSelect').length, 1, 'same effective value writes nothing')
+
+  const readBack = await h.tools.get('session_reasoning_effort').execute(
+    { description: 'read back', session_id: 'session-source' }, h.exec
+  )
+  assert.equal(readBack.action, 'get')
+  assert.equal(readBack.currentEffort, 'max')
+  assert.equal(readBack.source, 'selected')
+})
+
+test('session_reasoning_effort treats a requested model default as already effective', async () => {
+  const h = harness()
+  h.addSession('session-source')
+  h.state.modelSelections.set('session-source', { provider: 'deepseek-official', model: 'deepseek-flash' })
+  const result = await h.tools.get('session_reasoning_effort').execute(
+    { description: 'pin the default effort', session_id: 'session-source', effort: 'high' }, h.exec
+  )
+  assert.equal(result.action, 'set')
+  assert.equal(result.changed, false)
+  assert.equal(result.currentEffort, 'high')
+  assert.equal(result.source, 'default')
+  assert.equal(h.state.calls.filter((call) => call.kind === 'modelSelect').length, 0)
+  assert.deepEqual(h.state.modelSelections.get('session-source'), { provider: 'deepseek-official', model: 'deepseek-flash' })
+})
+
+test('session_reasoning_effort rejects unsupported or malformed effort values before writing', async () => {
+  const h = harness()
+  h.addSession('session-source')
+  const initial = { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' }
+  h.state.modelSelections.set('session-source', { ...initial })
+  await assert.rejects(
+    () => h.tools.get('session_reasoning_effort').execute({ description: 'test', session_id: 'session-source', effort: 'ultra' }, h.exec),
+    (error) => {
+      assert.match(error.message, /unsupported reasoning effort "ultra" for model "deepseek-official\/deepseek-flash"/)
+      for (const id of ['off', 'low', 'medium', 'high', 'max']) assert.ok(error.message.includes(id), id)
+      return true
+    }
+  )
+  await assert.rejects(
+    () => h.tools.get('session_reasoning_effort').execute({ description: 'test', session_id: 'session-source', effort: '   ' }, h.exec),
+    /effort must not be empty/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_reasoning_effort').execute({ description: 'test', session_id: '  ' }, h.exec),
+    /session_id must not be empty/
+  )
+  assert.deepEqual(h.state.modelSelections.get('session-source'), initial)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'modelSelect').length, 0)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0, 'invalid input never reaches approval')
+})
+
+test('session_reasoning_effort reports unsupported reasoning and refuses to set an effort there', async () => {
+  const h = harness({ modelInfo: { id: 'plain', name: 'Plain' } })
+  h.addSession('session-source')
+  h.state.modelSelections.set('session-source', { provider: 'deepseek-official', model: 'plain' })
+  const read = await h.tools.get('session_reasoning_effort').execute(
+    { description: 'check support', session_id: 'session-source' }, h.exec
+  )
+  assert.equal(read.action, 'get')
+  assert.equal(read.reasoningSupported, false)
+  assert.equal(read.currentEffort, null)
+  assert.equal(read.previousEffort, null)
+  assert.equal(read.defaultEffort, null)
+  assert.equal(read.source, 'none')
+  assert.deepEqual(read.supported, [])
+  await assert.rejects(
+    () => h.tools.get('session_reasoning_effort').execute({ description: 'try set', session_id: 'session-source', effort: 'low' }, h.exec),
+    /does not support reasoning effort/
+  )
+  assert.equal(h.state.calls.filter((call) => call.kind === 'modelSelect').length, 0)
+})
+
+test('session_reasoning_effort asks confined callers for approval only when changing, and fails closed', async () => {
+  const h = harness({ mode: 'workspace-write' })
+  h.addSession('session-source')
+  const initial = { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' }
+  h.state.modelSelections.set('session-source', { ...initial })
+  h.state.approvalOutcome = 'rejected'
+  await assert.rejects(
+    () => h.tools.get('session_reasoning_effort').execute({ description: 'try raise', session_id: 'session-source', effort: 'max' }, h.exec),
+    /Not approved/
+  )
+  let approvals = h.state.calls.filter((call) => call.kind === 'approval')
+  assert.equal(approvals.length, 1)
+  assert.equal(approvals[0].request.toolName, 'session_reasoning_effort')
+  assert.match(approvals[0].request.reason, /max.*session-source/)
+  assert.match(approvals[0].request.reason, /try raise/)
+  assert.deepEqual(h.state.modelSelections.get('session-source'), initial)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'modelSelect').length, 0)
+
+  const read = await h.tools.get('session_reasoning_effort').execute(
+    { description: 'just inspect', session_id: 'session-source' }, h.exec
+  )
+  assert.equal(read.action, 'get')
+  approvals = h.state.calls.filter((call) => call.kind === 'approval')
+  assert.equal(approvals.length, 1, 'a read needs no approval')
+
+  h.state.approvalOutcome = 'allowed-once'
+  const allowed = await h.tools.get('session_reasoning_effort').execute(
+    { description: 'raise after approval', session_id: 'session-source', effort: 'max' }, h.exec
+  )
+  assert.equal(allowed.changed, true)
+  assert.equal(allowed.currentEffort, 'max')
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 2)
+  assert.equal(h.state.modelSelections.get('session-source').reasoningEffort, 'max')
+
+  const full = harness()
+  full.addSession('session-source')
+  full.state.modelSelections.set('session-source', { ...initial })
+  full.state.approvalOutcome = 'rejected'
+  const direct = await full.tools.get('session_reasoning_effort').execute(
+    { description: 'full access direct', session_id: 'session-source', effort: 'max' }, full.exec
+  )
+  assert.equal(direct.changed, true)
+  assert.equal(full.state.calls.filter((call) => call.kind === 'approval').length, 0)
+})
+
+test('session_reasoning_effort follows the workspace grant, accepts subagents, and dispatches remote providers', async () => {
+  const h = harness()
+  addForeignSession(h)
+  h.addSession('session-foreign', { meta: { cwd: OTHER_CWD } })
+  h.state.modelSelections.set('session-foreign', { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' })
+  await assert.rejects(
+    () => h.tools.get('session_reasoning_effort').execute({ description: 'cross workspace', session_id: 'session-foreign', effort: 'max' }, h.exec),
+    /another workspace/
+  )
+  assert.equal(h.state.modelSelections.get('session-foreign').reasoningEffort, 'low')
+  const granted = await h.tools.get('session_reasoning_effort').execute(
+    { description: 'cross workspace with grant', session_id: 'session-foreign', effort: 'max', workspace_id: 'ws-other' }, h.exec
+  )
+  assert.equal(granted.changed, true)
+  assert.equal(granted.sessionId, 'session-foreign')
+  assert.equal(h.state.modelSelections.get('session-foreign').reasoningEffort, 'max')
+
+  h.addSession('session-child', {
+    meta: { parentSession: 'session-source', origin: 'subagent', delegationDepth: 1 },
+    summary: { parentSessionId: 'session-source', origin: 'subagent' }
+  })
+  h.state.modelSelections.set('session-child', { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' })
+  const child = await h.tools.get('session_reasoning_effort').execute(
+    { description: 'subagent effort', session_id: 'session-child', effort: 'medium' }, h.exec
+  )
+  assert.equal(child.changed, true)
+  assert.equal(child.sessionId, 'session-child')
+  assert.equal(h.state.modelSelections.get('session-child').reasoningEffort, 'medium')
+
+  const remoteCalls = []
+  h.state.services.sessionProviders.register('demo', {
+    async resolve(ref) {
+      return { sessionId: 'demo:' + ref, kind: 'session' }
+    },
+    async reasoningEffort(args, exec) {
+      remoteCalls.push({ args, agent: exec.agent })
+      return { ok: true, action: 'set', sessionId: args.sessionId, changed: true, purpose: args.description }
+    }
+  })
+  const remote = await h.tools.get('session_reasoning_effort').execute(
+    { description: 'remote effort', session_id: 'demo:abc', effort: 'max' }, h.exec
+  )
+  assert.equal(remote.sessionId, 'abc')
+  assert.equal(remote.changed, true)
+  assert.equal(remoteCalls.length, 1)
+  assert.equal(remoteCalls[0].args.effort, 'max')
+  assert.equal(remoteCalls[0].args.session_id, 'demo:abc')
+  assert.equal(remoteCalls[0].args.sessionId, 'abc')
+  assert.equal(remoteCalls[0].agent, h.exec.agent)
 })

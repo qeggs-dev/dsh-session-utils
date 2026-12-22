@@ -85,8 +85,8 @@ test('client registers a keyed ToolView for every Host tool, shadowing built-ins
   const hostSource = await readFile(HOST_PATH, 'utf8')
   const hostNames = [...hostSource.matchAll(/registerTool\([^,]+,\s*\{\s*\n\s*name:\s*'([^']+)'/g)].map((match) => match[1])
 
-  assert.equal(hostNames.length, 40)
-  assert.equal(new Set(hostNames).size, 40)
+  assert.equal(hostNames.length, 41)
+  assert.equal(new Set(hostNames).size, 41)
   assert.deepEqual([...api.TOOLVIEW_NAMES].sort(), [...hostNames].sort())
 
   const registrations = applyWithRecordedSlots(plugin)
@@ -167,6 +167,8 @@ test('summaries use each call\'s concrete arguments', async () => {
     ['session_pin', { session_id: 'session-pin', action: 'unpin' }, ['session-pin', api.TOOLVIEW_ZH['tv.unpin']]],
     ['session_acquiesce_and_continue', { session_id: 'session-task', mode: 'acquiesce' }, ['session-task', api.TOOLVIEW_ZH['tv.acquiesce']]],
     ['session_send', { session_id: 'session-chat', text: 'hello\nworld', interrupt: true }, ['session-chat', 'hello world', api.TOOLVIEW_ZH['tv.interrupt']]],
+    ['session_reasoning_effort', { session_id: 'session-target', effort: 'max' }, ['session-target', '→', 'max']],
+    ['session_reasoning_effort', { session_id: 'session-target' }, ['session-target', api.TOOLVIEW_ZH['tv.readReasoning']]],
     ['session_approval_pass', { session_id: 'session-approval', allow: false }, ['session-approval', api.TOOLVIEW_ZH['tv.reject']]],
     ['session_create', { parent_session_id: 'session-parent', title: 'Explore' }, ['Explore', api.TOOLVIEW_ZH['tv.under'], 'session-parent']],
     ['session_export', { session_id: 'session-export', path: 'archive.zip', overwrite: true }, ['session-export', 'archive.zip', api.TOOLVIEW_ZH['tv.overwrite']]],

@@ -377,6 +377,7 @@ window.__ModuleLoader__.load({
       'tv.title.session_exists': '检查会话',
       'tv.title.session_create': '创建会话',
       'tv.title.session_set_info': '更新会话信息',
+      'tv.title.session_reasoning_effort': '推理等级',
       'tv.title.session_send': '发送会话消息',
       'tv.title.session_wait': '等待会话回复',
       'tv.title.session_cancel_sleep': '取消 sleep',
@@ -407,6 +408,7 @@ window.__ModuleLoader__.load({
       'tv.newSession': '新会话',
       'tv.under': '父级',
       'tv.updateMetadata': '更新会话信息',
+      'tv.readReasoning': '读取当前等级',
       'tv.stopActivity': '同时停止活动',
       'tv.pin': '置顶',
       'tv.unpin': '取消置顶',
@@ -452,6 +454,7 @@ window.__ModuleLoader__.load({
       'tv.title.session_exists': 'Check session',
       'tv.title.session_create': 'Create session',
       'tv.title.session_set_info': 'Update session info',
+      'tv.title.session_reasoning_effort': 'Reasoning effort',
       'tv.title.session_send': 'Send session message',
       'tv.title.session_wait': 'Wait for session reply',
       'tv.title.session_cancel_sleep': 'Cancel sleep',
@@ -482,6 +485,7 @@ window.__ModuleLoader__.load({
       'tv.newSession': 'new session',
       'tv.under': 'under',
       'tv.updateMetadata': 'update session info',
+      'tv.readReasoning': 'read current effort',
       'tv.stopActivity': 'stop activity',
       'tv.pin': 'pin',
       'tv.unpin': 'unpin',
@@ -2348,6 +2352,16 @@ window.__ModuleLoader__.load({
           return toolviewJoin(
             toolviewShort(toolviewRef(args), 32),
             fields.length > 0 ? fields.join(', ') : t('tv.updateMetadata')
+          )
+        }
+      },
+      session_reasoning_effort: {
+        icon: 'IconSlidersTwoOutlineRegular',
+        summary(args, t) {
+          const effort = toolviewArgText(args, 'effort')
+          return toolviewJoin(
+            toolviewShort(toolviewRef(args), 32),
+            effort ? '→ ' + toolviewShort(effort, 24) : t('tv.readReasoning')
           )
         }
       },

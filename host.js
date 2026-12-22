@@ -46,6 +46,7 @@ import { boardKeyOf, createWorkspaceTaskBoard } from './workspace-tasks.js'
 import { createWaitHub, attachJobProvider, attachAgentWaitProvider } from './wait-hub.js'
 import { createToolShell } from './tool-shell.js'
 import { createSessionLiveUpdates, openSessionEventStream } from './live-updates.js'
+import { effortState, nextEffortSelection, normalizeRequestedEffort, validateRequestedEffort } from './reasoning-effort.js'
 import { scanInWorkers } from './search-pool.js'
 import { activeScheduleSummaries, movedWorkspaceOrder, pendingInteractionKind, readingFlags, reusableBlankId } from './manager.js'
 import { CONCEPT_SKILLS, INITIAL_PROMPT, conceptSkillIndex } from './concepts.js'
@@ -108,6 +109,7 @@ const WRITE_TOOLS = Object.freeze([
   'session_create',
   'session_send',
   'session_set_info',
+  'session_reasoning_effort',
   'session_cancel_sleep',
   'session_cancel_wait',
   'session_archive',
@@ -4937,6 +4939,145 @@ export function apply(ctx, config = {}) {
     }
   })
 
+  // ── session_reasoning_effort ─────────────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_reasoning_effort',
+    description:
+      'Read or set the reasoning effort for any Session\'s current model. ' +
+      'Requires an explicit session_id; pass effort to change it, or omit effort to read the current effective effort and the model-supported ids without writing. ' +
+      'The value must match one of the target model\'s advertised reasoning effort ids (the same list Settings > Models shows); unsupported values are rejected before anything changes. ' +
+      'A set writes a durable model selection for that target Session only, keeping its provider and model unchanged and applying from its next step; it never changes the global default model or the caller\'s session. ' +
+      'Confined callers need one approval per change. The default workspace boundary applies (pass workspace_id or enable allowCrossWorkspace to target another workspace).',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id'],
+      properties: {
+        session_id: {
+          type: 'string',
+          description: 'Target Session reference: an explicit id, readable agent name/path, local:self, or another registered namespace. Subagent Sessions are accepted by id or readable path.'
+        },
+        effort: {
+          type: 'string',
+          description: 'Reasoning effort id to use from the target model\'s supported list, such as "low", "high", or "max". Omit to read the current effort and supported ids without changing anything; an unsupported id is rejected.'
+        },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'action', 'provider', 'model', 'currentEffort', 'previousEffort', 'source', 'changed', 'defaultEffort', 'reasoningSupported', 'supported'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          action: { type: 'string', enum: ['get', 'set'] },
+          provider: { type: 'string' },
+          model: { type: 'string' },
+          currentEffort: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+          previousEffort: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+          source: { type: 'string', enum: ['selected', 'default', 'none'] },
+          changed: { type: 'boolean' },
+          defaultEffort: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+          reasoningSupported: { type: 'boolean' },
+          supported: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['id', 'name', 'current'],
+              properties: {
+                id: { type: 'string' },
+                name: { type: 'string' },
+                description: { type: 'string' },
+                current: { type: 'boolean' }
+              }
+            }
+          }
+        }
+      },
+      render: (_args, value) => jsonBlock(value)
+    },
+    timeoutMs: general.waitTimeoutMs + 60000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_reasoning_effort')
+      const remote = remoteTarget(input.session_id, 'reasoningEffort')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) {
+        throw new Error('session_id must not be empty: pass the Session whose reasoning effort to read or change.')
+      }
+      const requested = normalizeRequestedEffort(input.effort)
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_reasoning_effort', exec.agent)
+      const targetId = targetRef.id
+      const inspection = await inspectTarget(targetId, exec.signal)
+      await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
+
+      let targetAgent = ctx.agents.get(targetId)
+      if (targetAgent === undefined || typeof targetAgent.model?.current !== 'function' || typeof targetAgent.model?.select !== 'function') {
+        let found
+        try {
+          found = await ctx.sessionController.resolveAgent(targetId)
+        } catch (error) {
+          throw new Error('Session ' + targetId + ' could not be loaded to read or change its reasoning effort: ' + messageOf(error))
+        }
+        if (found === undefined || found === null || 'error' in found || found.agent === undefined) {
+          throw new Error('Session ' + targetId + ' could not be loaded to read or change its reasoning effort: ' + (found?.error?.message ?? 'its Agent could not be resumed'))
+        }
+        targetAgent = found.agent
+      }
+      if (targetAgent === undefined || targetAgent === null || typeof targetAgent.model?.current !== 'function' || typeof targetAgent.model?.select !== 'function') {
+        throw new Error('Session ' + targetId + ' exposes no model selection API, so its reasoning effort cannot be read or changed.')
+      }
+      const selection = targetAgent.model.current()
+      if (selection === undefined || selection === null || typeof selection.provider !== 'string' || selection.provider.length === 0 || typeof selection.model !== 'string' || selection.model.length === 0) {
+        throw new Error('Session ' + targetId + ' has no model selected yet, so its reasoning effort cannot be read or changed.')
+      }
+      const llm = ctx.llm
+      if (llm === undefined || llm === null || typeof llm.resolveModelInfo !== 'function') {
+        throw new Error('The LLM registry is unavailable, so the reasoning effort cannot be read or changed now.')
+      }
+      let info
+      try {
+        info = await llm.resolveModelInfo(selection.provider, selection.model)
+      } catch (error) {
+        throw new Error('Could not read the model catalogue entry for "' + selection.provider + '/' + selection.model + '": ' + messageOf(error))
+      }
+      const state = effortState(selection, info)
+      if (requested === undefined) {
+        return { ok: true, action: 'get', sessionId: targetId, ...state, previousEffort: state.currentEffort, changed: false }
+      }
+      const match = validateRequestedEffort(state, requested)
+      if (state.currentEffort === match.id) {
+        return { ok: true, action: 'set', sessionId: targetId, ...state, previousEffort: state.currentEffort, changed: false }
+      }
+      await authorizeWrite(
+        exec,
+        'session_reasoning_effort',
+        'set reasoning effort ' + match.id + ' for ' + targetId + ' on ' + selection.provider + '/' + selection.model + ' (was ' + (state.currentEffort ?? 'none') + ')',
+        {
+          en: 'Set the reasoning effort for Session ' + targetId + ' on ' + selection.provider + '/' + selection.model + ' to "' + match.id + '"?',
+          zh: '把会话 ' + targetId + '（' + selection.provider + '/' + selection.model + '）的推理等级设为「' + match.id + '」？'
+        }
+      )
+      const nextSelection = nextEffortSelection(selection, match.id)
+      try {
+        targetAgent.model.select(nextSelection)
+      } catch (error) {
+        throw new Error('Setting the reasoning effort of Session ' + targetId + ' failed: ' + messageOf(error))
+      }
+      const recorded = targetAgent.model.current()
+      if (recorded === undefined || recorded === null || recorded.provider !== nextSelection.provider || recorded.model !== nextSelection.model || recorded.reasoningEffort !== match.id) {
+        throw new Error('Setting the reasoning effort of Session ' + targetId + ' did not take effect: the Agent reads ' + JSON.stringify(recorded?.reasoningEffort ?? null) + ' on ' + String(recorded?.provider) + '/' + String(recorded?.model) + '.')
+      }
+      const nextState = effortState(recorded, info)
+      return { ok: true, action: 'set', sessionId: targetId, ...nextState, previousEffort: state.currentEffort, changed: true }
+    }
+  })
+
   // ── session_send ────────────────────────────────────────────────────────
 
   registerTool(ctx.tools, {
@@ -7101,6 +7242,7 @@ export function apply(ctx, config = {}) {
     search: (args, exec) => runLocalTool('session_search', args, exec),
     create: (args, exec) => runLocalTool('session_create', args, exec),
     setInfo: (args, exec) => runLocalTool('session_set_info', args, exec),
+    reasoningEffort: (args, exec) => runLocalTool('session_reasoning_effort', args, exec),
     send: (args, exec) => runLocalTool('session_send', args, exec),
     wait: (args, exec) => runLocalTool('session_wait', args, exec),
     fork: (args, exec) => runLocalTool('session_fork', args, exec),

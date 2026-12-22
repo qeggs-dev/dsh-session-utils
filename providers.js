@@ -40,6 +40,7 @@ export const PROVIDER_OPERATIONS = Object.freeze([
   'totalUsage',
   'create',
   'setInfo',
+  'reasoningEffort',
   'send',
   'wait',
   'fork',

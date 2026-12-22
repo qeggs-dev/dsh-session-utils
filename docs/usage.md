@@ -11,7 +11,7 @@
 2. **只有非自己的会话才会阻塞等待**：目标是调用者自己时从不等待（等自己的 turn 结束必然死锁）。
    `session_wait` 因此直接拒绝等待自己；给自己 `session_send` 仍然可以，只是不等待。
 3. **写工具默认要提权，读工具默认不要**：发起方不是 `danger-full-access` 时，
-   `session_create`、`session_send`（发给别人）、`session_set_info`、`session_cancel_sleep`、`session_cancel_wait`、
+   `session_create`、`session_send`（发给别人）、`session_set_info`、`session_reasoning_effort`、`session_cancel_sleep`、`session_cancel_wait`、
    `session_archive`、`session_unarchive`、`session_pin`、`workspace_archive_sessions`、
    `session_fork`、`session_move`、`session_access`、`session_stop`、`session_cancel`、
    `workspace_create`、`workspace_rename`、`workspace_delete`、`workspace_move`
@@ -131,6 +131,24 @@ Host `sessionStatus` 的内存状态：`action: "read" | "unread"` 必填，`thr
 - `previousTitle` 优先取日志里最新的 `session/title` 事件，没有再看 projection；
 - 子智能体会话拒绝（显式 `<父>/<子>` 寻址除外）；工作区边界与其它写操作一致；
 - 应用顺序：model → agent_preset → title；某个字段失败时前面的字段已经生效（模型不可用会在改标题之前报错）；`n- 非完全权限的发起方每次调用一次授权，弹窗里列出要改的字段。
+
+## session_reasoning_effort
+
+读取或修改**任意会话**当前模型的推理等级（替代原 `@local/dsh-model-reasoning-effort` 的 `reasoning_effort` 工具）。参数：
+
+- `session_id`（必填）：显式目标，支持普通 id、可读 agent 名/路径、`local:self`、子代理 id 或路径、以及其它已注册命名空间；不再默认落到「当前会话」。
+- `effort`（可选）：目标模型支持的推理等级 id（如 `off` / `low` / `medium` / `high` / `max`）。**省略时只读取**当前生效值、来源与目标模型支持的完整枚举，不写入、不请求审批；传入时必须是目标模型目录 `reasoning.efforts` 中的精确 id，否则在审批和写入之前拒绝并列出可用值。模型不支持推理等级时读取返回 `reasoningSupported: false`，设置则直接拒绝。
+- `workspace_id`（可选）：单次跨工作区授权；默认仍受发起方工作区边界约束。
+
+返回 `{ ok, sessionId, action: "get" | "set", provider, model, currentEffort, previousEffort, source: "selected" | "default" | "none", changed, defaultEffort, reasoningSupported, supported: [{ id, name, description?, current }], purpose }`。
+
+实现细节：
+
+- 通过 `llm.resolveModelInfo(provider, model)` 读取目标当前模型目录；当前值优先取目标会话显式选择，否则取模型默认值。
+- 设置只调用目标 Agent 的 `agent.model.select()`，保留其 provider/model 并追加持久 `model/selection` 事件，从目标的下一个步骤起生效；**不会**走会同时保存全局默认偏好的 `sessionController.selectModel`，也不改调用者或全局默认模型。
+- 目标未加载（冷会话）时通过 `sessionController.resolveAgent(targetId)` 恢复后读取/写入；显式传入子代理 id 或可读路径也可修改，不再额外拒绝子代理。
+- 当前生效值已等于请求值（包括模型默认值）时返回 `changed: false` 且不写日志；只有真正变更且非完全权限时才请求一次审批。
+- 远程命名空间通过 provider 操作 `reasoningEffort(args, exec)` 派发。
 
 ## session_exists
 
@@ -547,7 +565,7 @@ zip 内只有一个 `session.json`：`format: "dsh-session-utils/session-export"
 
 ## 会话中的 ToolView
 
-40 个工具都在 `tool.call.toolview` keyed slot 注册了自定义行（priority `-10`，覆盖内置的 `session_search` 行）。
+41 个工具都在 `tool.call.toolview` keyed slot 注册了自定义行（priority `-10`，覆盖内置的 `session_search` 行）。
 标题与摘要跟随宿主语言（zh / zh-CN / en / en-US），图标使用 DSH 官方 primitives；不依赖 Host 的 `presentCall`。
 
 - 折叠时是「官方图标 + 工具标题 · 本次摘要」，例如 `搜索会话 · /needle/i · context`、`移动会话 · session-src → repo-beta`；

@@ -1,5 +1,5 @@
 /**
- * Pure adapters over the DSH 0.3 Session-manager surfaces.
+ * Pure adapters over the DSH 0.3 / 0.4 Session-manager surfaces.
  *
  * The Host services expose richer manager state than the original Session Utils
  * wrappers did: reading records behind `sessionStatus`, the live pending
@@ -106,13 +106,14 @@ export function activeScheduleSummaries(catalog, sessionId) {
  * Pick the first reusable blank Session for a new conversation in a Workspace.
  *
  * Mirrors the manager's `connectWorkspace` selection: listed in the Workspace,
- * not archived, blank, same cwd as the Workspace, and — when a preset is
- * requested — either no recorded preset or the same one. Order follows the
+ * not archived, blank, cwd equal to the Workspace's default environment main
+ * directory on DSH 0.4 (the legacy Workspace path on 0.3), and — when a preset
+ * is requested — either no recorded preset or the same one. Order follows the
  * Host's Session list (the manager's visible order).
  *
  * @param {readonly object[] | undefined} summaries - `sessionController.list()` items.
  * @param {{
- *   workspacePath: string,
+ *   workspacePath: string, // the Workspace's default environment main directory
  *   workspaceSessionIds: readonly string[],
  *   archivedIds: readonly string[],
  *   agentPreset?: string

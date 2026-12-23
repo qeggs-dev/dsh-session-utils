@@ -32,7 +32,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { availableParallelism, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -50,6 +50,7 @@ import { effortState, nextEffortSelection, normalizeRequestedEffort, validateReq
 import { scanInWorkers } from './search-pool.js'
 import { activeScheduleSummaries, movedWorkspaceOrder, pendingInteractionKind, readingFlags, reusableBlankId } from './manager.js'
 import { CONCEPT_SKILLS, INITIAL_PROMPT, conceptSkillIndex } from './concepts.js'
+import { belongsToWorkspace, workspaceDirectory, workspaceDirectoryAvailable, workspaceLabel, workspaceUsesEnvironment } from './workspace-env.js'
 
 /** Cordis plugin name used by Loader diagnostics. */
 export const name = 'session-utils'
@@ -818,8 +819,27 @@ export function apply(ctx, config = {}) {
     return Math.min(marker.baseline, floor)
   }
 
+  /** Directory of a workspace: its default environment's main directory on DSH 0.4, or legacy `path` on 0.3. */
+  function workspaceDir(workspace) {
+    return workspaceDirectory(ctx.workspaceRegistry, workspace)
+  }
+
+  /** Display label for a workspace, preferring its title and falling back to its directory. */
+  function workspaceName(workspace) {
+    return workspaceLabel(ctx.workspaceRegistry, workspace)
+  }
+
+  /** Live directory probe used by workspace_list when the workspace has no legacy status() method. */
+  function isExistingDirectory(directory) {
+    try {
+      return statSync(directory).isDirectory()
+    } catch {
+      return false
+    }
+  }
+
   /**
-   * Resolve the registered workspace owning one directory.
+   * Resolve the first registered workspace whose default environment starts in one directory.
    *
    * @param {string | undefined} directory - absolute path.
    * @returns {Promise<object | undefined>} the workspace, when registered.
@@ -976,13 +996,19 @@ export function apply(ctx, config = {}) {
     return ctx.workingDirectory.get(session) ?? session.header?.cwd
   }
 
-  /** Whether two directories belong to the same registered workspace (or resolve equal). */
-  async function sameWorkspace(left, right) {
-    if (normalizeDir(left).length === 0 || normalizeDir(right).length === 0) return false
-    const leftWorkspace = await workspaceOf(left)
-    const rightWorkspace = await workspaceOf(right)
+  /**
+   * Whether two Sessions belong to the same workspace. DSH 0.4 membership is
+   * the workspace's Session accounting, not a directory comparison: prefer
+   * ownership and only compare directories for Sessions no workspace accounts.
+   */
+  async function sameWorkspace(leftId, leftDirectory, rightId, rightDirectory) {
+    const leftDir = normalizeDir(leftDirectory)
+    const rightDir = normalizeDir(rightDirectory)
+    if (leftDir.length === 0 || rightDir.length === 0) return false
+    const leftWorkspace = ownerOf(leftId) ?? await workspaceOf(leftDirectory)
+    const rightWorkspace = ownerOf(rightId) ?? await workspaceOf(rightDirectory)
     if (leftWorkspace !== undefined && rightWorkspace !== undefined) return leftWorkspace.id === rightWorkspace.id
-    return normalizeDir(left) === normalizeDir(right)
+    return leftDir === rightDir
   }
 
   /**
@@ -995,7 +1021,7 @@ export function apply(ctx, config = {}) {
   async function assertScope(caller, targetId, targetCwd) {
     if (general.allowCrossWorkspace || targetId === caller.id) return
     const own = callerDir(caller)
-    if (await sameWorkspace(own, targetCwd)) return
+    if (await sameWorkspace(caller.id, own, targetId, targetCwd)) return
     throw new Error(
       `Session ${targetId} belongs to another workspace (${targetCwd ?? 'unknown path'}), while the caller is in ${own ?? 'unknown path'}. ` +
         'Pass workspace_id to authorize this one call explicitly, or enable the plugin option allowCrossWorkspace.'
@@ -1021,14 +1047,12 @@ export function apply(ctx, config = {}) {
       return
     }
     const owner = ownerOf(targetId)
-    const belongs = owner !== undefined
-      ? owner.id === workspace.id
-      : normalizeDir(targetCwd) === normalizeDir(workspace.path)
+    const belongs = belongsToWorkspace(owner?.id, targetCwd, workspace, workspaceDir(workspace))
     if (belongs) return
     const actual = owner === undefined
       ? (typeof targetCwd === 'string' ? `its directory is ${targetCwd}` : 'it is not registered to any workspace')
-      : `it belongs to "${owner.title ?? owner.path}"`
-    throw new Error(`Session ${targetId} is not in workspace "${workspace.title ?? workspace.path}": ${actual}.`)
+      : `it belongs to "${workspaceName(owner)}"`
+    throw new Error(`Session ${targetId} is not in workspace "${workspaceName(workspace)}": ${actual}.`)
   }
 
   /** Reject a Session that belongs to subagent routing. */
@@ -1860,12 +1884,12 @@ export function apply(ctx, config = {}) {
     const exact = workspaces.find((workspace) =>
       workspace.id === raw ||
       (typeof workspace.title === 'string' && workspace.title.trim().toLowerCase() === lowered) ||
-      normalizeDir(workspace.path) === normalized
+      (normalized.length > 0 && normalizeDir(workspaceDir(workspace)) === normalized)
     )
     if (exact !== undefined) return exact
     const byPath = await workspaceOf(raw)
     if (byPath !== undefined) return byPath
-    const available = workspaces.map((workspace) => `${workspace.title} (${workspace.id}, ${workspace.path})`).join('; ')
+    const available = workspaces.map((workspace) => `${workspace.title} (${workspace.id}, ${workspaceDir(workspace)})`).join('; ')
     throw new Error(`Workspace "${raw}" not found. Available: ${available.length > 0 ? available : '(none)'}`)
   }
 
@@ -1899,7 +1923,7 @@ export function apply(ctx, config = {}) {
     try {
       await workspace.attachSession(sessionId)
     } catch (error) {
-      throw new Error(`Session ${sessionId} was written, but attaching it to workspace "${workspace.title ?? workspace.path}" failed: ${messageOf(error)}`)
+      throw new Error(`Session ${sessionId} was written, but attaching it to workspace "${workspaceName(workspace)}" failed: ${messageOf(error)}`)
     }
   }
 
@@ -2264,26 +2288,20 @@ export function apply(ctx, config = {}) {
       await authorizeRead(exec, 'workspace_list')
       const archived = archivedSet()
       const currentDir = callerDir(caller)
-      const current = await workspaceOf(currentDir)
+      const current = ownerOf(caller.id) ?? await workspaceOf(currentDir)
       const filter = await resolveWorkspaceArg(input)
       const listed = filter === undefined ? ctx.workspaceRegistry.list() : [filter]
       const workspaces = await Promise.all(listed.map(async (workspace) => {
-        let pathOk = true
-        if (typeof workspace.status === 'function') {
-          try {
-            pathOk = (await workspace.status()) === 'ok'
-          } catch {
-            pathOk = false
-          }
-        }
+        const directory = workspaceDir(workspace)
+        const pathOk = await workspaceDirectoryAvailable(ctx.workspaceRegistry, workspace, isExistingDirectory)
         return {
           id: String(workspace.id),
           title: String(workspace.title ?? ''),
-          path: String(workspace.path ?? ''),
+          path: directory,
           sessions: Array.isArray(workspace.sessionIds)
             ? workspace.sessionIds.filter((id) => !archived.has(id)).length
             : 0,
-          current: current?.id === workspace.id || normalizeDir(workspace.path) === normalizeDir(currentDir),
+          current: current?.id === workspace.id,
           pathOk
         }
       }))
@@ -2291,14 +2309,14 @@ export function apply(ctx, config = {}) {
     }
   })
 
-  // ── workspace lifecycle (DSH 0.3 manager Host APIs) ─────────────────────
+  // ── workspace lifecycle (DSH 0.3 / 0.4 manager Host APIs) ────────────────
 
   /** JSON-safe summary of one registered workspace. */
   function workspaceSummary(workspace) {
     return {
       id: String(workspace.id),
       title: String(workspace.title ?? ''),
-      path: String(workspace.path ?? ''),
+      path: workspaceDir(workspace),
       sessionIds: Array.isArray(workspace.sessionIds) ? workspace.sessionIds.map(String) : []
     }
   }
@@ -2397,7 +2415,7 @@ export function apply(ctx, config = {}) {
   registerTool(ctx.tools, {
     name: 'workspace_rename',
     description:
-      '重命名一个已注册的工作区（只改注册表里的显示标题，不改目录路径）。title 必须非空白且不能与其他工作区重名；' +
+      '重命名一个已注册的工作区（只改注册表里的显示标题，不改目录路径）。title 必须非空白；DSH 0.4 起允许与其他工作区同名，按名称寻址时取注册表顺序中的第一个；' +
       '标题未变化时不写盘也不审批。写操作，需要修改时默认需要审批。',
     parameters: {
       type: 'object',
@@ -2405,7 +2423,7 @@ export function apply(ctx, config = {}) {
       required: ['workspace_id', 'title'],
       properties: {
         workspace_id: WORKSPACE_ID_PARAM,
-        title: { type: 'string', description: '新的显示标题（非空白，且在工作区中唯一）。' }
+        title: { type: 'string', description: '新的显示标题（非空白；允许与其他工作区同名，按 id 可唯一寻址）。' }
       }
     },
     output: {
@@ -2435,11 +2453,6 @@ export function apply(ctx, config = {}) {
       }
       if (title === String(workspace.title ?? '')) {
         return { ok: true, changed: false, workspace: workspaceSummary(workspace) }
-      }
-      const conflict = ctx.workspaceRegistry.list().find((candidate) =>
-        String(candidate.id) !== String(workspace.id) && String(candidate.title ?? '') === title)
-      if (conflict !== undefined) {
-        throw new Error(`Workspace name "${title}" is already in use; choose a unique title. Use workspace_list to see current titles.`)
       }
       await authorizeWrite(exec, 'workspace_rename', `rename workspace ${workspaceId} to "${title}"`, {
         en: `Rename workspace "${preview(String(workspace.title ?? ''))}" to "${preview(title)}"?`,
@@ -2488,7 +2501,7 @@ export function apply(ctx, config = {}) {
         throw new Error(`Workspace "${workspaceId}" not found; use workspace_list to see registered workspaces.`)
       }
       const title = String(workspace.title ?? '')
-      const path = String(workspace.path ?? '')
+      const path = workspaceDir(workspace)
       await authorizeWrite(exec, 'workspace_delete', `remove workspace registration ${workspaceId} (${path})`, {
         en: `Remove workspace "${preview(title)}" (${preview(path, 120)}) from DSH? Its directory and Session logs are kept.`,
         zh: `把工作区「${preview(title)}」（${preview(path, 120)}）从 DSH 注册表移除？目录与会话日志都会保留。`
@@ -2839,13 +2852,12 @@ export function apply(ctx, config = {}) {
       }
       const title = titleFromEvents(events)
       const cwd = typeof header.cwd === 'string' ? header.cwd : (typeof summary?.cwd === 'string' ? summary.cwd : undefined)
-      const workspace = cwd === undefined ? undefined : await workspaceOf(cwd)
+      const owner = ownerOf(targetId)
+      const workspace = owner ?? (cwd === undefined ? undefined : await workspaceOf(cwd))
       const wantedWorkspace = await resolveWorkspaceArg(input)
       let workspaceMatches
       if (wantedWorkspace !== undefined) {
-        const sameRegistered = workspace !== undefined && workspace.id === wantedWorkspace.id
-        const samePath = cwd !== undefined && normalizeDir(cwd) === normalizeDir(wantedWorkspace.path)
-        workspaceMatches = sameRegistered || samePath
+        workspaceMatches = belongsToWorkspace(owner?.id, cwd, wantedWorkspace, workspaceDir(wantedWorkspace))
       }
       // A subagent's own identity lives in its parent's catalog, not its header.
       const parentSessionId = typeof header.parentSession === 'string'
@@ -2883,7 +2895,7 @@ export function apply(ctx, config = {}) {
         ok: true,
         sessionId: targetId,
         ...(title === undefined ? {} : { title }),
-        ...(workspace === undefined ? {} : { workspace: workspace.title ?? workspace.path }),
+        ...(workspace === undefined ? {} : { workspace: workspaceName(workspace) }),
         ...(cwd === undefined ? {} : { cwd }),
         namespace: 'local',
         self: targetId === caller.id,
@@ -3025,6 +3037,7 @@ export function apply(ctx, config = {}) {
       }
       let filter
       filter = await resolveWorkspaceArg(input)
+      const filterDir = filter === undefined ? '' : workspaceDir(filter)
 
       const listed = await ctx.sessionController.list({}, exec.signal)
       const items = Array.isArray(listed?.items) ? listed.items : []
@@ -3038,10 +3051,7 @@ export function apply(ctx, config = {}) {
         if (input.include_side !== true && summary.origin === 'side') continue
         if (input.active === true && summary.running !== true) continue
         if (filter !== undefined) {
-          const owned = owner.get(id)
-          const sameRegistered = owned !== undefined && owned.id === filter.id
-          const samePath = normalizeDir(summary.cwd) === normalizeDir(filter.path)
-          if (!sameRegistered && !samePath) continue
+          if (!belongsToWorkspace(owner.get(id)?.id, summary.cwd, filter, filterDir)) continue
         }
         matching.push(summary)
       }
@@ -3133,6 +3143,7 @@ export function apply(ctx, config = {}) {
       const caller = callerSession(exec, 'session_active')
       await authorizeRead(exec, 'session_active')
       const filter = await resolveWorkspaceArg(input)
+      const filterDir = filter === undefined ? '' : workspaceDir(filter)
       const archived = archivedSet()
       const workspaces = ctx.workspaceRegistry.list()
       const owner = new Map()
@@ -3174,10 +3185,7 @@ export function apply(ctx, config = {}) {
         const summary = byId.get(rootId)
         if (summary === undefined || archived.has(rootId)) continue
         if (filter !== undefined) {
-          const owned = owner.get(rootId)
-          const sameRegistered = owned !== undefined && owned.id === filter.id
-          const samePath = normalizeDir(summary.cwd) === normalizeDir(filter.path)
-          if (!sameRegistered && !samePath) continue
+          if (!belongsToWorkspace(owner.get(rootId)?.id, summary.cwd, filter, filterDir)) continue
         }
         const title = await titleOfSummary(summary, exec.signal)
         const owned = owner.get(rootId)
@@ -4104,6 +4112,7 @@ export function apply(ctx, config = {}) {
         for (const id of workspace.sessionIds) if (!owner.has(id)) owner.set(id, workspace)
       }
       const filter = await resolveWorkspaceArg(input)
+      const filterDir = filter === undefined ? '' : workspaceDir(filter)
 
       const listed = await ctx.sessionController.list({}, exec.signal)
       const items = Array.isArray(listed?.items) ? listed.items : []
@@ -4115,10 +4124,7 @@ export function apply(ctx, config = {}) {
         if (input.include_archived !== true && archived.has(id)) continue
         if (input.include_subagents !== true && summary.origin === 'subagent') continue
         if (filter !== undefined) {
-          const owned = owner.get(id)
-          const sameRegistered = owned !== undefined && owned.id === filter.id
-          const samePath = normalizeDir(summary.cwd) === normalizeDir(filter.path)
-          if (!sameRegistered && !samePath) continue
+          if (!belongsToWorkspace(owner.get(id)?.id, summary.cwd, filter, filterDir)) continue
         }
         candidates.push(summary)
       }
@@ -4388,9 +4394,7 @@ export function apply(ctx, config = {}) {
       const blank = events === undefined ? summary?.blank : !events.some((event) => event.type === 'turn/start')
       const workspaceMatches = wantedWorkspace === undefined
         ? undefined
-        : owner !== undefined
-          ? owner.id === wantedWorkspace.id
-          : normalizeDir(header.cwd) === normalizeDir(wantedWorkspace.path)
+        : belongsToWorkspace(owner?.id, header.cwd, wantedWorkspace, workspaceDir(wantedWorkspace))
       return {
         ok: true,
         sessionId: targetId,
@@ -4613,7 +4617,7 @@ export function apply(ctx, config = {}) {
         }
         const childId = typeof activation?.childId === 'string' ? activation.childId : String(activation?.childId ?? '')
         if (childId.length === 0) throw new Error('subagents.startActivation returned no child id.')
-        const parentWorkspace = await workspaceOf(parentInspection.meta.cwd)
+        const parentWorkspace = ownerOf(parentId) ?? await workspaceOf(parentInspection.meta.cwd)
         return {
           ok: true,
           sessionId: childId,
@@ -4621,7 +4625,7 @@ export function apply(ctx, config = {}) {
           parentSessionId: parentId,
           ...(typeof activation?.name === 'string' ? { name: activation.name } : {}),
           parentResumed,
-          workspace: parentWorkspace?.title ?? parentInspection.meta.cwd,
+          workspace: parentWorkspace === undefined ? parentInspection.meta.cwd : workspaceName(parentWorkspace),
           permission: callerMode(parentAgent.session),
           ...(agentPreset === undefined ? {} : { agentPreset }),
           provider: selection.provider,
@@ -4648,14 +4652,16 @@ export function apply(ctx, config = {}) {
       let workspace = namedWorkspace
       let cwd
       if (workspace !== undefined) {
-        cwd = workspace.path
+        cwd = workspaceDir(workspace)
       } else {
         const ownDir = callerDir(caller)
-        workspace = await workspaceOf(ownDir)
-        cwd = workspace?.path ?? ownDir
+        workspace = ownerOf(caller.id) ?? await workspaceOf(ownDir)
+        cwd = workspace === undefined ? ownDir : workspaceDir(workspace)
       }
       if (typeof cwd !== 'string' || cwd.length === 0) {
-        throw new Error('The caller session has no working directory; pass workspace_id or workspace explicitly.')
+        throw new Error(workspace === undefined
+          ? 'The caller session has no working directory; pass workspace_id or workspace explicitly.'
+          : 'Workspace "' + workspaceName(workspace) + '" has no readable default environment directory; pass another workspace_id or workspace.')
       }
 
       const basePreset = ctx.sessionProjections.stateOf(caller, 'agentPreset') ?? caller.header?.agentPreset
@@ -4665,7 +4671,7 @@ export function apply(ctx, config = {}) {
         : (typeof basePreset === 'string' && basePreset.length > 0 ? basePreset : undefined)
 
       const selection = await resolveModelChoice(input.model, input.reasoning_effort, callerSelection(caller))
-      const workspaceLabel = workspace === undefined ? cwd : (workspace.title ?? workspace.path)
+      const workspaceLabel = workspace === undefined ? cwd : workspaceName(workspace)
 
       let blankId
       if (reuseBlank) {
@@ -4679,7 +4685,7 @@ export function apply(ctx, config = {}) {
           throw new Error(`Could not list Sessions to reuse a blank one: ${messageOf(error)}`)
         }
         blankId = reusableBlankId(Array.isArray(listedForReuse?.items) ? listedForReuse.items : [], {
-          workspacePath: workspace.path,
+          workspacePath: cwd,
           workspaceSessionIds: Array.isArray(workspace.sessionIds) ? workspace.sessionIds : [],
           archivedIds: [...archivedSet()],
           ...(agentPreset === undefined ? {} : { agentPreset })
@@ -6060,7 +6066,7 @@ export function apply(ctx, config = {}) {
       }
       const alreadyArchived = archivedSet()
       const candidates = Array.isArray(workspace.sessionIds) ? workspace.sessionIds.filter((id) => !alreadyArchived.has(id)) : []
-      const workspaceTitle = String(workspace.title ?? workspace.path ?? '')
+      const workspaceTitle = workspaceName(workspace)
       if (candidates.length === 0) {
         return { ok: true, workspaceId: String(workspace.id), workspaceTitle, archivedSessionIds: [], total: 0 }
       }
@@ -6195,7 +6201,7 @@ export function apply(ctx, config = {}) {
     name: 'session_move',
     description:
       '把一个会话迁移到另一个工作区（目标用 id / 标题 / 路径指定）。' +
-      'DSH 的会话工作区由不可变的 header.cwd 决定：若会话 cwd 与目标工作区路径不同，会在目标工作区用同一份日志重建会话（新 id）并归档原会话，返回 rehomed=true 与新 sessionId（原 id 在 previousSessionId）；cwd 已一致时只改工作区归属，id 不变。' +
+      'DSH 0.4 起工作区归属由工作区记账决定、与会话 cwd 无关：移动只更改工作区归属（必要时从旧工作区 detach），会话 id、目录与日志保持不变，返回 rehomed=false；兼容 DSH 0.3 时，若 cwd 与目标目录不同则仍会用同一份日志重建会话（新 id）并归档原会话，返回 rehomed=true 与新 sessionId（原 id 在 previousSessionId）。' +
       '正在运行的会话会先等它结束。不能迁移当前会话自己。默认只允许迁移自己工作区内的会话（推出到别的工作区）；从别的工作区取出需要 allowCrossWorkspace=true。' +
       '发起方不是完全权限时，每次迁移都需要一次用户授权。',
     parameters: {
@@ -6253,7 +6259,7 @@ export function apply(ctx, config = {}) {
       if (!general.allowCrossWorkspace) {
         // Pushing a Session out of the caller's own workspace is fine; pulling
         // one in from another workspace needs an explicit grant.
-        const ownWorkspace = await workspaceOf(callerDir(caller))
+        const ownWorkspace = ownerOf(caller.id) ?? await workspaceOf(callerDir(caller))
         if (ownWorkspace !== undefined && owner !== undefined && owner.id !== ownWorkspace.id) {
           throw new Error(
             `Session ${sourceId} belongs to another workspace "${owner.title}"; by default only sessions from the caller's own workspace can be moved. ` +
@@ -6266,7 +6272,7 @@ export function apply(ctx, config = {}) {
         return {
           ok: true,
           sessionId: sourceId,
-          workspace: target.title ?? target.path,
+          workspace: workspaceName(target),
           rehomed: false,
           unchanged: true
         }
@@ -6274,22 +6280,43 @@ export function apply(ctx, config = {}) {
 
       const title = titleFromEvents(Array.isArray(inspection.events) ? inspection.events : [])
       const waitedMs = await settleBeforeWrite(exec, sourceId)
-      const workspaceLabel = target.title ?? target.path
+      const targetDir = workspaceDir(target)
+      const workspaceLabel = workspaceName(target)
+      const membershipOnly = workspaceUsesEnvironment(ctx.workspaceRegistry, target)
+      const relocates = !membershipOnly && normalizeDir(sourceHeader.cwd) !== normalizeDir(targetDir)
+      const explanationEn = membershipOnly
+        ? ' Only its workspace membership changes; its directory and history stay the same.'
+        : (relocates ? ' A different cwd rebuilds it under a new id and archives the original.' : '')
+      const explanationZh = membershipOnly
+        ? '只更改工作区归属，会话目录与历史保持不变。'
+        : (relocates ? '如果 cwd 不同，会以新 id 重建会话并归档原会话。' : '')
       await authorizeWrite(
         exec,
         'session_move',
         `move ${sourceId} to workspace ${workspaceLabel}`,
         {
           en: `Move Session ${sourceId}${title === undefined ? '' : ` "${title}"`} to workspace "${workspaceLabel}"? ` +
-            'A different cwd rebuilds it under a new id and archives the original.',
+            explanationEn,
           zh: `把会话 ${sourceId}${title === undefined ? '' : `「${title}」`}迁移到工作区「${workspaceLabel}」？` +
-            '如果 cwd 不同，会以新 id 重建会话并归档原会话。'
+            explanationZh
         }
       )
 
-      if (normalizeDir(sourceHeader.cwd) === normalizeDir(target.path)) {
+      /** Change only workspace accounting; restore the old owner when attaching fails. */
+      const moveMembership = async () => {
         if (owner !== undefined) await owner.detachSession(sourceId)
-        await attachTo(target, sourceId)
+        try {
+          await attachTo(target, sourceId)
+        } catch (error) {
+          if (owner !== undefined) {
+            try { await owner.attachSession(sourceId) } catch { /* keep the original attach error */ }
+          }
+          throw error
+        }
+      }
+
+      if (membershipOnly || normalizeDir(sourceHeader.cwd) === normalizeDir(targetDir)) {
+        await moveMembership()
         return {
           ok: true,
           sessionId: sourceId,
@@ -6305,7 +6332,7 @@ export function apply(ctx, config = {}) {
       if (boundary === undefined) {
         throw new Error(`Session ${sourceId} has not completed a turn yet, so there is no history to move.`)
       }
-      const created = await createRelocatedCopy(sourceHeader, events, boundary, target.path, exec.signal)
+      const created = await createRelocatedCopy(sourceHeader, events, boundary, targetDir, exec.signal)
       await attachTo(target, created.sessionId)
 
       let archivedSource = false
@@ -6589,7 +6616,13 @@ export function apply(ctx, config = {}) {
       const events = Array.isArray(manifest.events) ? manifest.events : []
       const header = manifest.header !== null && typeof manifest.header === 'object' ? manifest.header : {}
       const namedWorkspace = await resolveWorkspaceArg(input)
-      const cwd = namedWorkspace === undefined ? callerDir(caller) : namedWorkspace.path
+      const workspace = namedWorkspace ?? ownerOf(caller.id) ?? await workspaceOf(callerDir(caller))
+      const cwd = workspace === undefined ? callerDir(caller) : workspaceDir(workspace)
+      if (typeof cwd !== 'string' || cwd.length === 0) {
+        throw new Error(workspace === undefined
+          ? 'The caller session has no working directory; pass workspace_id or workspace explicitly.'
+          : 'Workspace "' + workspaceName(workspace) + '" has no readable default environment directory; pass another workspace_id or workspace.')
+      }
       await authorizeWrite(
         exec,
         'session_import',
@@ -6600,7 +6633,7 @@ export function apply(ctx, config = {}) {
         }
       )
       const created = await ctx.sessionController.create({
-        ...(namedWorkspace === undefined ? { cwd } : { workspaceId: namedWorkspace.id }),
+        ...(workspace === undefined ? { cwd } : { workspaceId: workspace.id }),
         ...(typeof header.agentPreset === 'string' ? { agentPreset: header.agentPreset } : {})
       })
       const sessionId = typeof created?.sessionId === 'string' ? created.sessionId : String(created?.sessionId ?? '')
@@ -6715,7 +6748,15 @@ export function apply(ctx, config = {}) {
     if ((input.workspace_id !== undefined || input.workspace !== undefined) && explicit === undefined) {
       throw new Error('WORKSPACE_UNRESOLVED the requested workspace could not be resolved.')
     }
-    const directory = explicit?.path ?? callerDir(caller)
+    let directory
+    if (explicit !== undefined) {
+      directory = workspaceDir(explicit)
+      if (directory.length === 0) {
+        throw new Error('WORKSPACE_UNRESOLVED workspace "' + workspaceName(explicit) + '" has no readable default environment directory.')
+      }
+    } else {
+      directory = callerDir(caller)
+    }
     const canonical = boardKeyOf(directory)
     return {
       ...canonical,

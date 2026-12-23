@@ -46,10 +46,10 @@
 session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e576577-…" })
 ```
 
-- 接受 id、标题或规范路径；`session_list` / `session_create` / `session_move` 原有的 `workspace`
+- 接受 id、标题，或工作区默认环境主目录的规范路径（DSH 0.4 从 `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)` 读取；DSH 0.3 回退到 `path`）。同一标题或主目录对应多个工作区时按注册表顺序取第一个，需精确寻址请用 id；`session_list` / `session_create` / `session_move` 原有的 `workspace`
   参数保留为等价别名，两个同时给时必须指向同一个工作区，否则报错。
 - 目标会话不属于该工作区时直接报错，并说明它实际属于哪个工作区（`session_exists` 例外：
-  不报错，返回 `workspaceMatches: false`）。
+  不报错，返回 `workspaceMatches: false`）。DSH 0.4 的归属以工作区的 `sessionIds` 记账为准，允许会话的 cwd 与该工作区主目录不同；只有未被任何工作区记账的会话才按 cwd 与主目录回退匹配。
 - `workspace_list` 传 `workspace_id` 时只列这一个工作区。
 - `session_move` 的 `workspace_id` 是**目标**工作区；把会话从别的工作区取出仍受
   「自己工作区或 `allowCrossWorkspace`」约束。
@@ -57,9 +57,8 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 
 ## workspace_list
 
-读 `workspaceRegistry.list()`，每个工作区一行：标题、`path`、id、未归档会话数、
-`pathOk`（目录是否还在）与 `[你]`（当前会话所在工作区）。传 `workspace_id` 时只列该工作区。
-它的标题 / 路径 / id 可直接作为其它工具的 `workspace_id`——不用再靠猜或读错误信息。
+读 `workspaceRegistry.list()`，每个工作区一行：标题、`path`（DSH 0.4 是默认环境主目录 `environments.mainDirectory(defaultEnvironmentId)`；0.3 是原 `Workspace.path`）、id、未归档会话数、`pathOk`（目录当前是否存在且为目录；0.4 用实时文件系统检查，0.3 走 `status()`）与 `[你]`（优先取记账拥有调用者的工作区，其次按目录匹配；共享主目录时只标真正的归属工作区）。传 `workspace_id` 时只列该工作区。
+它的标题 / 主目录 / id 可直接作为其它工具的 `workspace_id`——不用再靠猜或读错误信息。
 
 ## workspace_create / workspace_rename / workspace_delete / workspace_move
 
@@ -67,7 +66,7 @@ session_send({ "session_id": "session-…", "text": "…", "workspace_id": "5e57
 
 - `workspace_create`：必填 `path`（已存在目录的绝对路径），可选 `title`。路径已注册时返回
   `created: false` 与已有工作区；新建时 `created: true`，并排在工作区顺序最前。
-- `workspace_rename`：必填 `workspace_id`、`title`（非空白且不能与其它工作区同名）。标题没变时
+- `workspace_rename`：必填 `workspace_id`、`title`（非空白；DSH 0.4 允许与其他工作区同名，按 id 精确寻址；按标题取注册表顺序第一个）。标题没变时
   `changed: false`，不写盘、不审批。
 - `workspace_delete`：必填 `workspace_id`。只移除注册信息和顺序位置；目录、日志与历史保留，
   相关会话变为无工作区归属。返回 `deleted: true` 与剩余 `workspaceIds`。
@@ -87,7 +86,7 @@ Host `sessionStatus` 的内存状态：`action: "read" | "unread"` 必填，`thr
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `workspace` | 当前会话所在工作区 | 标题 / 路径 / id；按 `workspaceId` 创建，所以会直接出现在该工作区下 |
+| `workspace` | 当前会话所在工作区 | 标题 / 主目录路径 / id；按 `workspaceId` 创建，所以会直接出现在该工作区下 |
 | `permission` | 当前会话的权限 | `read-only` / `workspace-write` / `danger-full-access`；**高于当前会话会被拒绝** |
 | `agent_preset` | 当前会话的 preset | 取自 `agentPreset` projection，退回 header |
 | `title` | 无 | 新会话的**初始标题**：创建后立即 `sessionController.rename` 写入并固定，之后的自动标题生成不会覆盖；要改已有会话用 `session_set_info` |
@@ -95,7 +94,7 @@ Host `sessionStatus` 的内存状态：`action: "read" | "unread"` 必填，`thr
 | `reasoning_effort` | 当前会话当前使用的强度 | 模型参数 |
 | `text` | 无 | 首条消息；给出时创建后立即投递并开始这一轮（这就是「发起」），省略只建空会话 |
 | `callback` | false | `true` 时这一轮结束后把输出自动推回本会话；需要同时给 `text` |
-| `reuse_blank` | false | `true` 时按新版管理器规则复用目标工作区内第一个可复用空白会话：未归档、属于该工作区、`cwd` 相同、已记录的 Agent Preset 兼容（未记录或与本次一致）。返回 `reused` 表示是否真的复用了；不能与 `parent_session_id` 同用。 |
+| `reuse_blank` | false | `true` 时按新版管理器规则复用目标工作区内第一个可复用空白会话：未归档、属于该工作区、`cwd` 等于工作区默认环境主目录、已记录的 Agent Preset 兼容（未记录或与本次一致）。返回 `reused` 表示是否真的复用了；不能与 `parent_session_id` 同用。 |
 | `parent_session_id` | 无 | 给出时**不建新会话**，而是在该会话下派生一个子代理（`subagents.startActivation`，`delivery: 'parent'`）；此时 `text` 必填（子代理的初始任务）、`title` 作为 label，`permission` / `callback` 会被拒绝；结果带 `mode: "subagent"`、`parentSessionId`、`name` |
 
 实现细节：
@@ -162,7 +161,7 @@ ToolView：设置调用完成后，行摘要从结果读取 `previousEffort`，�
 - `live` / `running` / `archived` / `readable`（`readable=false` 表示日志读不出来）；
 - `blank`、`title`、`workspace`、`cwd`、`parentSessionId`、`agentPreset`、`createdAt`。
 
-典型用途：`session_fork` / `session_move` 拿到新 id 后确认它真的可读；`session_send` 之前先确认目标 id 有效。
+典型用途：`session_fork` 或旧版 `session_move` 的重建分支拿到新 id 后确认它真的可读；`session_send` 之前先确认目标 id 有效。
 
 ## session_active
 
@@ -500,20 +499,23 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 
 ## session_move
 
-DSH 把「会话属于哪个工作区」绑定在**不可变的 `SessionHeader.cwd`** 上：`attachSession` 只接受
-`realpath(cwd) === workspace.path` 的会话。所以迁移分两种：
+**DSH 0.4** 起工作区归属由 `workspace.sessionIds` 记账决定，与会话不可变的 `SessionHeader.cwd` 无关；`attachSession` 也不再比对 cwd。因此迁移只调整归属：
 
-- **cwd 已等于目标工作区路径**：从原工作区 `detachSession`，再 `attachSession` 到目标；
-  **id 不变**。
+- 先 `detachSession` 原工作区（如有），再 `attachSession` 到目标工作区；`sessionId`、会话目录与全部历史保持不变，返回 `rehomed: false` 和原 `sessionId`。
+- 目标 attach 失败时会尽力把会话重新挂回原工作区，并返回该错误。
+- 跨工作区取出仍受默认边界限制（`allowCrossWorkspace` 或显式 `workspace_id`）。
+
+**DSH 0.3 兼容**：归属绑定在不可变 cwd，`attachSession` 只接受 `realpath(cwd) === workspace.path` 的会话。因此：
+
+- **cwd 已等于目标路径**：只从原工作区 `detachSession`，再 `attachSession` 到目标；id 不变。
 - **cwd 不同**：在目标工作区用同一份日志重建一个会话（新 id，`cwd` 写成目标路径，
   `isSeeded: true` + `session/end-seed` 标记），挂到目标工作区，然后归档原会话。
   返回 `rehomed: true`、新 `sessionId`、`previousSessionId`。原会话归档失败时返回
   `warning`，副本仍然可用。
 
-复制日志时会把**凡是 `data.sessionId` 等于源 id 的事件**都改写成新 id（包括后端投递水印
+仅 0.3 的重建分支复制日志时，会把**凡是 `data.sessionId` 等于源 id 的事件**都改写成新 id（包括后端投递水印
 `session-log-deepseek/delivery-accepted`）：v4 格式只允许「有 `parentSession` 且位于继承前缀内」的外来水印，
-而迁移出的是根会话，不改写会让整份日志判为损坏（`current-generation delivery marker
-names the wrong Session`）。只改这一个字段，不动对话内容。
+而迁移出的是根会话，不改写会让整份日志判为损坏（`current-generation delivery marker names the wrong Session`）。只改这一个字段，不动对话内容。
 
 不能迁移当前会话自己。默认只允许迁移**自己工作区内**的会话（推出到别的工作区）；
 从别的工作区取出需要 `allowCrossWorkspace: true`。
@@ -532,7 +534,7 @@ names the wrong Session`）。只改这一个字段，不动对话内容。
 ## workspace_team_task_*
 
 工作区级共享任务板（与内置 `team_task_*` 完全独立，数据存在 DSH 的 `storageDomain`，不进仓库）：
-同一个工作区目录下的所有会话看到同一块板；任务以工作区规范化路径为键，workspace 注册被删除重建后任务仍在。
+同一个工作区目录下的所有会话看到同一块板；未显式指定工作区时以调用者 cwd 为板键，显式 `workspace_id` 时以该工作区默认环境主目录为板键（DSH 0.4 为 `environments.mainDirectory(defaultEnvironmentId)`；0.3 为原 `path`）。任务以规范化路径为键，workspace 注册被删除重建后任务仍在。
 
 | 工具 | 权限 | 说明 |
 |---|---|---|

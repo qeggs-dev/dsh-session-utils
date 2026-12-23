@@ -1,8 +1,8 @@
 {
   "name": "@qeggs-dev/dsh-session-utils",
-  "version": "0.21.1",
+  "version": "0.22.0",
   "type": "module",
-  "description": "Git-like Session operations for Agents: list, inspect, create, send to, wait for, fork, archive and unarchive, pin, move, change the permission and reasoning effort of Sessions; archive every Session of a workspace; address subagents, search Session history, configure per-tool approvals, and copy the current Session ID from the composer.",
+  "description": "Git-like Session operations for Agents: list, inspect, create, send to, wait for, fork, archive and unarchive, pin, move, change the permission and reasoning effort of Sessions; archive every Session of a workspace; work with DSH 0.3 legacy workspaces and DSH 0.4 default-environment workspaces; address subagents, search Session history, configure per-tool approvals, and copy the current Session ID from the composer.",
   "license": "MIT",
   "author": "Qeggs",
   "repository": {
@@ -28,6 +28,7 @@
     "./archive": "./archive.js",
     "./pause": "./pause.js",
     "./workspace-tasks": "./workspace-tasks.js",
+    "./workspace-env": "./workspace-env.js",
     "./tool-shell": "./tool-shell.js",
     "./wait-hub": "./wait-hub.js",
     "./live-updates": "./live-updates.js",
@@ -43,6 +44,7 @@
     "archive.js",
     "pause.js",
     "workspace-tasks.js",
+    "workspace-env.js",
     "tool-shell.js",
     "wait-hub.js",
     "live-updates.js",

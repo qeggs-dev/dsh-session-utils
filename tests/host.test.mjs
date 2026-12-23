@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
 import { Readable } from 'node:stream'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -20,8 +20,11 @@ process.env.DSH_PROFILE_DIR = mkdtempSync(join(tmpdir(), 'dsh-session-utils-test
 import { apply, inject, name } from '../host.js'
 import { CONCEPT_SKILLS, INITIAL_PROMPT, conceptSkillIndex } from '../concepts.js'
 
-const CALLER_CWD = 'D:\\Projects\\demo'
-const OTHER_CWD = 'D:\\Projects\\other'
+const TEST_WORKSPACE_ROOT = mkdtempSync(join(tmpdir(), 'dsh-session-utils-workspace-'))
+const CALLER_CWD = join(TEST_WORKSPACE_ROOT, 'demo')
+const OTHER_CWD = join(TEST_WORKSPACE_ROOT, 'other')
+const FRESH_CWD = join(TEST_WORKSPACE_ROOT, 'fresh')
+for (const directory of [CALLER_CWD, OTHER_CWD, FRESH_CWD]) mkdirSync(directory, { recursive: true })
 const SELF_ID = 'session-self'
 
 /** Two completed turns; enough for move's re-home cut. */
@@ -158,37 +161,50 @@ function harness(options = {}) {
     }
   }
 
-  const workspaces = options.workspaces ?? [
-    {
-      id: 'ws-demo',
-      title: 'Demo',
-      path: CALLER_CWD,
-      sessionIds: ['session-source', SELF_ID],
-      async setTitle(title) {
-        this.title = title
+  // The default fixture models the DSH 0.4 workspace/environment API: a record
+  // owns a default environment and has neither path nor status().
+  const workspaceShape = options.workspaceShape ?? 'environment'
+  const environments = new Map()
+
+  /** Build one fake workspace for the selected Host shape. */
+  function makeWorkspace(id, title, directory, sessionIds = []) {
+    const workspace = {
+      id,
+      title,
+      sessionIds: [...sessionIds],
+      async setTitle(next) {
+        this.title = next
       },
-      async attachSession(id) {
-        state.calls.push({ kind: 'attach', workspace: this.id, id })
+      async attachSession(sessionId) {
+        state.calls.push({ kind: 'attach', workspace: this.id, id: sessionId })
+        const ownedBy = workspaces.find((candidate) => candidate.id !== this.id && candidate.sessionIds.includes(sessionId))
+        if (ownedBy !== undefined) throw new Error(`Session ${sessionId} is already accounted by workspace ${ownedBy.id}.`)
+        if (!this.sessionIds.includes(sessionId)) this.sessionIds.unshift(sessionId)
       },
-      async detachSession(id) {
-        state.calls.push({ kind: 'detach', workspace: this.id, id })
-      }
-    },
-    {
-      id: 'ws-other',
-      title: 'Other',
-      path: OTHER_CWD,
-      sessionIds: [],
-      async setTitle(title) {
-        this.title = title
-      },
-      async attachSession(id) {
-        state.calls.push({ kind: 'attach', workspace: this.id, id })
-      },
-      async detachSession(id) {
-        state.calls.push({ kind: 'detach', workspace: this.id, id })
+      async detachSession(sessionId) {
+        state.calls.push({ kind: 'detach', workspace: this.id, id: sessionId })
+        this.sessionIds = this.sessionIds.filter((entry) => entry !== sessionId)
       }
     }
+    if (workspaceShape === 'legacy') {
+      workspace.path = directory
+      workspace.status = async () => existsSync(directory) ? 'ok' : 'missing-dir'
+      return workspace
+    }
+    const environmentId = `env-${id}`
+    workspace.defaultEnvironmentId = environmentId
+    environments.set(environmentId, {
+      id: environmentId,
+      resources: [{ kind: 'dir', path: directory }],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z'
+    })
+    return workspace
+  }
+
+  const workspaces = options.workspaces ?? [
+    makeWorkspace('ws-demo', 'Demo', CALLER_CWD, ['session-source', SELF_ID]),
+    makeWorkspace('ws-other', 'Other', OTHER_CWD)
   ]
 
   /**
@@ -425,27 +441,35 @@ function harness(options = {}) {
       get pinnedSessionIds() {
         return [...state.pinned]
       },
+      ...(workspaceShape === 'legacy' ? {} : {
+        environments: {
+          mainDirectory(id) {
+            const environment = environments.get(id)
+            if (environment === undefined) throw new Error(`Environment ${id} not found`)
+            return environment.resources[0].path
+          },
+          get(id) {
+            return environments.get(id)
+          }
+        }
+      }),
       async resolveByPath(path) {
-        return workspaces.find((workspace) => workspace.path.toLowerCase() === String(path).toLowerCase())
+        return workspaces.find((workspace) => {
+          const directory = workspace.defaultEnvironmentId === undefined
+            ? workspace.path
+            : environments.get(workspace.defaultEnvironmentId)?.resources[0].path
+          return typeof directory === 'string' && directory.toLowerCase() === String(path).toLowerCase()
+        })
       },
       async create(path, title) {
         state.calls.push({ kind: 'workspaceCreate', path, title })
-        const existing = workspaces.find((workspace) => workspace.path.toLowerCase() === String(path).toLowerCase())
+        const existing = await this.resolveByPath(path)
         if (existing !== undefined) return existing
-        const workspace = {
-          id: 'ws-new',
-          title: title ?? String(path).split(/[\\/]/).filter(Boolean).at(-1) ?? 'New',
-          path,
-          sessionIds: [],
-          async setTitle(next) {
-            this.title = next
-          },
-          async attachSession() {},
-          async detachSession() {},
-          async status() {
-            return 'ok'
-          }
-        }
+        const workspace = makeWorkspace(
+          'ws-new',
+          title ?? String(path).split(/[\\/]/).filter(Boolean).at(-1) ?? 'New',
+          path
+        )
         workspaces.unshift(workspace)
         return workspace
       },
@@ -453,7 +477,8 @@ function harness(options = {}) {
         state.calls.push({ kind: 'workspaceDelete', id })
         const index = workspaces.findIndex((workspace) => workspace.id === id)
         if (index === -1) return false
-        workspaces.splice(index, 1)
+        const [removed] = workspaces.splice(index, 1)
+        if (removed?.defaultEnvironmentId !== undefined) environments.delete(removed.defaultEnvironmentId)
         return true
       },
       async insertBefore(id, beforeId) {
@@ -610,7 +635,7 @@ function harness(options = {}) {
     listener({ id: sessionId }, event)
   }
 
-  return { ctx, tools, exec, state, workspaces, webRoutes, addSession, emitSession, setAgentStatus, agentFor, waitProviders }
+  return { ctx, tools, exec, state, workspaces, environments, makeWorkspace, webRoutes, addSession, emitSession, setAgentStatus, agentFor, waitProviders }
 }
 
 test('plugin identity', () => {
@@ -1187,27 +1212,18 @@ test('session_archive refuses the caller itself and subagent sessions', async ()
 
 test('session_move re-accounts a session whose cwd already matches the target', async () => {
   const h = harness()
-  h.workspaces.push({
-    id: 'ws-demo-copy',
-    title: 'Demo copy',
-    path: 'D:\\Projects\\demo',
-    sessionIds: [],
-    async attachSession(id) {
-      h.state.calls.push({ kind: 'attach', workspace: this.id, id })
-    },
-    async detachSession(id) {
-      h.state.calls.push({ kind: 'detach', workspace: this.id, id })
-    }
-  })
+  h.workspaces.push(h.makeWorkspace('ws-demo-copy', 'Demo copy', CALLER_CWD))
   const result = await h.tools.get('session_move').execute({ description: 'test', session_id: 'session-source', workspace: 'Demo copy' }, h.exec)
   assert.equal(result.rehomed, false)
   assert.equal(result.sessionId, 'session-source')
   assert.deepEqual(h.state.calls.filter((call) => call.kind === 'detach').map((call) => call.workspace), ['ws-demo'])
   assert.deepEqual(h.state.calls.filter((call) => call.kind === 'attach').map((call) => call.workspace), ['ws-demo-copy'])
+  assert.ok(h.workspaces.find((workspace) => workspace.id === 'ws-demo-copy').sessionIds.includes('session-source'))
+  assert.ok(!h.workspaces.find((workspace) => workspace.id === 'ws-demo').sessionIds.includes('session-source'))
 })
 
-test('session_move re-homes a session into a different directory and archives the source', async () => {
-  const h = harness()
+test('legacy 0.3 session_move re-homes into a different directory and archives the source', async () => {
+  const h = harness({ workspaceShape: 'legacy' })
   const result = await h.tools.get('session_move').execute({ description: 'test', session_id: 'session-source', workspace: 'Other' }, h.exec)
   assert.equal(result.rehomed, true)
   assert.equal(result.previousSessionId, 'session-source')
@@ -1241,6 +1257,85 @@ test('workspace_list reports paths, counts, and the caller workspace', async () 
   assert.equal(other.sessions, 0)
 })
 
+test('workspace_list marks only the accounting owner current when main directories coincide', async () => {
+  const h = harness()
+  h.workspaces.push(h.makeWorkspace('ws-demo-copy', 'Demo copy', CALLER_CWD))
+  const result = await h.tools.get('workspace_list').execute({ description: 'test' }, h.exec)
+  assert.equal(result.total, 3)
+  const demo = result.workspaces.find((workspace) => workspace.id === 'ws-demo')
+  const copy = result.workspaces.find((workspace) => workspace.id === 'ws-demo-copy')
+  assert.equal(demo.path, CALLER_CWD)
+  assert.equal(copy.path, CALLER_CWD)
+  assert.equal(demo.pathOk, true)
+  assert.equal(copy.pathOk, true)
+  assert.equal(demo.current, true)
+  assert.equal(copy.current, false, 'same main directory must not make another workspace current')
+  assert.equal(h.workspaces[0].path, undefined, 'the fixture has no legacy Workspace.path')
+  assert.equal(h.workspaces[0].status, undefined, 'the fixture has no legacy Workspace.status()')
+})
+
+test('workspace_list checks the live main directory when workspace.status() is absent', async () => {
+  const h = harness()
+  const missingDirectory = join(TEST_WORKSPACE_ROOT, 'missing-environment-directory')
+  h.workspaces.push(h.makeWorkspace('ws-missing-dir', 'Missing dir', missingDirectory))
+  const result = await h.tools.get('workspace_list').execute({ description: 'test' }, h.exec)
+  const listed = result.workspaces.find((workspace) => workspace.id === 'ws-missing-dir')
+  assert.equal(listed.path, missingDirectory)
+  assert.equal(listed.pathOk, false)
+  assert.equal(result.workspaces.find((workspace) => workspace.id === 'ws-demo').pathOk, true)
+})
+
+test('legacy 0.3 workspace_list still reads Workspace.path and Workspace.status()', async () => {
+  const h = harness({ workspaceShape: 'legacy' })
+  const list = h.tools.get('workspace_list')
+  let result = await list.execute({ description: 'test' }, h.exec)
+  assert.equal(result.workspaces.find((workspace) => workspace.id === 'ws-demo').path, CALLER_CWD)
+  assert.equal(result.workspaces.find((workspace) => workspace.id === 'ws-demo').pathOk, true)
+  h.workspaces[0].status = async () => 'missing-dir'
+  result = await list.execute({ description: 'test' }, h.exec)
+  assert.equal(result.workspaces.find((workspace) => workspace.id === 'ws-demo').pathOk, false)
+})
+
+test('workspace filters and session_info prefer accounting ownership over a shared or different cwd', async () => {
+  const h = harness()
+  h.workspaces.push(h.makeWorkspace('ws-demo-copy', 'Demo copy', CALLER_CWD))
+  h.addSession('session-copy-owned', { meta: { cwd: CALLER_CWD } })
+  h.workspaces[2].sessionIds.push('session-copy-owned')
+  h.addSession('session-owned-outside', { meta: { cwd: OTHER_CWD } })
+  h.workspaces[0].sessionIds.push('session-owned-outside')
+
+  const inDemo = await h.tools.get('session_list').execute({ description: 'test', workspace_id: 'ws-demo' }, h.exec)
+  const demoIds = inDemo.sessions.map((session) => session.sessionId)
+  assert.ok(demoIds.includes('session-source'))
+  assert.ok(demoIds.includes('session-owned-outside'), 'owner decides even when cwd differs')
+  assert.ok(!demoIds.includes('session-copy-owned'), 'same cwd does not override another owner')
+  const inCopy = await h.tools.get('session_list').execute({ description: 'test', workspace_id: 'ws-demo-copy' }, h.exec)
+  assert.deepEqual(inCopy.sessions.map((session) => session.sessionId), ['session-copy-owned'])
+
+  const info = await h.tools.get('session_info').execute({
+    description: 'test', session_id: 'session-copy-owned', workspace_id: 'ws-demo-copy'
+  }, h.exec)
+  assert.equal(info.workspace, 'Demo copy', 'display name comes from the accounting owner')
+  assert.equal(info.workspaceMatches, true)
+  const infoWrong = await h.tools.get('session_info').execute({
+    description: 'test', session_id: 'session-copy-owned', workspace_id: 'ws-demo'
+  }, h.exec)
+  assert.equal(infoWrong.workspaceMatches, false)
+  const infoOutside = await h.tools.get('session_info').execute({
+    description: 'test', session_id: 'session-owned-outside', workspace_id: 'ws-demo'
+  }, h.exec)
+  assert.equal(infoOutside.workspace, 'Demo')
+  assert.equal(infoOutside.workspaceMatches, true)
+  const exists = await h.tools.get('session_exists').execute({
+    description: 'test', session_id: 'session-owned-outside', workspace_id: 'ws-demo'
+  }, h.exec)
+  assert.equal(exists.workspaceMatches, true)
+  const existsWrong = await h.tools.get('session_exists').execute({
+    description: 'test', session_id: 'session-copy-owned', workspace_id: 'ws-demo'
+  }, h.exec)
+  assert.equal(existsWrong.workspaceMatches, false)
+})
+
 test('session_archive can hide a Session whose log cannot be inspected', async () => {
   const h = harness()
   h.state.inspected.delete('session-source')
@@ -1249,8 +1344,8 @@ test('session_archive can hide a Session whose log cannot be inspected', async (
   assert.equal(h.state.calls.filter((call) => call.kind === 'archive').length, 1)
 })
 
-test('session_move rewrites backend delivery markers to the new Session id', async () => {
-  const h = harness()
+test('legacy 0.3 session_move rewrites backend delivery markers to the new Session id', async () => {
+  const h = harness({ workspaceShape: 'legacy' })
   const events = sampleEvents()
   events.push({
     type: 'session-log-deepseek/delivery-accepted',
@@ -1266,6 +1361,20 @@ test('session_move rewrites backend delivery markers to the new Session id', asy
   assert.equal(marker.data.sessionId, result.sessionId)
   assert.equal(marker.data.throughSeq, 4)
   assert.equal(handle.options.inheritedEventCount, 6)
+})
+
+test('session_move restores the previous owner when attaching the target workspace fails', async () => {
+  const h = harness()
+  const target = h.workspaces.find((workspace) => workspace.id === 'ws-other')
+  target.attachSession = async () => { throw new Error('attach denied') }
+  await assert.rejects(
+    () => h.tools.get('session_move').execute({ description: 'test', session_id: 'session-source', workspace_id: 'ws-other' }, h.exec),
+    /failed: attach denied/
+  )
+  assert.ok(h.workspaces.find((workspace) => workspace.id === 'ws-demo').sessionIds.includes('session-source'), 'the old owner must be restored')
+  assert.ok(!target.sessionIds.includes('session-source'))
+  assert.equal(h.state.persisted.length, 0, 'a membership move must not rebuild the log')
+  assert.equal(h.state.calls.filter((call) => call.kind === 'archive').length, 0)
 })
 
 test('session_move refuses self, unknown workspaces, and cross-workspace pulls by default', async () => {
@@ -2077,8 +2186,12 @@ test('session_create and session_move accept workspace_id as the target', async 
     { description: 'test', session_id: 'session-source', workspace_id: 'Other' },
     h.exec
   )
-  assert.equal(moved.rehomed, true)
-  assert.equal(moved.previousSessionId, 'session-source')
+  assert.equal(moved.rehomed, false, 'DSH 0.4 membership moves never rebuild the Session')
+  assert.equal(moved.sessionId, 'session-source')
+  assert.equal(moved.previousSessionId, undefined)
+  assert.equal(h.state.persisted.length, 0)
+  assert.ok(h.workspaces.find((workspace) => workspace.id === 'ws-other').sessionIds.includes('session-source'))
+  assert.ok(!h.workspaces.find((workspace) => workspace.id === 'ws-demo').sessionIds.includes('session-source'))
 })
 
 test('session_send interrupt steers immediately without waiting', async () => {
@@ -2398,6 +2511,9 @@ test('session_export writes a zip and session_import replays it into a new sessi
   assert.equal(imported.ok, true)
   assert.equal(imported.sessionId, 'session-new')
   assert.equal(imported.events, 5)
+  const importRequest = h.state.calls.filter((call) => call.kind === 'create').at(-1).request
+  assert.equal(importRequest.workspaceId, 'ws-demo', '0.4 import joins the caller workspace by id, not by cwd')
+  assert.equal(importRequest.cwd, undefined)
   const live = h.state.live.get('session-new')
   assert.deepEqual(live.appended.map((entry) => entry.type), [
     'user/message',
@@ -3090,21 +3206,21 @@ test('session_mark shares read/unread state through the Host sessionStatus servi
 test('workspace_create registers an existing directory once', async () => {
   const h = harness()
   const create = h.tools.get('workspace_create')
-  let result = await create.execute({ description: 'create', path: 'D:\\Projects\\fresh', title: 'Fresh title' }, h.exec)
+  let result = await create.execute({ description: 'create', path: FRESH_CWD, title: 'Fresh title' }, h.exec)
   assert.equal(result.created, true)
   assert.equal(result.workspace.id, 'ws-new')
   assert.equal(result.workspace.title, 'Fresh title')
-  assert.equal(result.workspace.path, 'D:\\Projects\\fresh')
+  assert.equal(result.workspace.path, FRESH_CWD)
   assert.equal(h.workspaces[0].id, 'ws-new', 'new workspaces are prepended to durable order')
-  assert.ok(h.state.calls.some((call) => call.kind === 'workspaceCreate' && call.path === 'D:\\Projects\\fresh' && call.title === 'Fresh title'))
+  assert.ok(h.state.calls.some((call) => call.kind === 'workspaceCreate' && call.path === FRESH_CWD && call.title === 'Fresh title'))
   const approvalsBefore = h.state.calls.filter((call) => call.kind === 'approval').length
-  result = await create.execute({ description: 'again', path: 'D:\\Projects\\fresh', title: 'Ignored' }, h.exec)
+  result = await create.execute({ description: 'again', path: FRESH_CWD, title: 'Ignored' }, h.exec)
   assert.equal(result.created, false)
   assert.equal(result.workspace.title, 'Fresh title')
   assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, approvalsBefore, 'reusing an existing workspace needs no approval')
 })
 
-test('workspace_rename enforces unique non-blank titles and skips no-op writes', async () => {
+test('workspace_rename allows duplicate non-blank titles and skips no-op writes', async () => {
   const h = harness()
   const rename = h.tools.get('workspace_rename')
   let result = await rename.execute({ description: 'rename', workspace_id: 'ws-other', title: '  Renamed  ' }, h.exec)
@@ -3112,9 +3228,12 @@ test('workspace_rename enforces unique non-blank titles and skips no-op writes',
   assert.equal(result.workspace.title, 'Renamed')
   assert.equal(h.workspaces[1].title, 'Renamed')
   const approvalsBefore = h.state.calls.filter((call) => call.kind === 'approval').length
-  await assert.rejects(rename.execute({ description: 'conflict', workspace_id: 'ws-other', title: 'Demo' }, h.exec), /already in use/)
+  result = await rename.execute({ description: 'duplicate', workspace_id: 'ws-other', title: 'Demo' }, h.exec)
+  assert.equal(result.changed, true, 'DSH 0.4 accepts another workspace title')
+  assert.equal(h.workspaces[1].title, 'Demo')
+  assert.equal(h.workspaces[0].title, 'Demo')
   await assert.rejects(rename.execute({ description: 'blank', workspace_id: 'ws-other', title: '   ' }, h.exec), /non-blank title/)
-  result = await rename.execute({ description: 'noop', workspace_id: 'ws-other', title: 'Renamed' }, h.exec)
+  result = await rename.execute({ description: 'noop', workspace_id: 'ws-other', title: 'Demo' }, h.exec)
   assert.equal(result.changed, false)
   assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, approvalsBefore)
   await assert.rejects(rename.execute({ description: 'missing', workspace_id: 'ws-none', title: 'X' }, h.exec), /not found/)

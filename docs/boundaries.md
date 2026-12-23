@@ -1,7 +1,7 @@
 # 已知边界（@qeggs-dev/dsh-session-utils）
 
 - 读的是**已提交**日志：`session_wait` 返回的是本轮的助手消息，不含未提交的流式增量。
-- `session_move` 的跨路径迁移一定换 id——这是 DSH 的 header.cwd 约束，不是本插件的选择。
+- `session_move` 在 DSH 0.4 中只改工作区归属，不因目录不同而更换 id；只有兼容 DSH 0.3 的跨目录重建分支才会换 id（旧版 header.cwd 约束）。
 - `session_archive` 归档后，目标会话的排队消息不会被执行（其 turn 以 `blocked` 结束）。
 - 工作区边界是进程级配置，不按会话记忆。
 - 新版会话管理器里仍属浏览器本地的状态不由 Host 工具代管：手动拖拽排序、分组/平铺与归档筛选、
@@ -21,10 +21,10 @@
   的任务（`target.kind === 'new'` 不列）；读取不会激活会话或任务；没有安装 schedule 服务时为空数组。
   `nextRunAt` 取 `scheduledAt` 与 `deliveryFloorEndsAt` 的较晚者（与网页端时钟一致）。
 - `session_create` 的空白会话复用需要显式 `reuse_blank: true`，只对已注册工作区按管理器规则选
-  “列表首个满足条件的空白会话”（未归档、属于该工作区、cwd 相同、preset 兼容）；默认仍然总是新建。
+  “列表首个满足条件的空白会话”（未归档、属于该工作区、cwd 等于工作区默认环境主目录、preset 兼容）；默认仍然总是新建。
   Host 若判定不可复用会新建并返回另一个 id，结果 `reused: false`。
 - 工作区生命周期工具只操作注册表：`workspace_delete` 保留目录、会话日志与历史（会话变为无工作区归属，
-  重新创建会得到新的工作区 id）；`workspace_rename` 要求标题非空白且唯一；`workspace_move` 调整的是
+  重新创建会得到新的工作区 id）；`workspace_rename` 要求标题非空白，但 DSH 0.4 允许与其他工作区同名（按 id 精确寻址；同名或共享主目录时按名称/路径解析取注册表顺序第一个）；`workspace_move` 调整的是
   持久工作区顺序（DOM insertBefore 语义），不会改变管理器里浏览器本地的临时视图状态。
 - 置顶是注册表全局的（最近置顶在前）。归档会在同一次持久写入里移除置顶；取消归档与取消置顶都不会恢复置顶。
 - `workspace_archive_sessions` 对应管理器的“归档所有会话”，**从不停止工作**：任一成员活跃就整体拒绝。
@@ -32,7 +32,7 @@
   调用方自身跑工具时也是活跃回合，因此通常无法用它归档“自己所在的工作区”；错误会明确指出这一点。
 - `session_archive` 默认不再在 `WorkspaceActiveSessionError` 后自动停止活动（旧版本的行为）；只列出活跃项并报错。
   `stop_activity: true` 才会停止进行中的回合、子代理、后台任务与定时提醒，审批卡会写明这一点。
-- `session_pin` / `session_unarchive` / `workspace_archive_sessions` 依赖 DSH 0.3 的 `workspaceRegistry`
+- `session_pin` / `session_unarchive` / `workspace_archive_sessions` 依赖 DSH 0.3+ 的 `workspaceRegistry`
   置顶与取消归档接口；在旧 Host 上调用会得到明确的 unsupported 错误。
 - `session_search` 的并行 worker 池用 SharedArrayBuffer 停止标志协作取消，**绝不调用 `worker.terminate()`**：
   Electron / Node 24 在 worker 构造 zstd 解压上下文期间被 terminate 会触发原生断言

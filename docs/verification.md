@@ -5,14 +5,15 @@
 - Host：`workspace_list` 能列出工作区（标题 / 路径 / id）；`session_exists` 能判定 id 是否存在；
   `session_create` 能按参数建出会话（带 `text` 时会开始一轮）；`session_list` 能列出本工作区会话；
   `session_send` + `session_wait` 能拿到回复；`session_fork` 会产生子会话；
-  `session_archive` 会让会话从列表消失；`session_move` 能跨工作区重建且新会话可读（标题不丢）。
+  `session_archive` 会让会话从列表消失；`session_move` 能迁移工作区归属（DSH 0.4 保持同一 sessionId 与历史，`rehomed: false`；DSH 0.3 兼容重建时新会话可读、标题不丢）。
 - 新版会话管理器适配：`session_pin`（action=pin）后侧栏置顶区出现该会话、`session_list` 里它排在最前且
   `pinned: true`；`session_unarchive` 后已归档会话回到列表原位（不恢复置顶）；
   `workspace_archive_sessions` 只归档该工作区未归档成员，遇到活跃成员整体拒绝；
   `session_archive` 遇到残留活动会报错并列出活动，只有 `stop_activity: true` 才停止并归档。
 - 工作区生命周期（用临时目录验证，不拿真实项目试删）：`workspace_create` 后新工作区出现在
-  `workspace_list` 最前；`workspace_rename` 后标题更新且重名被拒；`workspace_move` 调整顺序；
+  `workspace_list` 最前；`workspace_rename` 后标题更新且允许与其他工作区同名（id 仍唯一）；`workspace_move` 调整顺序；
   `workspace_delete` 只移除注册项，目录与会话日志仍在。
+- DSH 0.4.0-alpha.1 工作区环境：升级并重启后（本插件不自行重启），`workspace_list` 的 `path` 来自 `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)`，`pathOk` 实时反映该主目录是否存在；工作区同名或共享主目录时 `workspace_list` 只标真正记账的 `[你]`，`session_list({ workspace_id })` / `session_info` / `session_exists` 按 `sessionIds` 归属而不是 cwd 误匹配。`session_move` 把会话迁到不同目录的工作区时返回 `rehomed: false`、同一 `sessionId`、不新建或归档日志；`session_import` 未显式指定工作区时把导入会话通过 `workspaceId` 挂到调用者工作区；工作区任务板显式指定工作区时可用默认环境主目录作为板键。
 - 已读/未读：`session_mark`（action=unread）后 `session_list` / `session_info` 该会话 `unread: true`，
   侧栏行出现未读标记；再 action=read 后消失；`failed` 只在该未读完成 turn 失败时为 true。
 - 行状态：有挂起审批的会话 `session_list` 带 `pendingInteraction: "approval"`；有活动定时任务固定投递

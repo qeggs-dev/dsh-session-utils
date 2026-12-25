@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/logo.png" alt="Session Utils Logo" width="128">
+
 <h1>会话工具</h1>
 
 <p>以 git 方式操作 DeepSeek Harness 会话的 Agent 工具集</p>

@@ -1,8 +1,8 @@
 {
   "name": "@qeggs-dev/dsh-session-utils",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "type": "module",
-  "description": "Git-like Session operations for Agents: list, inspect, create, send to, wait for, fork, archive and unarchive, pin, move, change the permission and reasoning effort of Sessions; archive every Session of a workspace; work with DSH 0.3 legacy workspaces and DSH 0.4 default-environment workspaces; address subagents, search Session history, configure per-tool approvals, and copy the current Session ID from the composer.",
+  "description": "Git-like Session operations for Agents: list, inspect, create, send to, wait for, fork, archive and unarchive, pin, move, read or change per-Session model settings (provider, model, reasoning effort) and explicitly compact Session context; change the permission of Sessions; archive every Session of a workspace; work with DSH 0.3 legacy workspaces and DSH 0.4 default-environment workspaces; address subagents, search Session history, configure per-tool approvals, and copy the current Session ID from the composer.",
   "license": "MIT",
   "author": "Qeggs",
   "repository": {
@@ -33,6 +33,8 @@
     "./wait-hub": "./wait-hub.js",
     "./live-updates": "./live-updates.js",
     "./reasoning-effort": "./reasoning-effort.js",
+    "./model-settings": "./model-settings.js",
+    "./compaction": "./compaction.js",
     "./search-pool": "./search-pool.js",
     "./manager": "./manager.js",
     "./concepts": "./concepts.js",
@@ -49,6 +51,8 @@
     "wait-hub.js",
     "live-updates.js",
     "reasoning-effort.js",
+    "model-settings.js",
+    "compaction.js",
     "providers.js",
     "search.js",
     "search-worker.js",

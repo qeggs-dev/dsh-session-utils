@@ -4,14 +4,14 @@
 
 ## 贯穿全部工具的规则
 
-1. **只有「写前需要它停下」的工具才等目标结束**：`session_archive`（`stop_activity` 未开时）/ `session_fork` / `session_move` / `session_access`
-   在目标 `agent.status === 'running'` 时，订阅 DSH 的 `api-session/status` 事件等这一轮结束（**事件驱动，不轮询**），再动手。
+1. **只有「写前需要它停下」的工具才等目标结束**：`session_archive`（`stop_activity` 未开时）/ `session_fork` / `session_move` / `session_access` / `session_compact`（非自己目标）
+   在目标 `agent.status === 'running'` 时，订阅 DSH 的 `api-session/status` 事件等这一轮结束（**事件驱动，不轮询**），再动手。`session_model` 只追加下一步的模型选择，不等待目标。
    等待上限由 `waitTimeoutMs` 控制（默认 5 分钟）；超时直接报错，**不执行**任何写操作。
    `session_send` 不等——它只等对方收到消息（见下）；`session_archive` 传 `stop_activity: true` 时也不等，直接停止目标的活动并归档。
 2. **只有非自己的会话才会阻塞等待**：目标是调用者自己时从不等待（等自己的 turn 结束必然死锁）。
    `session_wait` 因此直接拒绝等待自己；给自己 `session_send` 仍然可以，只是不等待。
 3. **写工具默认要提权，读工具默认不要**：发起方不是 `danger-full-access` 时，
-   `session_create`、`session_send`（发给别人）、`session_set_info`、`session_reasoning_effort`、`session_cancel_sleep`、`session_cancel_wait`、
+   `session_create`、`session_send`（发给别人）、`session_set_info`、`session_model`（仅实际修改时；读取不审批）、`session_compact`、`session_cancel_sleep`、`session_cancel_wait`、
    `session_archive`、`session_unarchive`、`session_pin`、`workspace_archive_sessions`、
    `session_fork`、`session_move`、`session_access`、`session_stop`、`session_cancel`、
    `workspace_create`、`workspace_rename`、`workspace_delete`、`workspace_move`
@@ -131,25 +131,41 @@ Host `sessionStatus` 的内存状态：`action: "read" | "unread"` 必填，`thr
 - 子智能体会话拒绝（显式 `<父>/<子>` 寻址除外）；工作区边界与其它写操作一致；
 - 应用顺序：model → agent_preset → title；某个字段失败时前面的字段已经生效（模型不可用会在改标题之前报错）；`n- 非完全权限的发起方每次调用一次授权，弹窗里列出要改的字段。
 
-## session_reasoning_effort
+## session_model
 
-读取或修改**任意会话**当前模型的推理等级（替代原 `@local/dsh-model-reasoning-effort` 的 `reasoning_effort` 工具）。参数：
+读取或通用修改**任意会话**的模型设置，并取代原 `session_reasoning_effort` 工具（旧工具不再注册；远程 provider 操作也由 `reasoningEffort` 改为 `model`）。DSH 的持久模型选择由三个字段组成：`provider`、`model`、可选的显式 `reasoning_effort`；本工具就改这一组设置，不涉及全局模型配置或服务端 `maxTokens` 等非会话设置。
 
-- `session_id`（必填）：显式目标，支持普通 id、可读 agent 名/路径、`local:self`、子代理 id 或路径、以及其它已注册命名空间；不再默认落到「当前会话」。
-- `effort`（可选）：目标模型支持的推理等级 id（如 `off` / `low` / `medium` / `high` / `max`）。**省略时只读取**当前生效值、来源与目标模型支持的完整枚举，不写入、不请求审批；传入时必须是目标模型目录 `reasoning.efforts` 中的精确 id，否则在审批和写入之前拒绝并列出可用值。模型不支持推理等级时读取返回 `reasoningSupported: false`，设置则直接拒绝。
-- `workspace_id`（可选）：单次跨工作区授权；默认仍受发起方工作区边界约束。
+参数：
 
-返回 `{ ok, sessionId, action: "get" | "set", provider, model, currentEffort, previousEffort, source: "selected" | "default" | "none", changed, defaultEffort, reasoningSupported, supported: [{ id, name, description?, current }], purpose }`。
+- `session_id`（必填）：显式目标，支持普通 id、可读 agent 名/路径、`local:self`、子代理 id 或路径、以及其它已注册命名空间；不会默认落到当前会话。
+- `provider`（可选）：已注册 provider 路由 id；省略沿用目标当前 provider。
+- `model`（可选）：provider 自己的模型 id；省略沿用目标当前 model。可单独改 model（沿用 provider）、单独改 provider（沿用 model id；新 provider 必须也暴露该 id），或两者一起改。
+- `reasoning_effort`（可选）：目标模型支持的等级 id（如 `off` / `low` / `medium` / `high` / `max`）；传字符串时按目标模型目录 `reasoning.efforts` 精确校验，不支持或无该 id 时在审批/写入前报错。**省略**时：同路由保持当前选择（包括当前显式覆盖）；切换了 provider 或 model 则清除显式覆盖、改用新模型的默认等级。传 `null` 可显式清除覆盖，改回模型默认。
+- `workspace_id`（可选）：单次跨工作区授权；默认受发起方工作区边界约束。
+
+**不传任何设置字段**（只给 `session_id` / `description` / 可选 `workspace_id`）即只读：返回当前 provider/model、生效推理等级、来源、默认等级和完整 `supported` 枚举，不写、不审批。返回结构：`{ ok, sessionId, action: "get" | "set", provider, model, previousProvider, previousModel, currentEffort, previousEffort, source: "selected" | "default" | "none", changed, defaultEffort, reasoningSupported, supported: [{ id, name, description?, current }], purpose }`。
 
 实现细节：
 
-- 通过 `llm.resolveModelInfo(provider, model)` 读取目标当前模型目录；当前值优先取目标会话显式选择，否则取模型默认值。
-- 设置只调用目标 Agent 的 `agent.model.select()`，保留其 provider/model 并追加持久 `model/selection` 事件，从目标的下一个步骤起生效；**不会**走会同时保存全局默认偏好的 `sessionController.selectModel`，也不改调用者或全局默认模型。
-- 目标未加载（冷会话）时通过 `sessionController.resolveAgent(targetId)` 恢复后读取/写入；显式传入子代理 id 或可读路径也可修改，不再额外拒绝子代理。
-- 当前生效值已等于请求值（包括模型默认值）时返回 `changed: false` 且不写日志；只有真正变更且非完全权限时才请求一次审批。
-- 远程命名空间通过 provider 操作 `reasoningEffort(args, exec)` 派发。
+- 设置时先按 `llm.isModelInCatalog(provider, model)` 校验目标路由当前可用，再用 `llm.resolveModelInfo(provider, model)` 取模型目录；读取当前目录用于报告修改前的生效等级（旧路由不可用时 `previousEffort` 可能只反映已记录的显式值）。
+- 只调用目标 Agent 的 `agent.model.select()` 写入完整选择，追加目标会话的持久 `model/selection` 事件，从它的下一个步骤生效；**不会**走会保存全局默认的 `sessionController.selectModel`，不改调用者或全局默认模型。
+- 冷目标通过 `sessionController.resolveAgent(targetId)` 恢复后读取/写入；子代理 id 或可读路径可修改。非完全权限只在真正 `changed: true` 时请求一次审批。
+- 同路由把 `reasoning_effort` 设为当前已经生效的值（包括模型默认值）——沿用旧工具语义，`changed: false` 不写日志；同一显式值再传来也是 no-op。切换路由会清除未指定的显式等级，但显式给出的新等级会按新模型枚举校验并记录。显式 `null` 清除一个已记录的覆盖时即使新旧生效值相同也算变更。
+- 远程命名空间通过 provider 操作 `model(args, exec)` 派发，参数里的 `provider`、`model`、`reasoning_effort` 保持原样并附带解析后的 `sessionId`。
 
-ToolView：设置调用完成后，行摘要从结果读取 `previousEffort`，在箭头两侧显示修改前后的等级（如 `high → max`，同值设置显示 `high → high`）；结果到达前的运行中状态只显示 `→ max`，没有有效 `previousEffort` 时也回退到该形式。读取调用仍显示「读取当前等级」。
+ToolView：设置完成后从结果读取 `previousProvider`/`previousModel` 与 `previousEffort`，显示修改前后的路由与等级（如 `high → max`、`deepseek-flash → deepseek-pro`、`other-provider/pro`）；传 `reasoning_effort: null` 时右侧显示「默认」。运行中按本次参数显示目标路由和 `→ max`；无设置字段的读取显示「读取当前设置」。
+
+## session_compact
+
+让给定会话执行 DSH 的手动上下文压缩（与 `/compact` 使用同一个 `ctx.compaction.compactNow(agent, signal)` 引擎），用持久摘要替换较早历史。该工具只在 Host 挂载可选 `compaction` 服务时注册，未挂载时工具不存在（不会抛运行中错误）。
+
+参数：`session_id`（必填；显式目标，含普通 id、可读名/路径、`local:self`、子代理与命名空间引用）、`workspace_id`（可选，单次跨工作区授权）、`description`。写操作，需要审批（只对空闲目标真正调用压缩引擎）。
+
+- 非自己的运行中目标会先按通常的 `settleBeforeWrite` 等它空闲（事件驱动，`waitTimeoutMs` 上限）；自己当前 turn 活跃时直接拒绝，不能提前压缩自己，需等本 turn 结束后由另一个会话调用或重试。
+- 进入引擎前再次确认目标空闲；引擎要求没有正在运行或可唤醒的排队工作，否则返回忙碌错误。压缩失败会保留错误原因，不假装成功。
+- 成功返回 `{ ok: true, sessionId, compacted: true, compactionId?, startSeq?, summarySeq?, endSeq?, shadowedCount, shadowedTokenCount, shadowedStartSeq?, shadowedEndSeq?, waitedMs, purpose }`，不把完整摘要正文塞进工具结果（它已写入目标会话日志）。没有可安全压缩的区间时返回 `{ ok: true, sessionId, compacted: false, shadowedCount: 0, shadowedTokenCount: 0, waitedMs, purpose }`。
+- 可读错误覆盖 DSH `ManualCompactionError` 的 `busy` / `cancelled` / `changed` / `summary` / `commit` / `persistence`；未知错误保留原始消息。压缩只改目标会话日志，调用方的上下文不会在本轮立即变短。
+- 远程命名空间通过 provider 操作 `compact(args, exec)` 派发。ToolView 完成后显示 `压缩 N 条 · ~T tokens`，无可用区间显示「无需压缩」。
 
 ## session_exists
 
@@ -569,11 +585,11 @@ zip 内只有一个 `session.json`：`format: "dsh-session-utils/session-export"
 
 ## 会话中的 ToolView
 
-41 个工具都在 `tool.call.toolview` keyed slot 注册了自定义行（priority `-10`，覆盖内置的 `session_search` 行）。
+42 个工具都在 `tool.call.toolview` keyed slot 注册了自定义行（priority `-10`，覆盖内置的 `session_search` 行）。
 标题与摘要跟随宿主语言（zh / zh-CN / en / en-US），图标使用 DSH 官方 primitives；不依赖 Host 的 `presentCall`。
 
-- 折叠时是「官方图标 + 工具标题 · 本次摘要」，例如 `搜索会话 · /needle/i · context`、`移动会话 · session-src → repo-beta`；
-  摘要只取本次调用参数，缺少可选参数时给出简短默认说明。
+- 折叠时是「官方图标 + 工具标题 · 本次摘要」，例如 `搜索会话 · /needle/i · context`、`移动会话 · session-src → repo-beta`、`模型设置 · session-src · high → max`；
+  摘要取本次调用参数，并在结果结算后为模型/压缩等工具补充实际变化或计数；缺少可选参数时给出简短默认说明。
 - 展开后是格式化 JSON 的 **输入 / 输出** 卡片（超长输出预览保留前 24,000 字符并注明省略数量），
   同时显示官方 Inspect 按钮（宿主提供时）。错误结果折叠摘要显示首条错误行，输出保留完整错误文本并标红；
   停止/中断的调用保留业务图标，状态可供读屏识别。

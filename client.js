@@ -377,7 +377,8 @@ window.__ModuleLoader__.load({
       'tv.title.session_exists': '检查会话',
       'tv.title.session_create': '创建会话',
       'tv.title.session_set_info': '更新会话信息',
-      'tv.title.session_reasoning_effort': '推理等级',
+      'tv.title.session_model': '模型设置',
+      'tv.title.session_compact': '压缩上下文',
       'tv.title.session_send': '发送会话消息',
       'tv.title.session_wait': '等待会话回复',
       'tv.title.session_cancel_sleep': '取消 sleep',
@@ -408,7 +409,10 @@ window.__ModuleLoader__.load({
       'tv.newSession': '新会话',
       'tv.under': '父级',
       'tv.updateMetadata': '更新会话信息',
-      'tv.readReasoning': '读取当前等级',
+      'tv.readModel': '读取当前设置',
+      'tv.defaultSetting': '默认',
+      'tv.compacted': '压缩 {count} 条 · ~{tokens} tokens',
+      'tv.nothingToCompact': '无需压缩',
       'tv.stopActivity': '同时停止活动',
       'tv.pin': '置顶',
       'tv.unpin': '取消置顶',
@@ -454,7 +458,8 @@ window.__ModuleLoader__.load({
       'tv.title.session_exists': 'Check session',
       'tv.title.session_create': 'Create session',
       'tv.title.session_set_info': 'Update session info',
-      'tv.title.session_reasoning_effort': 'Reasoning effort',
+      'tv.title.session_model': 'Model settings',
+      'tv.title.session_compact': 'Compact context',
       'tv.title.session_send': 'Send session message',
       'tv.title.session_wait': 'Wait for session reply',
       'tv.title.session_cancel_sleep': 'Cancel sleep',
@@ -485,7 +490,10 @@ window.__ModuleLoader__.load({
       'tv.newSession': 'new session',
       'tv.under': 'under',
       'tv.updateMetadata': 'update session info',
-      'tv.readReasoning': 'read current effort',
+      'tv.readModel': 'read current settings',
+      'tv.defaultSetting': 'default',
+      'tv.compacted': 'compacted {count} items · ~{tokens} tokens',
+      'tv.nothingToCompact': 'nothing to compact',
       'tv.stopActivity': 'stop activity',
       'tv.pin': 'pin',
       'tv.unpin': 'unpin',
@@ -2355,23 +2363,48 @@ window.__ModuleLoader__.load({
           )
         }
       },
-      session_reasoning_effort: {
+      session_model: {
         icon: 'IconSlidersTwoOutlineRegular',
         summary(args, t, block) {
           const target = toolviewShort(toolviewRef(args), 32)
-          const effort = toolviewArgText(args, 'effort')
-          if (!effort) return toolviewJoin(target, t('tv.readReasoning'))
+          const provider = toolviewArgText(args, 'provider')
+          const model = toolviewArgText(args, 'model')
+          const effortValue = toolviewArgValue(args, 'reasoning_effort')
+          const effort = toolviewArgText(args, 'reasoning_effort')
+          const hasEffort = effortValue !== undefined
+          if (!provider && !model && !hasEffort) return toolviewJoin(target, t('tv.readModel'))
+          const routeText = provider && model ? provider + '/' + model : provider ? 'provider=' + provider : model ? 'model=' + model : undefined
+          const effortText = hasEffort ? '→ ' + (effort ? toolviewShort(effort, 24) : t('tv.defaultSetting')) : undefined
+          const running = toolviewJoin(target, routeText ? toolviewShort(routeText, 52) : undefined, effortText)
           const result = toolviewResultObject(block)
-          const previous = result && result.ok === true && result.action === 'set' &&
-            typeof result.previousEffort === 'string' && result.previousEffort.trim() !== ''
-            ? result.previousEffort.trim()
-            : undefined
-          return toolviewJoin(
-            target,
-            previous
-              ? toolviewShort(previous, 24) + ' → ' + toolviewShort(effort, 24)
-              : '→ ' + toolviewShort(effort, 24)
-          )
+          if (!result || result.ok !== true || result.action !== 'set') return running
+          const parts = []
+          const previousProvider = typeof result.previousProvider === 'string' ? result.previousProvider : ''
+          const previousModel = typeof result.previousModel === 'string' ? result.previousModel : ''
+          if (previousProvider && previousModel && typeof result.provider === 'string' && typeof result.model === 'string' &&
+              (previousProvider !== result.provider || previousModel !== result.model)) {
+            parts.push(toolviewShort(previousProvider + '/' + previousModel, 44) + ' → ' + toolviewShort(result.provider + '/' + result.model, 44))
+          }
+          if (hasEffort) {
+            const previousEffort = typeof result.previousEffort === 'string' && result.previousEffort.trim() !== ''
+              ? result.previousEffort.trim() : t('tv.defaultSetting')
+            const nextEffort = effort ? effort : t('tv.defaultSetting')
+            parts.push(toolviewShort(previousEffort, 24) + ' → ' + toolviewShort(nextEffort, 24))
+          }
+          return parts.length === 0 ? running : toolviewJoin(target, ...parts)
+        }
+      },
+      session_compact: {
+        icon: 'IconChevronsUpDownOutlineRegular',
+        summary(args, t, block) {
+          const target = toolviewShort(toolviewRef(args), 32)
+          const result = toolviewResultObject(block)
+          if (result && result.ok === true && result.compacted === false) return toolviewJoin(target, t('tv.nothingToCompact'))
+          if (result && result.ok === true && result.compacted === true &&
+              typeof result.shadowedCount === 'number' && typeof result.shadowedTokenCount === 'number') {
+            return toolviewJoin(target, t('tv.compacted', { count: result.shadowedCount, tokens: result.shadowedTokenCount }))
+          }
+          return target
         }
       },
       session_send: {

@@ -41,5 +41,6 @@
 - Client：**刷新页面**后，`conversation.input.left` 的 occupants 里应出现 `session-utils-id-copy`；
   点击它应把当前 Session ID 写入剪贴板并显示「已复制」（悬停可见完整 id）。
 - 事件驱动工具栏：打开 DevTools 的 Network 后，当前会话只建立一条 `/session-utils/api/events?session=...` 长连接，**没有**每 1.2 秒重复的 `pause/state` / `wait/state` 请求；暂停/恢复、工具执行/结束与等待出现/取消都会在界面上随 SSE `state` 事件即时更新；切换或关闭会话后旧连接被关闭（无残留心跳）。
-- 推理等级：`session_reasoning_effort({ session_id: "local:self" })` 返回当前目标模型的 `currentEffort`、来源及完整 `supported` 列表且不写日志；传入模型枚举内的另一个 `effort` 后返回 `changed: true`，再次读取为新值；传非法值报错并列出可选项且不改状态；其它会话/子代理/冷会话同样可设置，且不改变全局默认。原 `reasoning_effort` 插件禁用后该工具仍可独立工作。
-- 推理等级 ToolView：设置调用的行摘要在完成后显示 `high → max` 形式的修改前/修改后等级（同值为 `high → high`）；运行中只显示 `→ max`；读取调用显示「读取当前等级」。展开后的输入/输出保持原来内容。
+- 模型设置：`session_reasoning_effort` 已不再出现在工具列表，改由 `session_model` 承担。`session_model({ session_id: "local:self" })` 只读返回当前 `provider` / `model`、`currentEffort`、来源及完整 `supported` 列表且不写日志、不审批；传模型枚举内的另一个 `reasoning_effort` 后返回 `changed: true`，再次读取为新值；传非法值或不可用模型报错且不改状态；传 `reasoning_effort: null` 可清除显式覆盖并回到模型默认。对一次性测试会话切换 provider/model 时，未显式给 effort 应回到新模型默认；其它会话/子代理/冷会话同样可设置，且不改变全局默认。展开后的输入/输出保持 JSON 内容。
+- 模型设置 ToolView：设置调用的行摘要在完成后显示实际变化，如 `high → max`、`deepseek-flash → deepseek-pro` 或 `other-provider/pro`；同值设置为 `high → high`，清除为「默认」；运行中按参数显示 `→ max`；只读调用显示「读取当前设置」。
+- 上下文压缩：在挂载 `compaction` 的 Host 上刷新后工具列表出现 `session_compact`。对一个有足够历史的一次性空闲测试会话调用 `session_compact({ session_id })`，应返回 `compacted: true` 与 `compactionId`、起止/summary 序号、`shadowedCount`/`shadowedTokenCount`，且目标日志新增 `compaction/*` 与摘要消息；历史不足时返回 `compacted: false`。运行中的非自己目标先等待空闲再开始，自己活跃 turn 中调用被拒绝；忙碌/取消等失败给出可读错误。在卸载 `compaction` 的部署里该工具不出现。ToolView 完成后显示 `压缩 N 条 · ~T tokens` 或「无需压缩」。

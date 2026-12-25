@@ -57,6 +57,7 @@ function harness(options = {}) {
   }
   const state = {
     calls: [],
+    compactNow: options.compactNow,
     persisted: [],
     modelSelections: new Map(),
     archived: new Set(options.archived ?? []),
@@ -81,6 +82,13 @@ function harness(options = {}) {
     defaultSelection: { provider: 'deepseek-official', model: 'deepseek-flash' },
     providers: [{ id: 'deepseek-official' }, { id: 'other-provider' }],
     services: {
+      compaction: {
+        async compactNow(agent, signal) {
+          state.calls.push({ kind: 'compactNow', id: agent?.id, sessionId: agent?.session?.id, signal })
+          if (typeof state.compactNow === 'function') return state.compactNow(agent, signal)
+          return null
+        }
+      },
       skills: {
         register(skill) {
           state.registeredSkills.set(skill.name, skill)
@@ -245,6 +253,10 @@ function harness(options = {}) {
       },
       steer(message) {
         state.delivered.push({ id, mode: 'steer', message })
+      },
+      session: { id, header: state.inspected.get(id)?.meta ?? { cwd: CALLER_CWD } },
+      async runMaintenance(task) {
+        return task(new AbortController().signal)
       }
     }
     return agent
@@ -358,6 +370,12 @@ function harness(options = {}) {
     llm: {
       listProviders() {
         return state.providers
+      },
+      async isModelInCatalog(provider, model) {
+        state.calls.push({ kind: 'isModelInCatalog', provider, model })
+        if (typeof options.isModelInCatalog === 'function') return options.isModelInCatalog(provider, model)
+        if (options.isModelInCatalog !== undefined) return options.isModelInCatalog
+        return state.providers.some((entry) => entry.id === provider)
       },
       resolveModelInfo(provider, model) {
         if (options.modelInfo !== undefined) {
@@ -583,6 +601,7 @@ function harness(options = {}) {
   // The caller itself is a live Agent unless a test overrides its status.
   if (!state.agents.has(SELF_ID)) state.agents.set(SELF_ID, agentFor(SELF_ID))
   if (options.withoutSkills === true) delete state.services.skills
+  if (options.compaction === false) delete state.services.compaction
 
   apply(ctx, config)
 
@@ -2248,7 +2267,7 @@ test('the built-in local provider is registered with every operation', async () 
   const local = registry.get('local')
   assert.equal(local.title, 'This machine')
   assert.equal(typeof local.provider.resolve, 'function')
-  for (const operation of ['exists', 'info', 'list', 'subagents', 'search', 'active', 'stop', 'cancel', 'create', 'setInfo', 'reasoningEffort', 'send', 'wait', 'fork', 'archive', 'unarchive', 'pin', 'move', 'cancelSleep', 'cancelWait', 'access']) {
+  for (const operation of ['exists', 'info', 'list', 'subagents', 'search', 'active', 'stop', 'cancel', 'create', 'setInfo', 'model', 'compact', 'send', 'wait', 'fork', 'archive', 'unarchive', 'pin', 'move', 'cancelSleep', 'cancelWait', 'access']) {
     assert.equal(typeof local.provider[operation], 'function', operation)
   }
 })
@@ -3728,36 +3747,44 @@ test('the Host SSE route pushes pause, wait and active-tool changes for one Sess
 })
 
 
-// ── session_reasoning_effort ──────────────────────────────────────────────
+// ── session_model ─────────────────────────────────────────────────────────
 
-test('session_reasoning_effort requires an explicit target and is registered as a write capability', () => {
+test('session_model replaces the old reasoning tool and is registered as a write capability', () => {
   const h = harness()
-  const tool = h.tools.get('session_reasoning_effort')
+  assert.equal(h.tools.get('session_reasoning_effort'), undefined)
+  const tool = h.tools.get('session_model')
   assert.ok(tool, 'the tool must be registered')
   assert.equal(tool.parameters.additionalProperties, false)
   assert.deepEqual([...tool.parameters.required].sort(), ['description', 'session_id'])
-  assert.equal(tool.parameters.properties.effort.type, 'string')
   assert.equal(tool.parameters.properties.workspace_id.type, 'string')
-  assert.equal(tool.parameters.properties.session_id.type, 'string')
-  assert.equal(tool.output.schema.properties.previousEffort.oneOf.length, 2)
-  assert.ok(h.state.services.sessionUtils.operations().includes('session_reasoning_effort'))
+  assert.equal(tool.parameters.properties.provider.type, 'string')
+  assert.equal(tool.parameters.properties.model.type, 'string')
+  assert.equal(tool.parameters.properties.reasoning_effort.oneOf.length, 2)
+  assert.equal(tool.output.schema.properties.previousProvider.type, 'string')
+  assert.equal(tool.output.schema.properties.previousModel.type, 'string')
+  const operations = h.state.services.sessionUtils.operations()
+  assert.ok(operations.includes('session_model'))
+  assert.ok(!operations.includes('session_reasoning_effort'))
   const local = h.state.services.sessionProviders.get('local')
-  assert.ok(local.capabilities.includes('reasoningEffort'))
-  assert.equal(typeof local.provider.reasoningEffort, 'function')
+  assert.ok(local.capabilities.includes('model'))
+  assert.equal(typeof local.provider.model, 'function')
+  assert.ok(!local.capabilities.includes('reasoningEffort'))
 })
 
-test('session_reasoning_effort reads a target default or explicit effort without writing', async () => {
+test('session_model with no setting fields reads provider, model, and effort metadata without writing', async () => {
   const h = harness()
   h.addSession('session-source')
   h.state.modelSelections.set('session-source', { provider: 'deepseek-official', model: 'deepseek-flash' })
-  const byDefault = await h.tools.get('session_reasoning_effort').execute(
-    { description: 'inspect before raising effort', session_id: 'session-source' }, h.exec
+  const byDefault = await h.tools.get('session_model').execute(
+    { description: 'inspect model before changing it', session_id: 'session-source' }, h.exec
   )
   assert.equal(byDefault.ok, true)
   assert.equal(byDefault.action, 'get')
   assert.equal(byDefault.sessionId, 'session-source')
   assert.equal(byDefault.provider, 'deepseek-official')
   assert.equal(byDefault.model, 'deepseek-flash')
+  assert.equal(byDefault.previousProvider, 'deepseek-official')
+  assert.equal(byDefault.previousModel, 'deepseek-flash')
   assert.equal(byDefault.currentEffort, 'high')
   assert.equal(byDefault.previousEffort, 'high')
   assert.equal(byDefault.source, 'default')
@@ -3767,45 +3794,46 @@ test('session_reasoning_effort reads a target default or explicit effort without
   assert.deepEqual(byDefault.supported.map((entry) => entry.id), ['off', 'low', 'medium', 'high', 'max'])
   assert.equal(byDefault.supported.find((entry) => entry.id === 'high').current, true)
   assert.equal(byDefault.supported.filter((entry) => entry.current).length, 1)
-  assert.equal(byDefault.purpose, 'inspect before raising effort')
+  assert.equal(byDefault.purpose, 'inspect model before changing it')
   assert.equal(h.state.calls.filter((call) => call.kind === 'modelSelect').length, 0)
-  assert.equal(h.state.calls.filter((call) => call.kind === 'resolveAgent').some((call) => call.sessionId === 'session-source'), true, 'a cold target is resumed for its model state')
+  assert.equal(h.state.calls.filter((call) => call.kind === 'isModelInCatalog').length, 0, 'a read needs no catalog gate')
+  assert.equal(h.state.calls.filter((call) => call.kind === 'resolveAgent').some((call) => call.sessionId === 'session-source'), true)
 
   h.state.modelSelections.set('session-source', { provider: 'deepseek-official', model: 'deepseek-pro', reasoningEffort: 'low' })
-  const selected = await h.tools.get('session_reasoning_effort').execute(
+  const selected = await h.tools.get('session_model').execute(
     { description: 'inspect explicit choice', session_id: 'session-source' }, h.exec
   )
+  assert.equal(selected.provider, 'deepseek-official')
+  assert.equal(selected.model, 'deepseek-pro')
   assert.equal(selected.currentEffort, 'low')
+  assert.equal(selected.previousEffort, 'low')
   assert.equal(selected.source, 'selected')
   assert.equal(selected.defaultEffort, 'high')
-  assert.equal(selected.model, 'deepseek-pro')
   assert.equal(selected.changed, false)
 })
 
-test('session_reasoning_effort writes only the target Session durable selection', async () => {
+test('session_model changes reasoning effort durably on the target only and keeps default no-op semantics', async () => {
   const h = harness()
   h.addSession('session-source')
   const initial = { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' }
   h.state.modelSelections.set('session-source', { ...initial })
   const defaultBefore = { ...h.state.defaultSelection }
-  const result = await h.tools.get('session_reasoning_effort').execute(
-    { description: 'raise reasoning effort for a hard task', session_id: 'session-source', effort: '  max  ' }, h.exec
+  const result = await h.tools.get('session_model').execute(
+    { description: 'raise reasoning effort for a hard task', session_id: 'session-source', reasoning_effort: '  max  ' }, h.exec
   )
   assert.equal(result.ok, true)
   assert.equal(result.action, 'set')
   assert.equal(result.sessionId, 'session-source')
   assert.equal(result.provider, initial.provider)
   assert.equal(result.model, initial.model)
+  assert.equal(result.previousProvider, initial.provider)
+  assert.equal(result.previousModel, initial.model)
   assert.equal(result.previousEffort, 'low')
   assert.equal(result.currentEffort, 'max')
   assert.equal(result.source, 'selected')
   assert.equal(result.defaultEffort, 'high')
   assert.equal(result.changed, true)
-  assert.equal(result.reasoningSupported, true)
-  assert.equal(result.supported.find((entry) => entry.id === 'max').current, true)
-  assert.deepEqual(h.state.modelSelections.get('session-source'), {
-    provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'max'
-  })
+  assert.deepEqual(h.state.modelSelections.get('session-source'), { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'max' })
   const writes = h.state.calls.filter((call) => call.kind === 'modelSelect')
   assert.equal(writes.length, 1)
   assert.equal(writes[0].id, 'session-source')
@@ -3813,49 +3841,109 @@ test('session_reasoning_effort writes only the target Session durable selection'
   assert.deepEqual(writes[0].previous, initial)
   assert.equal(h.state.calls.filter((call) => call.kind === 'selectModel').length, 0, 'must not use the controller path that also saves the global default')
   assert.deepEqual(h.state.defaultSelection, defaultBefore)
-  assert.equal(h.state.delivered.length, 0, 'changing reasoning effort sends no message')
-  assert.equal(h.state.live.get('session-source')?.appended?.length ?? 0, 0)
+  assert.equal(h.state.delivered.length, 0)
 
-  const again = await h.tools.get('session_reasoning_effort').execute(
-    { description: 'no-op check', session_id: 'session-source', effort: 'max' }, h.exec
+  const again = await h.tools.get('session_model').execute(
+    { description: 'no-op check', session_id: 'session-source', reasoning_effort: 'max' }, h.exec
   )
   assert.equal(again.action, 'set')
   assert.equal(again.changed, false)
   assert.equal(again.previousEffort, 'max')
   assert.equal(again.currentEffort, 'max')
-  assert.equal(again.source, 'selected')
-  assert.equal(h.state.calls.filter((call) => call.kind === 'modelSelect').length, 1, 'same effective value writes nothing')
+  assert.equal(h.state.calls.filter((call) => call.kind === 'modelSelect').length, 1)
 
-  const readBack = await h.tools.get('session_reasoning_effort').execute(
-    { description: 'read back', session_id: 'session-source' }, h.exec
+  const defaulted = harness()
+  defaulted.addSession('session-source')
+  defaulted.state.modelSelections.set('session-source', { provider: 'deepseek-official', model: 'deepseek-flash' })
+  const pinned = await defaulted.tools.get('session_model').execute(
+    { description: 'pin the default effort', session_id: 'session-source', reasoning_effort: 'high' }, defaulted.exec
   )
-  assert.equal(readBack.action, 'get')
-  assert.equal(readBack.currentEffort, 'max')
-  assert.equal(readBack.source, 'selected')
+  assert.equal(pinned.changed, false)
+  assert.equal(pinned.source, 'default')
+  assert.equal(defaulted.state.calls.filter((call) => call.kind === 'modelSelect').length, 0)
 })
 
-test('session_reasoning_effort treats a requested model default as already effective', async () => {
+test('session_model changes provider/model as a partial patch and resets effort to the new default', async () => {
+  const modelInfo = (provider, model) => ({
+    provider, id: model, name: model,
+    reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' }, { id: 'max', name: 'Max' }], defaultEffort: model === 'deepseek-pro' ? 'medium' : 'high' }
+  })
+  const h = harness({ modelInfo })
+  h.addSession('session-source')
+  h.state.modelSelections.set('session-source', { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' })
+  const changed = await h.tools.get('session_model').execute(
+    { description: 'switch model', session_id: 'session-source', model: 'deepseek-pro' }, h.exec
+  )
+  assert.equal(changed.action, 'set')
+  assert.equal(changed.changed, true)
+  assert.equal(changed.provider, 'deepseek-official')
+  assert.equal(changed.model, 'deepseek-pro')
+  assert.equal(changed.previousProvider, 'deepseek-official')
+  assert.equal(changed.previousModel, 'deepseek-flash')
+  assert.equal(changed.previousEffort, 'low')
+  assert.equal(changed.currentEffort, 'medium')
+  assert.equal(changed.source, 'default')
+  assert.deepEqual(h.state.modelSelections.get('session-source'), { provider: 'deepseek-official', model: 'deepseek-pro' })
+  assert.deepEqual(h.state.calls.filter((call) => call.kind === 'isModelInCatalog').map((call) => [call.provider, call.model]), [['deepseek-official', 'deepseek-pro']])
+
+  const combined = await h.tools.get('session_model').execute(
+    { description: 'switch provider and pin effort', session_id: 'session-source', provider: 'other-provider', model: 'other-model', reasoning_effort: ' max ' }, h.exec
+  )
+  assert.equal(combined.changed, true)
+  assert.equal(combined.provider, 'other-provider')
+  assert.equal(combined.model, 'other-model')
+  assert.equal(combined.previousProvider, 'deepseek-official')
+  assert.equal(combined.previousModel, 'deepseek-pro')
+  assert.equal(combined.previousEffort, 'medium')
+  assert.equal(combined.currentEffort, 'max')
+  assert.equal(combined.source, 'selected')
+  assert.deepEqual(h.state.modelSelections.get('session-source'), { provider: 'other-provider', model: 'other-model', reasoningEffort: 'max' })
+
+  const same = await h.tools.get('session_model').execute(
+    { description: 'same route keeps explicit effort', session_id: 'session-source', provider: 'other-provider', model: 'other-model' }, h.exec
+  )
+  assert.equal(same.changed, false)
+  assert.equal(same.currentEffort, 'max')
+  assert.equal(h.state.calls.filter((call) => call.kind === 'modelSelect').length, 2)
+
+  const providerOnly = await h.tools.get('session_model').execute(
+    { description: 'switch only provider', session_id: 'session-source', provider: 'deepseek-official' }, h.exec
+  )
+  assert.equal(providerOnly.changed, true)
+  assert.equal(providerOnly.provider, 'deepseek-official')
+  assert.equal(providerOnly.model, 'other-model')
+  assert.equal(providerOnly.source, 'default')
+  assert.equal(providerOnly.previousEffort, 'max', 'previous effort comes from the old route catalogue')
+  assert.deepEqual(h.state.modelSelections.get('session-source'), { provider: 'deepseek-official', model: 'other-model' })
+})
+
+test('session_model null explicitly clears a recorded effort override and follows the model default', async () => {
   const h = harness()
   h.addSession('session-source')
-  h.state.modelSelections.set('session-source', { provider: 'deepseek-official', model: 'deepseek-flash' })
-  const result = await h.tools.get('session_reasoning_effort').execute(
-    { description: 'pin the default effort', session_id: 'session-source', effort: 'high' }, h.exec
+  h.state.modelSelections.set('session-source', { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' })
+  const cleared = await h.tools.get('session_model').execute(
+    { description: 'follow model default', session_id: 'session-source', reasoning_effort: null }, h.exec
   )
-  assert.equal(result.action, 'set')
-  assert.equal(result.changed, false)
-  assert.equal(result.currentEffort, 'high')
-  assert.equal(result.source, 'default')
-  assert.equal(h.state.calls.filter((call) => call.kind === 'modelSelect').length, 0)
+  assert.equal(cleared.changed, true)
+  assert.equal(cleared.currentEffort, 'high')
+  assert.equal(cleared.previousEffort, 'low')
+  assert.equal(cleared.source, 'default')
   assert.deepEqual(h.state.modelSelections.get('session-source'), { provider: 'deepseek-official', model: 'deepseek-flash' })
+  const again = await h.tools.get('session_model').execute(
+    { description: 'already default', session_id: 'session-source', reasoning_effort: null }, h.exec
+  )
+  assert.equal(again.changed, false)
+  assert.equal(again.source, 'default')
+  assert.equal(h.state.calls.filter((call) => call.kind === 'modelSelect').length, 1)
 })
 
-test('session_reasoning_effort rejects unsupported or malformed effort values before writing', async () => {
-  const h = harness()
+test('session_model rejects malformed, unsupported, and unavailable settings before approval or write', async () => {
+  const h = harness({ isModelInCatalog: (provider, model) => provider !== 'missing-provider' && model !== 'hidden' })
   h.addSession('session-source')
   const initial = { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' }
   h.state.modelSelections.set('session-source', { ...initial })
   await assert.rejects(
-    () => h.tools.get('session_reasoning_effort').execute({ description: 'test', session_id: 'session-source', effort: 'ultra' }, h.exec),
+    () => h.tools.get('session_model').execute({ description: 'test', session_id: 'session-source', reasoning_effort: 'ultra' }, h.exec),
     (error) => {
       assert.match(error.message, /unsupported reasoning effort "ultra" for model "deepseek-official\/deepseek-flash"/)
       for (const id of ['off', 'low', 'medium', 'high', 'max']) assert.ok(error.message.includes(id), id)
@@ -3863,11 +3951,23 @@ test('session_reasoning_effort rejects unsupported or malformed effort values be
     }
   )
   await assert.rejects(
-    () => h.tools.get('session_reasoning_effort').execute({ description: 'test', session_id: 'session-source', effort: '   ' }, h.exec),
-    /effort must not be empty/
+    () => h.tools.get('session_model').execute({ description: 'test', session_id: 'session-source', reasoning_effort: '   ' }, h.exec),
+    /reasoning_effort must not be empty/
   )
   await assert.rejects(
-    () => h.tools.get('session_reasoning_effort').execute({ description: 'test', session_id: '  ' }, h.exec),
+    () => h.tools.get('session_model').execute({ description: 'test', session_id: 'session-source', provider: '  ' }, h.exec),
+    /provider must not be empty/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_model').execute({ description: 'test', session_id: 'session-source', model: 'hidden' }, h.exec),
+    /Model "deepseek-official\/hidden" is not currently available in the provider catalog/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_model').execute({ description: 'test', session_id: 'session-source', provider: 'missing-provider' }, h.exec),
+    /Model "missing-provider\/deepseek-flash" is not currently available in the provider catalog/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_model').execute({ description: 'test', session_id: '  ' }, h.exec),
     /session_id must not be empty/
   )
   assert.deepEqual(h.state.modelSelections.get('session-source'), initial)
@@ -3875,14 +3975,16 @@ test('session_reasoning_effort rejects unsupported or malformed effort values be
   assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0, 'invalid input never reaches approval')
 })
 
-test('session_reasoning_effort reports unsupported reasoning and refuses to set an effort there', async () => {
-  const h = harness({ modelInfo: { id: 'plain', name: 'Plain' } })
+test('session_model reports a model without reasoning metadata and refuses an effort there', async () => {
+  const h = harness({ modelInfo: { provider: 'deepseek-official', id: 'plain', name: 'Plain' } })
   h.addSession('session-source')
   h.state.modelSelections.set('session-source', { provider: 'deepseek-official', model: 'plain' })
-  const read = await h.tools.get('session_reasoning_effort').execute(
-    { description: 'check support', session_id: 'session-source' }, h.exec
+  const read = await h.tools.get('session_model').execute(
+    { description: 'check model support', session_id: 'session-source' }, h.exec
   )
   assert.equal(read.action, 'get')
+  assert.equal(read.provider, 'deepseek-official')
+  assert.equal(read.model, 'plain')
   assert.equal(read.reasoningSupported, false)
   assert.equal(read.currentEffort, null)
   assert.equal(read.previousEffort, null)
@@ -3890,40 +3992,38 @@ test('session_reasoning_effort reports unsupported reasoning and refuses to set 
   assert.equal(read.source, 'none')
   assert.deepEqual(read.supported, [])
   await assert.rejects(
-    () => h.tools.get('session_reasoning_effort').execute({ description: 'try set', session_id: 'session-source', effort: 'low' }, h.exec),
+    () => h.tools.get('session_model').execute({ description: 'try set', session_id: 'session-source', reasoning_effort: 'low' }, h.exec),
     /does not support reasoning effort/
   )
   assert.equal(h.state.calls.filter((call) => call.kind === 'modelSelect').length, 0)
 })
 
-test('session_reasoning_effort asks confined callers for approval only when changing, and fails closed', async () => {
+test('session_model asks confined callers only for actual changes, fails closed, and is direct at full access', async () => {
   const h = harness({ mode: 'workspace-write' })
   h.addSession('session-source')
   const initial = { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' }
   h.state.modelSelections.set('session-source', { ...initial })
   h.state.approvalOutcome = 'rejected'
   await assert.rejects(
-    () => h.tools.get('session_reasoning_effort').execute({ description: 'try raise', session_id: 'session-source', effort: 'max' }, h.exec),
+    () => h.tools.get('session_model').execute({ description: 'try raise', session_id: 'session-source', reasoning_effort: 'max' }, h.exec),
     /Not approved/
   )
   let approvals = h.state.calls.filter((call) => call.kind === 'approval')
   assert.equal(approvals.length, 1)
-  assert.equal(approvals[0].request.toolName, 'session_reasoning_effort')
-  assert.match(approvals[0].request.reason, /max.*session-source/)
+  assert.equal(approvals[0].request.toolName, 'session_model')
+  assert.match(approvals[0].request.reason, /session-source.*max/)
   assert.match(approvals[0].request.reason, /try raise/)
   assert.deepEqual(h.state.modelSelections.get('session-source'), initial)
   assert.equal(h.state.calls.filter((call) => call.kind === 'modelSelect').length, 0)
 
-  const read = await h.tools.get('session_reasoning_effort').execute(
+  const read = await h.tools.get('session_model').execute(
     { description: 'just inspect', session_id: 'session-source' }, h.exec
   )
   assert.equal(read.action, 'get')
-  approvals = h.state.calls.filter((call) => call.kind === 'approval')
-  assert.equal(approvals.length, 1, 'a read needs no approval')
-
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1, 'a read needs no approval')
   h.state.approvalOutcome = 'allowed-once'
-  const allowed = await h.tools.get('session_reasoning_effort').execute(
-    { description: 'raise after approval', session_id: 'session-source', effort: 'max' }, h.exec
+  const allowed = await h.tools.get('session_model').execute(
+    { description: 'raise after approval', session_id: 'session-source', reasoning_effort: 'max' }, h.exec
   )
   assert.equal(allowed.changed, true)
   assert.equal(allowed.currentEffort, 'max')
@@ -3934,25 +4034,25 @@ test('session_reasoning_effort asks confined callers for approval only when chan
   full.addSession('session-source')
   full.state.modelSelections.set('session-source', { ...initial })
   full.state.approvalOutcome = 'rejected'
-  const direct = await full.tools.get('session_reasoning_effort').execute(
-    { description: 'full access direct', session_id: 'session-source', effort: 'max' }, full.exec
+  const direct = await full.tools.get('session_model').execute(
+    { description: 'full access direct', session_id: 'session-source', reasoning_effort: 'max' }, full.exec
   )
   assert.equal(direct.changed, true)
   assert.equal(full.state.calls.filter((call) => call.kind === 'approval').length, 0)
 })
 
-test('session_reasoning_effort follows the workspace grant, accepts subagents, and dispatches remote providers', async () => {
+test('session_model follows the workspace grant, accepts subagents, and dispatches remote providers', async () => {
   const h = harness()
   addForeignSession(h)
   h.addSession('session-foreign', { meta: { cwd: OTHER_CWD } })
   h.state.modelSelections.set('session-foreign', { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' })
   await assert.rejects(
-    () => h.tools.get('session_reasoning_effort').execute({ description: 'cross workspace', session_id: 'session-foreign', effort: 'max' }, h.exec),
+    () => h.tools.get('session_model').execute({ description: 'cross workspace', session_id: 'session-foreign', reasoning_effort: 'max' }, h.exec),
     /another workspace/
   )
   assert.equal(h.state.modelSelections.get('session-foreign').reasoningEffort, 'low')
-  const granted = await h.tools.get('session_reasoning_effort').execute(
-    { description: 'cross workspace with grant', session_id: 'session-foreign', effort: 'max', workspace_id: 'ws-other' }, h.exec
+  const granted = await h.tools.get('session_model').execute(
+    { description: 'cross workspace with grant', session_id: 'session-foreign', reasoning_effort: 'max', workspace_id: 'ws-other' }, h.exec
   )
   assert.equal(granted.changed, true)
   assert.equal(granted.sessionId, 'session-foreign')
@@ -3963,8 +4063,8 @@ test('session_reasoning_effort follows the workspace grant, accepts subagents, a
     summary: { parentSessionId: 'session-source', origin: 'subagent' }
   })
   h.state.modelSelections.set('session-child', { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' })
-  const child = await h.tools.get('session_reasoning_effort').execute(
-    { description: 'subagent effort', session_id: 'session-child', effort: 'medium' }, h.exec
+  const child = await h.tools.get('session_model').execute(
+    { description: 'subagent effort', session_id: 'session-child', reasoning_effort: 'medium' }, h.exec
   )
   assert.equal(child.changed, true)
   assert.equal(child.sessionId, 'session-child')
@@ -3972,21 +4072,149 @@ test('session_reasoning_effort follows the workspace grant, accepts subagents, a
 
   const remoteCalls = []
   h.state.services.sessionProviders.register('demo', {
-    async resolve(ref) {
-      return { sessionId: 'demo:' + ref, kind: 'session' }
-    },
-    async reasoningEffort(args, exec) {
+    async resolve(ref) { return { sessionId: 'demo:' + ref, kind: 'session' } },
+    async model(args, exec) {
       remoteCalls.push({ args, agent: exec.agent })
       return { ok: true, action: 'set', sessionId: args.sessionId, changed: true, purpose: args.description }
     }
   })
-  const remote = await h.tools.get('session_reasoning_effort').execute(
-    { description: 'remote effort', session_id: 'demo:abc', effort: 'max' }, h.exec
+  const remote = await h.tools.get('session_model').execute(
+    { description: 'remote model', session_id: 'demo:abc', provider: 'other-provider', model: 'pro', reasoning_effort: 'max' }, h.exec
   )
   assert.equal(remote.sessionId, 'abc')
   assert.equal(remote.changed, true)
   assert.equal(remoteCalls.length, 1)
-  assert.equal(remoteCalls[0].args.effort, 'max')
+  assert.equal(remoteCalls[0].args.session_id, 'demo:abc')
+  assert.equal(remoteCalls[0].args.sessionId, 'abc')
+  assert.equal(remoteCalls[0].args.provider, 'other-provider')
+  assert.equal(remoteCalls[0].args.model, 'pro')
+  assert.equal(remoteCalls[0].args.reasoning_effort, 'max')
+  assert.equal(remoteCalls[0].agent, h.exec.agent)
+})
+
+// ── session_compact ───────────────────────────────────────────────────────
+
+test('session_compact is registered only when compaction exists and maps a successful result', async () => {
+  const h = harness()
+  const tool = h.tools.get('session_compact')
+  assert.ok(tool, 'the compaction tool must be registered when the service is mounted')
+  assert.equal(tool.parameters.additionalProperties, false)
+  assert.deepEqual([...tool.parameters.required].sort(), ['description', 'session_id'])
+  assert.equal(tool.parameters.properties.workspace_id.type, 'string')
+  const local = h.state.services.sessionProviders.get('local')
+  assert.ok(local.capabilities.includes('compact'))
+  assert.equal(typeof local.provider.compact, 'function')
+  assert.ok(h.state.services.sessionUtils.operations().includes('session_compact'))
+
+  const without = harness({ compaction: false })
+  assert.equal(without.tools.get('session_compact'), undefined, 'absence of the optional compaction seam hides the tool')
+
+  h.addSession('session-target')
+  let seen
+  h.state.compactNow = async (agent, signal) => {
+    seen = { id: agent.id, sessionId: agent.session?.id, signal }
+    return { compactionId: 'cmp-1', startSeq: 20, summarySeq: 21, endSeq: 22, summary: [{ type: 'text', text: 'summary body' }], shadowedRange: { start: 3, end: 9 }, shadowedSeqs: [3, 4, 5, 6, 7, 8, 9], shadowedTokenCount: 321 }
+  }
+  const result = await tool.execute({ description: 'free context for longer work', session_id: 'session-target' }, h.exec)
+  assert.deepEqual(result, {
+    ok: true, sessionId: 'session-target', compacted: true, compactionId: 'cmp-1',
+    startSeq: 20, summarySeq: 21, endSeq: 22, shadowedCount: 7, shadowedTokenCount: 321,
+    shadowedStartSeq: 3, shadowedEndSeq: 9, waitedMs: 0, purpose: 'free context for longer work'
+  })
+  assert.deepEqual(seen, { id: 'session-target', sessionId: 'session-target', signal: h.exec.signal })
+  assert.equal(h.state.calls.filter((call) => call.kind === 'compactNow').length, 1)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'resolution').length, 0)
+})
+
+test('session_compact returns compacted=false for no useful history and maps ManualCompactionError codes', async () => {
+  const noop = harness({ compactNow: async () => null })
+  noop.addSession('session-target')
+  const unchanged = await noop.tools.get('session_compact').execute({ description: 'nothing useful yet', session_id: 'session-target' }, noop.exec)
+  assert.deepEqual(unchanged, { ok: true, sessionId: 'session-target', compacted: false, shadowedCount: 0, shadowedTokenCount: 0, waitedMs: 0, purpose: 'nothing useful yet' })
+
+  for (const [code, pattern] of [
+    ['busy', /idle with no waking queued work/],
+    ['cancelled', /^Compaction was cancelled\.$/],
+    ['changed', /history selected for compaction changed/],
+    ['summary', /could not produce a useful summary/],
+    ['commit', /may have changed/],
+    ['persistence', /could not be saved/]
+  ]) {
+    const h = harness({ compactNow: async () => { const error = new Error('detail'); error.name = 'ManualCompactionError'; error.code = code; throw error } })
+    h.addSession('session-target')
+    await assert.rejects(
+      () => h.tools.get('session_compact').execute({ description: 'force ' + code, session_id: 'session-target' }, h.exec),
+      (error) => pattern.test(error.message) || assert.fail(code + ': ' + error.message)
+    )
+  }
+})
+
+test('session_compact waits for a running non-self target before starting and rejects an active caller', async () => {
+  const h = harness({ compactNow: async (agent) => ({ compactionId: 'after-wait', shadowedSeqs: [1, 2], shadowedTokenCount: 12, shadowedRange: { start: 1, end: 2 }, startSeq: 30, summarySeq: 31, endSeq: 32 }) })
+  h.addSession('session-target')
+  h.setAgentStatus('session-target', 'running')
+  const pending = h.tools.get('session_compact').execute({ description: 'wait then compact', session_id: 'session-target' }, h.exec)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(h.state.calls.filter((call) => call.kind === 'compactNow').length, 0, 'must not start while target is running')
+  h.setAgentStatus('session-target', 'idle')
+  const result = await pending
+  assert.equal(result.ok, true)
+  assert.equal(result.compacted, true)
+  assert.equal(result.compactionId, 'after-wait')
+  assert.equal(h.state.calls.filter((call) => call.kind === 'compactNow').length, 1)
+  assert.equal(typeof result.waitedMs, 'number')
+
+  const self = harness({ compactNow: async () => null })
+  self.setAgentStatus(SELF_ID, 'running')
+  await assert.rejects(
+    () => self.tools.get('session_compact').execute({ description: 'compact myself', session_id: 'local:self' }, self.exec),
+    /calling Session while its current turn is active/
+  )
+  assert.equal(self.state.calls.filter((call) => call.kind === 'compactNow').length, 0)
+  assert.equal(self.state.calls.filter((call) => call.kind === 'approval').length, 0)
+})
+
+test('session_compact asks confined callers, enforces workspace scope, and dispatches remote providers', async () => {
+  const h = harness({ mode: 'workspace-write', compactNow: async () => ({ shadowedSeqs: [1], shadowedTokenCount: 4, compactionId: 'approved', startSeq: 5, summarySeq: 6, endSeq: 7, shadowedRange: { start: 1, end: 1 } }) })
+  h.addSession('session-target')
+  h.state.approvalOutcome = 'rejected'
+  await assert.rejects(
+    () => h.tools.get('session_compact').execute({ description: 'free context', session_id: 'session-target' }, h.exec),
+    /Not approved/
+  )
+  let approvals = h.state.calls.filter((call) => call.kind === 'approval')
+  assert.equal(approvals.length, 1)
+  assert.equal(approvals[0].request.toolName, 'session_compact')
+  assert.match(approvals[0].request.reason, /session-target/)
+  assert.match(approvals[0].request.reason, /free context/)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'compactNow').length, 0)
+  h.state.approvalOutcome = 'allowed-once'
+  const allowed = await h.tools.get('session_compact').execute({ description: 'free context again', session_id: 'session-target' }, h.exec)
+  assert.equal(allowed.compacted, true)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 2)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'compactNow').length, 1)
+
+  const scoped = harness({ compactNow: async () => ({ shadowedSeqs: [1], shadowedTokenCount: 1, compactionId: 'granted', startSeq: 1, summarySeq: 2, endSeq: 3, shadowedRange: { start: 1, end: 1 } }) })
+  addForeignSession(scoped)
+  scoped.addSession('session-foreign', { meta: { cwd: OTHER_CWD } })
+  await assert.rejects(
+    () => scoped.tools.get('session_compact').execute({ description: 'cross workspace', session_id: 'session-foreign' }, scoped.exec),
+    /another workspace/
+  )
+  assert.equal(scoped.state.calls.filter((call) => call.kind === 'compactNow').length, 0)
+  const granted = await scoped.tools.get('session_compact').execute({ description: 'granted compact', session_id: 'session-foreign', workspace_id: 'ws-other' }, scoped.exec)
+  assert.equal(granted.compacted, true)
+  assert.equal(granted.sessionId, 'session-foreign')
+
+  const remoteCalls = []
+  h.state.services.sessionProviders.register('demo', {
+    async resolve(ref) { return { sessionId: 'demo:' + ref, kind: 'session' } },
+    async compact(args, exec) { remoteCalls.push({ args, agent: exec.agent }); return { ok: true, sessionId: args.sessionId, compacted: true, shadowedCount: 1, shadowedTokenCount: 7, waitedMs: 0, purpose: args.description } }
+  })
+  const remote = await h.tools.get('session_compact').execute({ description: 'remote compact', session_id: 'demo:abc' }, h.exec)
+  assert.equal(remote.sessionId, 'abc')
+  assert.equal(remote.compacted, true)
+  assert.equal(remoteCalls.length, 1)
   assert.equal(remoteCalls[0].args.session_id, 'demo:abc')
   assert.equal(remoteCalls[0].args.sessionId, 'abc')
   assert.equal(remoteCalls[0].agent, h.exec.agent)

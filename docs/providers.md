@@ -49,7 +49,8 @@ async resolve(ref, { signal, tool, namespace, agent }) {
 | `search(args, exec)` | `session_search` | 工具输入 | 同上 |
 | `create(args, exec)` | `session_create`（`parent_session_id` 带命名空间时） | `parentSessionId` | 同上 |
 | `setInfo(args, exec)` | `session_set_info` | `title` / `model` / `reasoning_effort` / `agent_preset` | 同上 |
-| `reasoningEffort(args, exec)` | `session_reasoning_effort` | `effort`（省略读取） | 同上 |
+| `model(args, exec)` | `session_model` | `provider` / `model` / `reasoning_effort`（全省略读取） | 同上 |
+| `compact(args, exec)` | `session_compact`（仅挂载 `compaction` 时） | `workspace_id` | 同上 |
 | `send(args, exec)` | `session_send` | `text` / `delivery` 等 | 同上 |
 | `wait(args, exec)` | `session_wait` | `timeout_ms` | 同上 |
 | `fork(args, exec)` | `session_fork` | `at_seq` | 同上 |

@@ -8,6 +8,8 @@
  * - `session_info`   — metadata and event statistics for one Session (defaults to the caller);
  * - `session_create`  — a new Session with an explicit workspace/permission/preset/model/title, optionally started with a message;
  * - `session_set_info` — set metadata (title, model, reasoning effort, agent preset) on one existing Session;
+ * - `session_model` — read or change any Session's provider, model, and reasoning effort;
+ * - `session_compact` — ask an idle target Session to compact older context into a summary (only registered while the compaction service is mounted);
  * - `session_list`    — every non-archived Session, optionally only running ones;
  * - `session_subagent_list` — the subagent Sessions one Session spawned (address them as `parent/child`);
  * - `session_search`  — regex search across Session content (titles, context, thinking, tool calls, inputs, injections, or the whole log);
@@ -46,7 +48,9 @@ import { boardKeyOf, createWorkspaceTaskBoard } from './workspace-tasks.js'
 import { createWaitHub, attachJobProvider, attachAgentWaitProvider } from './wait-hub.js'
 import { createToolShell } from './tool-shell.js'
 import { createSessionLiveUpdates, openSessionEventStream } from './live-updates.js'
-import { effortState, nextEffortSelection, normalizeRequestedEffort, validateRequestedEffort } from './reasoning-effort.js'
+import { effortState } from './reasoning-effort.js'
+import { copyModelSelection, normalizeModelRequest, planModelSelection, sameModelSelection } from './model-settings.js'
+import { compactionErrorMessage, summarizeCompaction } from './compaction.js'
 import { scanInWorkers } from './search-pool.js'
 import { activeScheduleSummaries, movedWorkspaceOrder, pendingInteractionKind, readingFlags, reusableBlankId } from './manager.js'
 import { CONCEPT_SKILLS, INITIAL_PROMPT, conceptSkillIndex } from './concepts.js'
@@ -110,7 +114,8 @@ const WRITE_TOOLS = Object.freeze([
   'session_create',
   'session_send',
   'session_set_info',
-  'session_reasoning_effort',
+  'session_model',
+  'session_compact',
   'session_cancel_sleep',
   'session_cancel_wait',
   'session_archive',
@@ -4945,16 +4950,17 @@ export function apply(ctx, config = {}) {
     }
   })
 
-  // ── session_reasoning_effort ─────────────────────────────────────────────
+  // ── session_model ────────────────────────────────────────────────────────
 
   registerTool(ctx.tools, {
-    name: 'session_reasoning_effort',
+    name: 'session_model',
     description:
-      'Read or set the reasoning effort for any Session\'s current model. ' +
-      'Requires an explicit session_id; pass effort to change it, or omit effort to read the current effective effort and the model-supported ids without writing. ' +
-      'The value must match one of the target model\'s advertised reasoning effort ids (the same list Settings > Models shows); unsupported values are rejected before anything changes. ' +
-      'A set writes a durable model selection for that target Session only, keeping its provider and model unchanged and applying from its next step; it never changes the global default model or the caller\'s session. ' +
-      'Confined callers need one approval per change. The default workspace boundary applies (pass workspace_id or enable allowCrossWorkspace to target another workspace).',
+      'Read or change the model settings of any Session. Requires an explicit session_id. ' +
+      'With no setting fields, returns the current provider, model, effective reasoning effort, model default, and supported effort ids without writing. ' +
+      'Setting fields may be combined: provider and/or model switch the route (each omitted route field keeps its current value), and reasoning_effort must match the target model\'s advertised ids; unsupported values are rejected before anything changes. ' +
+      'Omitting reasoning_effort keeps the current effort on the same route and clears an explicit override when the route changes so the new model default applies; pass reasoning_effort: null to clear an explicit override on the same route. ' +
+      'A change writes a durable per-Session model selection through the target Agent and applies from its next step; it never changes the global default model or the caller\'s Session. ' +
+      'Reads need no approval; confined callers need one approval per actual change. The default workspace boundary applies (pass workspace_id or enable allowCrossWorkspace to target another workspace).',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -4964,9 +4970,17 @@ export function apply(ctx, config = {}) {
           type: 'string',
           description: 'Target Session reference: an explicit id, readable agent name/path, local:self, or another registered namespace. Subagent Sessions are accepted by id or readable path.'
         },
-        effort: {
+        provider: {
           type: 'string',
-          description: 'Reasoning effort id to use from the target model\'s supported list, such as "low", "high", or "max". Omit to read the current effort and supported ids without changing anything; an unsupported id is rejected.'
+          description: 'Registered provider route id to use. Omit to keep the current provider. Set together with model when selecting a model that the new provider may not expose under the old name.'
+        },
+        model: {
+          type: 'string',
+          description: 'Provider-owned model id to use. Omit to keep the current model. The resulting provider/model route must be advertised in the current provider catalog.'
+        },
+        reasoning_effort: {
+          oneOf: [{ type: 'string' }, { type: 'null' }],
+          description: 'Reasoning effort id to use from the target model\'s supported list, such as "low", "high", or "max". Omit to keep it on the same route (or follow the new model default after a route change); pass null to clear an explicit override and follow the model default. Unsupported ids are rejected.'
         },
         workspace_id: WORKSPACE_ID_PARAM
       }
@@ -4975,13 +4989,15 @@ export function apply(ctx, config = {}) {
       schema: {
         type: 'object',
         additionalProperties: false,
-        required: ['ok', 'sessionId', 'action', 'provider', 'model', 'currentEffort', 'previousEffort', 'source', 'changed', 'defaultEffort', 'reasoningSupported', 'supported'],
+        required: ['ok', 'sessionId', 'action', 'provider', 'model', 'previousProvider', 'previousModel', 'currentEffort', 'previousEffort', 'source', 'changed', 'defaultEffort', 'reasoningSupported', 'supported'],
         properties: {
           ok: { type: 'boolean' },
           sessionId: { type: 'string' },
           action: { type: 'string', enum: ['get', 'set'] },
           provider: { type: 'string' },
           model: { type: 'string' },
+          previousProvider: { type: 'string' },
+          previousModel: { type: 'string' },
           currentEffort: { oneOf: [{ type: 'string' }, { type: 'null' }] },
           previousEffort: { oneOf: [{ type: 'string' }, { type: 'null' }] },
           source: { type: 'string', enum: ['selected', 'default', 'none'] },
@@ -5009,79 +5025,244 @@ export function apply(ctx, config = {}) {
     timeoutMs: general.waitTimeoutMs + 60000,
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
-      const caller = callerSession(exec, 'session_reasoning_effort')
-      const remote = remoteTarget(input.session_id, 'reasoningEffort')
+      const caller = callerSession(exec, 'session_model')
+      const remote = remoteTarget(input.session_id, 'model')
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) {
-        throw new Error('session_id must not be empty: pass the Session whose reasoning effort to read or change.')
+        throw new Error('session_id must not be empty: pass the Session whose model settings to read or change.')
       }
-      const requested = normalizeRequestedEffort(input.effort)
-      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_reasoning_effort', exec.agent)
+      const request = normalizeModelRequest(input)
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_model', exec.agent)
       const targetId = targetRef.id
       const inspection = await inspectTarget(targetId, exec.signal)
       await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
 
       let targetAgent = ctx.agents.get(targetId)
-      if (targetAgent === undefined || typeof targetAgent.model?.current !== 'function' || typeof targetAgent.model?.select !== 'function') {
+      if (targetAgent === undefined || targetAgent === null || typeof targetAgent.model?.current !== 'function' || typeof targetAgent.model?.select !== 'function') {
         let found
         try {
           found = await ctx.sessionController.resolveAgent(targetId)
         } catch (error) {
-          throw new Error('Session ' + targetId + ' could not be loaded to read or change its reasoning effort: ' + messageOf(error))
+          throw new Error('Session ' + targetId + ' could not be loaded to read or change its model settings: ' + messageOf(error))
         }
         if (found === undefined || found === null || 'error' in found || found.agent === undefined) {
-          throw new Error('Session ' + targetId + ' could not be loaded to read or change its reasoning effort: ' + (found?.error?.message ?? 'its Agent could not be resumed'))
+          throw new Error('Session ' + targetId + ' could not be loaded to read or change its model settings: ' + (found?.error?.message ?? 'its Agent could not be resumed'))
         }
         targetAgent = found.agent
       }
       if (targetAgent === undefined || targetAgent === null || typeof targetAgent.model?.current !== 'function' || typeof targetAgent.model?.select !== 'function') {
-        throw new Error('Session ' + targetId + ' exposes no model selection API, so its reasoning effort cannot be read or changed.')
+        throw new Error('Session ' + targetId + ' exposes no model selection API, so its model settings cannot be read or changed.')
       }
-      const selection = targetAgent.model.current()
-      if (selection === undefined || selection === null || typeof selection.provider !== 'string' || selection.provider.length === 0 || typeof selection.model !== 'string' || selection.model.length === 0) {
-        throw new Error('Session ' + targetId + ' has no model selected yet, so its reasoning effort cannot be read or changed.')
+      const rawSelection = targetAgent.model.current()
+      if (rawSelection === undefined || rawSelection === null || typeof rawSelection.provider !== 'string' || rawSelection.provider.length === 0 || typeof rawSelection.model !== 'string' || rawSelection.model.length === 0) {
+        throw new Error('Session ' + targetId + ' has no model selected yet, so its model settings cannot be read or changed.')
       }
+      const current = copyModelSelection(rawSelection)
       const llm = ctx.llm
       if (llm === undefined || llm === null || typeof llm.resolveModelInfo !== 'function') {
-        throw new Error('The LLM registry is unavailable, so the reasoning effort cannot be read or changed now.')
+        throw new Error('The LLM registry is unavailable, so model settings cannot be read or changed now.')
       }
-      let info
+
+      if (request.mode === 'get') {
+        let info
+        try {
+          info = await llm.resolveModelInfo(current.provider, current.model)
+        } catch (error) {
+          throw new Error('Could not read the model catalogue entry for "' + current.provider + '/' + current.model + '": ' + messageOf(error))
+        }
+        const state = effortState(current, info)
+        return {
+          ok: true, action: 'get', sessionId: targetId, ...state,
+          previousProvider: current.provider, previousModel: current.model, previousEffort: state.currentEffort, changed: false
+        }
+      }
+
+      const provider = request.provider ?? current.provider
+      const model = request.model ?? current.model
+      const routeChanged = provider !== current.provider || model !== current.model
+      if (typeof llm.isModelInCatalog === 'function') {
+        let available
+        try {
+          available = await llm.isModelInCatalog(provider, model)
+        } catch (error) {
+          throw new Error('Could not check the provider catalog for "' + provider + '/' + model + '": ' + messageOf(error))
+        }
+        if (available !== true) {
+          throw new Error('Model "' + provider + '/' + model + '" is not currently available in the provider catalog.')
+        }
+      }
+      let targetInfo
       try {
-        info = await llm.resolveModelInfo(selection.provider, selection.model)
+        targetInfo = await llm.resolveModelInfo(provider, model)
       } catch (error) {
-        throw new Error('Could not read the model catalogue entry for "' + selection.provider + '/' + selection.model + '": ' + messageOf(error))
+        throw new Error('Could not read the model catalogue entry for "' + provider + '/' + model + '": ' + messageOf(error))
       }
-      const state = effortState(selection, info)
-      if (requested === undefined) {
-        return { ok: true, action: 'get', sessionId: targetId, ...state, previousEffort: state.currentEffort, changed: false }
+      let oldInfo
+      if (!routeChanged) {
+        oldInfo = targetInfo
+      } else {
+        try { oldInfo = await llm.resolveModelInfo(current.provider, current.model) } catch { /* only for previous-effort reporting */ }
       }
-      const match = validateRequestedEffort(state, requested)
-      if (state.currentEffort === match.id) {
-        return { ok: true, action: 'set', sessionId: targetId, ...state, previousEffort: state.currentEffort, changed: false }
+      const previousState = oldInfo === undefined
+        ? { currentEffort: current.reasoningEffort ?? null }
+        : effortState(current, oldInfo)
+      const plan = planModelSelection(current, request, targetInfo)
+      const nextSelection = plan.selection
+      const nextState = effortState(nextSelection, targetInfo)
+      const result = {
+        ok: true, action: 'set', sessionId: targetId, ...nextState,
+        previousProvider: current.provider, previousModel: current.model,
+        previousEffort: previousState.currentEffort, changed: plan.changed
       }
+      if (!plan.changed) return result
+
+      const changes = []
+      if (current.provider !== nextSelection.provider) changes.push('provider ' + current.provider + ' → ' + nextSelection.provider)
+      if (current.model !== nextSelection.model) changes.push('model ' + current.model + ' → ' + nextSelection.model)
+      if (request.reasoningEffort === null) {
+        changes.push('clear explicit reasoning effort (was ' + (current.reasoningEffort ?? 'unset') + ')')
+      } else if (typeof request.reasoningEffort === 'string') {
+        changes.push('reasoning effort ' + (previousState.currentEffort ?? 'none') + ' → ' + nextSelection.reasoningEffort)
+      } else if (routeChanged && previousState.currentEffort !== nextState.currentEffort) {
+        changes.push('reasoning effort ' + (previousState.currentEffort ?? 'none') + ' → ' + (nextState.currentEffort ?? 'none'))
+      }
+      const summary = changes.join(', ')
       await authorizeWrite(
         exec,
-        'session_reasoning_effort',
-        'set reasoning effort ' + match.id + ' for ' + targetId + ' on ' + selection.provider + '/' + selection.model + ' (was ' + (state.currentEffort ?? 'none') + ')',
+        'session_model',
+        'update model settings for ' + targetId + ': ' + summary,
         {
-          en: 'Set the reasoning effort for Session ' + targetId + ' on ' + selection.provider + '/' + selection.model + ' to "' + match.id + '"?',
-          zh: '把会话 ' + targetId + '（' + selection.provider + '/' + selection.model + '）的推理等级设为「' + match.id + '」？'
+          en: 'Update model settings for Session ' + targetId + ': ' + summary + '?',
+          zh: '更新会话 ' + targetId + ' 的模型设置：' + changes.join('；') + '？'
         }
       )
-      const nextSelection = nextEffortSelection(selection, match.id)
       try {
         targetAgent.model.select(nextSelection)
       } catch (error) {
-        throw new Error('Setting the reasoning effort of Session ' + targetId + ' failed: ' + messageOf(error))
+        throw new Error('Setting model settings for Session ' + targetId + ' failed: ' + messageOf(error))
       }
-      const recorded = targetAgent.model.current()
-      if (recorded === undefined || recorded === null || recorded.provider !== nextSelection.provider || recorded.model !== nextSelection.model || recorded.reasoningEffort !== match.id) {
-        throw new Error('Setting the reasoning effort of Session ' + targetId + ' did not take effect: the Agent reads ' + JSON.stringify(recorded?.reasoningEffort ?? null) + ' on ' + String(recorded?.provider) + '/' + String(recorded?.model) + '.')
+      const recordedRaw = targetAgent.model.current()
+      const recorded = recordedRaw !== undefined && recordedRaw !== null && typeof recordedRaw.provider === 'string' && typeof recordedRaw.model === 'string'
+        ? copyModelSelection(recordedRaw)
+        : undefined
+      if (recorded === undefined || !sameModelSelection(recorded, nextSelection)) {
+        throw new Error('Setting model settings for Session ' + targetId + ' did not take effect: the Agent reads ' + JSON.stringify(recorded ?? null) + ' instead of ' + JSON.stringify(nextSelection) + '.')
       }
-      const nextState = effortState(recorded, info)
-      return { ok: true, action: 'set', sessionId: targetId, ...nextState, previousEffort: state.currentEffort, changed: true }
+      return { ...result, ...effortState(recorded, targetInfo), changed: true }
     }
+  })
+
+
+  // ── session_compact ──────────────────────────────────────────────────────
+
+  // Compaction is an optional DSH capability seam: keep the tool absent when
+  // no compaction engine is mounted, just like the optional sleep/wait tools.
+  ctx.inject(['compaction'], (compactionCtx) => {
+    registerTool(ctx.tools, {
+      name: 'session_compact',
+      description:
+        'Ask an existing Session to compact older context into a durable summary. Requires an explicit session_id. ' +
+        'The target must be idle with no waking queued work; a running non-self target is first waited for (within waitTimeoutMs), while the calling Session cannot be compacted during its own active turn. ' +
+        'Uses DSH\'s manual compaction engine (the same operation as /compact): it summarizes and replaces a useful older history range and appends compaction events to that target Session only. ' +
+        'Returns compacted=false when there is no useful range; busy, cancelled, changed-history, summary, commit, and persistence failures are reported as readable errors. ' +
+        'This consumes a model summarization call. Confined callers need one approval per compaction. The default workspace boundary applies (pass workspace_id or enable allowCrossWorkspace to target another workspace).',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['session_id'],
+        properties: {
+          session_id: {
+            type: 'string',
+            description: 'Target Session reference: an explicit id, readable agent name/path, local:self, or another registered namespace. The target must be idle (or be a non-self Session that can become idle before the wait timeout).'
+          },
+          workspace_id: WORKSPACE_ID_PARAM
+        }
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['ok', 'sessionId', 'compacted', 'shadowedCount', 'shadowedTokenCount', 'waitedMs'],
+          properties: {
+            ok: { type: 'boolean' },
+            sessionId: { type: 'string' },
+            compacted: { type: 'boolean' },
+            compactionId: { type: 'string' },
+            startSeq: { type: 'integer' },
+            summarySeq: { type: 'integer' },
+            endSeq: { type: 'integer' },
+            shadowedCount: { type: 'integer' },
+            shadowedTokenCount: { type: 'number' },
+            shadowedStartSeq: { type: 'integer' },
+            shadowedEndSeq: { type: 'integer' },
+            waitedMs: { type: 'integer' }
+          }
+        },
+        render: (_args, value) => jsonBlock(value)
+      },
+      timeoutMs: general.waitTimeoutMs + 180000,
+      async execute(args, exec) {
+        const input = args !== null && typeof args === 'object' ? args : {}
+        const caller = callerSession(exec, 'session_compact')
+        const remote = remoteTarget(input.session_id, 'compact')
+        if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+        const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+        if (rawTarget.length === 0) {
+          throw new Error('session_id must not be empty: pass the Session whose context to compact.')
+        }
+        const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_compact', exec.agent)
+        const targetId = targetRef.id
+        if (targetId === caller.id && statusOf(targetId) === 'running') {
+          throw new Error('Cannot compact the calling Session while its current turn is active. Ask another Session to call session_compact after this turn ends, or retry when the Session is idle.')
+        }
+        const inspection = await inspectTarget(targetId, exec.signal)
+        await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
+        const waitedMs = targetId === caller.id ? 0 : await settleBeforeWrite(exec, targetId)
+
+        let targetAgent = ctx.agents.get(targetId)
+        if (targetAgent === undefined || targetAgent === null || targetAgent.session === undefined || typeof targetAgent.runMaintenance !== 'function') {
+          let found
+          try {
+            found = await ctx.sessionController.resolveAgent(targetId)
+          } catch (error) {
+            throw new Error('Session ' + targetId + ' could not be loaded for compaction: ' + messageOf(error))
+          }
+          if (found === undefined || found === null || 'error' in found || found.agent === undefined) {
+            throw new Error('Session ' + targetId + ' could not be loaded for compaction: ' + (found?.error?.message ?? 'its Agent could not be resumed'))
+          }
+          targetAgent = found.agent
+        }
+        if (targetAgent === undefined || targetAgent === null || targetAgent.session?.id !== targetId || typeof targetAgent.runMaintenance !== 'function') {
+          throw new Error('Session ' + targetId + ' does not expose the idle maintenance API required for compaction.')
+        }
+        if (statusOf(targetId) === 'running' && targetId !== caller.id) {
+          throw new Error(compactionErrorMessage({ code: 'busy' }))
+        }
+        await authorizeWrite(
+          exec,
+          'session_compact',
+          'compact the context of ' + targetId,
+          {
+            en: 'Compact the context of Session ' + targetId + ' now? This calls the model to summarize and replace older history in that Session.',
+            zh: '立即压缩会话 ' + targetId + ' 的上下文？这会调用模型总结并替换该会话较早的历史。'
+          }
+        )
+        let rawResult
+        try {
+          rawResult = await compactionCtx.compaction.compactNow(targetAgent, exec.signal)
+        } catch (error) {
+          throw new Error(compactionErrorMessage(error, exec.signal?.aborted === true))
+        }
+        let summary
+        try {
+          summary = summarizeCompaction(targetId, rawResult)
+        } catch (error) {
+          throw new Error(compactionErrorMessage(error, false))
+        }
+        return { ...summary, waitedMs }
+      }
+    })
   })
 
   // ── session_send ────────────────────────────────────────────────────────
@@ -7283,7 +7464,8 @@ export function apply(ctx, config = {}) {
     search: (args, exec) => runLocalTool('session_search', args, exec),
     create: (args, exec) => runLocalTool('session_create', args, exec),
     setInfo: (args, exec) => runLocalTool('session_set_info', args, exec),
-    reasoningEffort: (args, exec) => runLocalTool('session_reasoning_effort', args, exec),
+    model: (args, exec) => runLocalTool('session_model', args, exec),
+    compact: (args, exec) => runLocalTool('session_compact', args, exec),
     send: (args, exec) => runLocalTool('session_send', args, exec),
     wait: (args, exec) => runLocalTool('session_wait', args, exec),
     fork: (args, exec) => runLocalTool('session_fork', args, exec),

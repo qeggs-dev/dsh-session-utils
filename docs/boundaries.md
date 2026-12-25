@@ -2,6 +2,8 @@
 
 - 读的是**已提交**日志：`session_wait` 返回的是本轮的助手消息，不含未提交的流式增量。
 - `session_move` 在 DSH 0.4 中只改工作区归属，不因目录不同而更换 id；只有兼容 DSH 0.3 的跨目录重建分支才会换 id（旧版 header.cwd 约束）。
+- `session_model` 只改 DSH 的持久模型选择（provider / model / 显式 reasoning effort），不改全局默认、已准备好的当前步骤，也不能设置 temperature/maxTokens 等非会话字段；切换路由会改用新模型默认等级，显式 `null` 可清除旧覆盖。
+- `session_compact` 依赖可选的 `compaction` 服务且目标必须空闲（非自己的运行中目标会先等完成，自己在活跃 turn 中会被拒绝）；它是模型摘要，不是本地截断，成功与否以 DSH 压缩事件/结果为准，调用方上下文不会在本轮立即变短。
 - `session_archive` 归档后，目标会话的排队消息不会被执行（其 turn 以 `blocked` 结束）。
 - 工作区边界是进程级配置，不按会话记忆。
 - 新版会话管理器里仍属浏览器本地的状态不由 Host 工具代管：手动拖拽排序、分组/平铺与归档筛选、

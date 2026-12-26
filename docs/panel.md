@@ -1,0 +1,65 @@
+# 专属管理面板（侧栏「会话工具」）
+
+插件的 Client half 在左侧栏注册全局面板 **会话工具 / Session Utils**（`sidebar.panellist` id `session-utils`，主视图 `main` key `session-utils`），打开后有 **工作区 / 会话 / 搜索会话** 三个页签。刷新 DSH Web 页面后生效；Host 的 UI 搜索接口随 Host 插件加载。
+
+界面全部使用宿主主题 token、`ctx.locale` 中英文文案和自绘控件，不依赖宿主私有组件。三个页签保持挂载，切换页签不会丢失筛选或搜索结果。每个操作都按当前 Peer 的权限门控；即使按钮被隐藏，Host / DSH Controller 仍会再次校验。
+
+## 工作区
+
+- 按 Host 注册表顺序列出所有工作区：标题、主目录路径、未归档会话数。
+- **添加工作区**：输入本机已存在目录的绝对路径与可选显示标题。已注册的路径直接复用（`WorkspaceCommand.create` 的幂等结果），不会重命名已有工作区；只有新建的工作区才应用标题。
+- **新建会话**：调用 `ctx.uiWorkspace.startSession(workspaceId)` 打开该工作区的空白会话，与侧栏新建按钮同一条路径；需要该工作区上的 `session/create`。
+- **重命名**：行内编辑，非空白；允许与其他工作区同名（DSH 0.4）。Enter 保存、Escape 取消；空白标题留在行内报错，不发请求。
+- **上移 / 下移**：调用 `ctx.workspaces.insertBefore(id, beforeId)`。上移放到前一项之前；下移放到后一项之后（已是最后一项时省略锚点移到末尾）。顺序与侧栏、Host 持久顺序保持同步；首尾不可移动方向禁用。
+- **删除**：先显示行内确认，明确只注销工作区、目录与会话日志均保留；确认后调用 `ctx.workspaces.delete(workspaceId)`。删除后属于原工作区的会话变为未分组。
+- 权限：创建表单由 `useRemoteAccess('workspace/create')` 门控；行内新建会话、重命名、排序、删除分别由 `useWorkspaceAccess(id, 'session/create' | 'workspace/rename' | 'workspace/insertBefore' | 'workspace/delete')` 门控。
+- 所有写操作走 DSH 官方 Workspace Controller，因此侧栏、其他窗口和本面板会同步更新；失败时显示 Host 返回的可读消息，不吞异常。
+
+## 会话
+
+- 实时读取 `useSessions` 与 `useWorkspaceAccess` 同源的 Workspace 快照；默认隐藏已归档会话，以及 `origin` 为 `subagent` / `side` 的会话。可勾选 **包含已归档会话**、**包含子代理会话**。
+- 筛选：输入框按标题、显示标题或会话 ID 做不区分大小写的包含匹配；工作区下拉支持全部工作区、未分组和逐个工作区（0.4 以工作区 `sessionIds` 记账为准，不使用 cwd 猜测）。
+- 排序：已置顶会话按置顶顺序置前，其余按 `updatedAt` 倒序；每次显示 30 条，可继续“再显示 30 个”。筛选条件变化时重置分页。
+- 行内操作（均在失败时显示可读错误）：
+  - **打开**：`ctx.uiWorkspace.openSession(sessionId)`；归档行的打开按钮禁用，先取消归档。
+  - **置顶 / 取消置顶**：`ctx.uiWorkspace.pinSession / unpinSession`。
+  - **标为未读 / 已读**：`ctx.uiSession.sessionStatus.mark(sessionId, unread)`；状态来自 `useSessionStatus`，归档行不显示该操作。阅读状态服务不存在时给出本地化不可用提示。
+  - **重命名**：`ctx.sessions.using(id, { source: 'workspaceOperation' }, ref => ref.binding.session.rename(title))`；与侧栏一致写持久标题投影。
+  - **归档 / 取消归档**：`ctx.uiWorkspace.archiveSession / unarchiveSession`。归档活跃会话时 Host 抛出 `workspace/session-active`，行内显示警告并提供 **停止并归档** 与 **取消**；确认后再次调用 `archiveSession(id, { stopActivity: true })`，与官方管理器的两步确认语义一致。
+- 权限动作：`session/rename`、`workspace/pinSession` / `workspace/unpinSession`、`workspace/archiveSession` / `workspace/unarchiveSession`、`sessionStatus/mark` 分别由 `useSessionAccess(id, action)` 门控；被拒绝的按钮不渲染。打开可见会话不额外要求写权限。
+- 状态徽章：运行中、未读、未读 · 失败、已置顶、已归档。失败徽章仅在未读完成 turn 失败时出现（宿主阅读状态的能力边界见 `ui-session-status` 文档）。
+
+## 搜索会话
+
+- 顶部是专用搜索框（`input[type=search]`、`role="searchbox"`），下方可自行选择 **搜索范围**、**工作区范围**、以及区分大小写 / 包含已归档 / 包含子代理三个开关。Enter 或“搜索”提交，Esc 清空并收起结果；任意输入或范围变化都会清除旧结果并让仍在进行的旧请求响应失效。
+- 搜索范围覆盖 `session_search` 的全部 8 种：
+
+  | 范围 | 界面文案 | 搜索内容 |
+  |---|---|---|
+  | `title` | 仅标题 | `session/title` 标题 |
+  | `context` | 助手输出与工具结果 | 助手文本块与 `tool/result` 文本 |
+  | `thinking` | 思考过程 | 助手 reasoning 块 |
+  | `tool_calls` | 工具调用 | 工具名与参数 |
+  | `user_input` | 用户输入 | 用户本人发送的消息 |
+  | `context_inject` | 注入的上下文 | 系统、运行时、技能等注入上下文 |
+  | `non_user_input` | 其他消息 | 其他会话/插件发来的非用户消息 |
+  | `session_log` | 整个会话日志 | 所有事件类型及原始数据（默认，最广） |
+
+- 选择范围后会显示一行范围说明；工作区范围支持全部工作区与逐个工作区。
+- 结果按会话分组：显示总匹配数、已显示条数、会话数、耗时、扫描预算/截断/未读取提示；每组列出标题、工作区、会话 ID、匹配数以及匹配的事件类型、角色、序号与片段。点击会话标题通过 `ctx.uiWorkspace.openSession` 打开会话。
+- UI 每次最多显示前 50 条匹配（`limit: 50`）；`total` 仍统计所有匹配，超出时提示仅显示前 N 条。页面发出的请求带页面令牌（`x-dsh-session-utils`），校验浏览器准入、Origin 与令牌；这是用户在界面里手动执行的只读操作，不经过 Agent 工具审批，也不写会话日志。
+
+### Host UI 接口：`POST /session-utils/api/search`
+
+搜索框的 Host 入口，复用 `session_search` 的只读核心 `runSessionSearch()`，不是第二套搜索逻辑。
+
+- 鉴权：先 `GET /session-utils/api/token`（浏览器准入）取页面令牌；POST 必须带 `x-dsh-session-utils`，且 Origin 须为同源/桌面页或省略。禁止来源返回 403。
+- 请求 JSON：`pattern`（必填非空正则）、可选 `mode`（8 种枚举之一，默认 `session_log`）、`workspace_id`、`case_sensitive`、`include_archived`、`include_subagents`、`limit`、`max_sessions`、`max_scan`、`concurrency`。
+- 响应：与 `session_search` 结果相同（`ok`、`total`、`returned`、`truncated`、`sessions` 等）；空 pattern、非法 mode/JSON、非法正则、未知工作区返回 400 与可读 `error`。该接口不注册给模型，只是 UI 的只读传输层。
+
+## 兼容与边界
+
+- 面板需要 Client `workspaces` 服务；缺少时不注册面板入口，其余工具与设置页仍可用。
+- 归档保存的是合成会话历史，不提供删除会话；工作区删除只注销注册表。
+- 阅读状态服务与 `uiWorkspace` 动作是可选运行依赖：缺失时对应按钮显示不可用或隐藏，不影响其它页签。
+- 0.4 的工作区同名/共享主目录由 id 识别；下拉选项的标签带路径便于区分。

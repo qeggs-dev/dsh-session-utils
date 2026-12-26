@@ -4102,6 +4102,18 @@ export function apply(ctx, config = {}) {
       const input = args !== null && typeof args === 'object' ? args : {}
       callerSession(exec, 'session_search')
       await authorizeRead(exec, 'session_search')
+      return runSessionSearch(input, exec.signal)
+    }
+  })
+
+  /**
+   * Search Session logs read-only for both the agent tool and the UI search box.
+   *
+   * @param {object} input - search request (pattern, mode, workspace_id, filters, limits).
+   * @param {AbortSignal | undefined} signal - caller cancellation.
+   * @returns {Promise<object>} grouped matches and scan metadata.
+   */
+  async function runSessionSearch(input, signal) {
       const regex = compilePattern(typeof input.pattern === 'string' ? input.pattern : '', input.case_sensitive === true)
       const mode = isSearchMode(input.mode) ? input.mode : 'session_log'
       const limit = Math.min(positiveInteger(input.limit, DEFAULT_SEARCH_MATCHES), MAX_SEARCH_MATCHES)
@@ -4119,7 +4131,7 @@ export function apply(ctx, config = {}) {
       const filter = await resolveWorkspaceArg(input)
       const filterDir = filter === undefined ? '' : workspaceDir(filter)
 
-      const listed = await ctx.sessionController.list({}, exec.signal)
+      const listed = await ctx.sessionController.list({}, signal)
       const items = Array.isArray(listed?.items) ? listed.items : []
       const candidates = []
       for (const summary of items) {
@@ -4151,7 +4163,7 @@ export function apply(ctx, config = {}) {
 
       const locations = await Promise.all(scanned.map(async (summary) => {
         if (ctx.sessions.get(summary.sessionId) !== undefined) return undefined
-        return sessionLogPathOf(summary.sessionId, exec.signal)
+        return sessionLogPathOf(summary.sessionId, signal)
       }))
       const jobs = []
       for (let index = 0; index < scanned.length; index += 1) {
@@ -4166,7 +4178,7 @@ export function apply(ctx, config = {}) {
           pattern: typeof input.pattern === 'string' ? input.pattern : '',
           caseSensitive: input.case_sensitive === true,
           maxMatches: sessionCap,
-          signal: exec.signal,
+          signal,
           onResult: (result) => {
             perSession[result.index] = result
             if (typeof result.count === 'number') foundCount += result.count
@@ -4192,13 +4204,13 @@ export function apply(ctx, config = {}) {
           const summary = scanned[index]
           let inspection
           try {
-            inspection = await inspectTarget(summary.sessionId, exec.signal)
+            inspection = await inspectTarget(summary.sessionId, signal)
           } catch {
             perSession[index] = { unreadable: true }
             continue
           }
           const owned = owner.get(summary.sessionId)
-          const title = await titleOfSummary(summary, exec.signal)
+          const title = await titleOfSummary(summary, signal)
           const chunks = collectChunks(Array.isArray(inspection.events) ? inspection.events : [], mode)
           const matches = []
           let count = 0
@@ -4309,8 +4321,7 @@ export function apply(ctx, config = {}) {
         workers: workerSessions,
         sessions
       }
-    }
-  })
+  }
 
   // ── session_exists ──────────────────────────────────────────────────────
 
@@ -7961,6 +7972,63 @@ export function apply(ctx, config = {}) {
           source: { kind: 'cordis-host-runner' }
         })
         sendSettingsJson(response, 200, { ok: true, sessionId, mode, messageId })
+      }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
+    })
+
+    route('/session-utils/api/search', (request, response) => {
+      if (request.method !== 'POST') {
+        response.writeHead(405).end()
+        return
+      }
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request) || denyToken(request, response)) {
+        sendSettingsJson(response, 403, { error: 'forbidden' })
+        return
+      }
+      readSettingsBody(request).then(async (text) => {
+        let body
+        try {
+          body = JSON.parse(text)
+        } catch {
+          sendSettingsJson(response, 400, { error: 'invalid JSON body' })
+          return
+        }
+        if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+          sendSettingsJson(response, 400, { error: 'search request must be a JSON object' })
+          return
+        }
+        const pattern = typeof body.pattern === 'string' ? body.pattern : ''
+        if (pattern.length === 0) {
+          sendSettingsJson(response, 400, { error: 'pattern must be a non-empty regular expression.' })
+          return
+        }
+        if (body.mode !== undefined && !isSearchMode(body.mode)) {
+          sendSettingsJson(response, 400, { error: `mode must be one of: ${SEARCH_MODES.join(', ')}` })
+          return
+        }
+        if (body.workspace_id !== undefined && typeof body.workspace_id !== 'string') {
+          sendSettingsJson(response, 400, { error: 'workspace_id must be a string when provided' })
+          return
+        }
+        const input = {
+          pattern,
+          ...(body.mode === undefined ? {} : { mode: body.mode }),
+          ...(typeof body.workspace_id === 'string' && body.workspace_id.trim().length > 0
+            ? { workspace_id: body.workspace_id.trim() }
+            : {}),
+          case_sensitive: body.case_sensitive === true,
+          include_archived: body.include_archived === true,
+          include_subagents: body.include_subagents === true
+        }
+        for (const key of ['limit', 'max_sessions', 'max_scan', 'concurrency']) {
+          if (body[key] !== undefined) input[key] = body[key]
+        }
+        try {
+          const result = await runSessionSearch(input, undefined)
+          sendSettingsJson(response, 200, result)
+        } catch (error) {
+          sendSettingsJson(response, 400, { error: messageOf(error) })
+        }
       }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
     })
 

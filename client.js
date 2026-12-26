@@ -466,6 +466,248 @@ window.__ModuleLoader__.load({
       'tv.statusStopped': 'Tool call stopped'
     }
 
+    const PANEL_ZH = {
+      'ui.panel': '会话工具',
+      'ui.heading': '会话工具',
+      'ui.subtitle': '管理已注册工作区，并按范围搜索会话内容。',
+      'ui.tab.workspaces': '工作区',
+      'ui.tab.search': '搜索会话',
+      'ui.workspaces.count': '{count} 个工作区',
+      'ui.workspaces.loading': '正在加载工作区…',
+      'ui.workspaces.empty': '还没有注册的工作区。',
+      'ui.workspaces.loadError': '无法读取工作区列表：{message}',
+      'ui.workspaces.addTitle': '添加工作区',
+      'ui.workspaces.addDesc': '把本机已存在的目录注册为工作区。目录路径必填，标题可选；已注册的目录会直接复用，不会重复创建。',
+      'ui.workspaces.pathLabel': '目录路径',
+      'ui.workspaces.pathPlaceholder': '目录绝对路径，例如 /path/to/project',
+      'ui.workspaces.titleLabel': '显示标题（可选）',
+      'ui.workspaces.titlePlaceholder': '留空则使用默认标题',
+      'ui.workspaces.add': '添加',
+      'ui.workspaces.adding': '添加中…',
+      'ui.workspaces.added': '已添加工作区「{title}」。',
+      'ui.workspaces.exists': '该目录已注册为工作区「{title}」。',
+      'ui.workspaces.pathRequired': '请输入已存在目录的绝对路径。',
+      'ui.workspaces.noPermissionCreate': '当前访问权限不允许添加工作区。',
+      'ui.workspaces.sessions': '{count} 个会话',
+      'ui.workspaces.rename': '重命名',
+      'ui.workspaces.save': '保存',
+      'ui.workspaces.cancel': '取消',
+      'ui.workspaces.delete': '删除',
+      'ui.workspaces.deleteConfirm': '从 DSH 移除这个工作区？目录和会话日志都会保留。',
+      'ui.workspaces.deleteAction': '移除工作区',
+      'ui.workspaces.up': '上移',
+      'ui.workspaces.down': '下移',
+      'ui.workspaces.renameLabel': '工作区「{title}」的新标题',
+      'ui.workspaces.renamed': '已把工作区重命名为「{title}」。',
+      'ui.workspaces.moved': '已调整工作区顺序。',
+      'ui.workspaces.deleted': '已移除工作区「{title}」。',
+      'ui.workspaces.titleRequired': '工作区标题不能为空。',
+      'ui.workspaces.failed': '操作失败：{message}',
+      'ui.workspaces.footer': '删除只注销工作区，目录、会话日志与历史都会保留。',
+      'ui.search.inputLabel': '搜索内容',
+      'ui.search.placeholder': '输入正则表达式，例如 TODO|FIXME',
+      'ui.search.submit': '搜索',
+      'ui.search.searching': '搜索中…',
+      'ui.search.scopeLabel': '搜索范围',
+      'ui.search.workspaceLabel': '工作区范围',
+      'ui.search.allWorkspaces': '全部工作区',
+      'ui.search.caseSensitive': '区分大小写',
+      'ui.search.includeArchived': '包含已归档会话',
+      'ui.search.includeSubagents': '包含子代理会话',
+      'ui.search.hint': '选择搜索范围，再输入正则表达式并按 Enter 搜索；结果按会话分组。',
+      'ui.search.scope.title': '仅标题',
+      'ui.search.scope.context': '助手输出与工具结果',
+      'ui.search.scope.thinking': '思考过程',
+      'ui.search.scope.tool_calls': '工具调用',
+      'ui.search.scope.user_input': '用户输入',
+      'ui.search.scope.context_inject': '注入的上下文',
+      'ui.search.scope.non_user_input': '其他消息',
+      'ui.search.scope.session_log': '整个会话日志',
+      'ui.search.scopeHint.title': '只匹配会话标题。',
+      'ui.search.scopeHint.context': '匹配助手的文本回复与工具结果。',
+      'ui.search.scopeHint.thinking': '匹配助手的思考（reasoning）内容。',
+      'ui.search.scopeHint.tool_calls': '匹配工具名与工具参数。',
+      'ui.search.scopeHint.user_input': '匹配用户本人输入的消息。',
+      'ui.search.scopeHint.context_inject': '匹配系统、运行时、技能等注入的上下文。',
+      'ui.search.scopeHint.non_user_input': '匹配其他会话或插件发来的非用户消息。',
+      'ui.search.scopeHint.session_log': '匹配所有事件类型及其原始数据，范围最广。',
+      'ui.search.required': '请输入要搜索的正则表达式。',
+      'ui.search.summary': '{total} 条匹配 · {returned} 条已显示 · {sessions} 个会话 · {ms} ms',
+      'ui.search.truncated': '仅显示前 {returned} 条匹配。',
+      'ui.search.stoppedEarly': '已达到扫描预算，结果可能不完整。',
+      'ui.search.capped': '部分会话匹配过多，未收集全部匹配。',
+      'ui.search.unreadable': '{count} 个会话无法读取。',
+      'ui.search.empty': '所选搜索范围内没有匹配。',
+      'ui.search.untitled': '未命名会话',
+      'ui.search.matchCount': '{count} 条',
+      'ui.search.openHint': '点击打开会话',
+      'ui.search.openFailed': '当前 DSH 无法打开会话。',
+      'ui.search.failed': '搜索失败：{message}',
+      'ui.tab.sessions': '会话',
+      'ui.workspaces.newSession': '新建会话',
+      'ui.workspaces.newSessionFailed': '当前 DSH 无法为该工作区打开新建会话。',
+      'ui.sessions.heading': '管理会话',
+      'ui.sessions.desc': '按标题或工作区筛选会话，并打开、重命名、置顶、标记已读或归档。',
+      'ui.sessions.searchLabel': '筛选会话',
+      'ui.sessions.searchPlaceholder': '按标题或会话 ID 筛选',
+      'ui.sessions.ungrouped': '未分组',
+      'ui.sessions.count': '{shown} / {total} 个会话',
+      'ui.sessions.loading': '正在加载会话…',
+      'ui.sessions.empty': '没有符合当前筛选条件的会话。',
+      'ui.sessions.showMore': '再显示 {count} 个',
+      'ui.sessions.open': '打开',
+      'ui.sessions.pin': '置顶',
+      'ui.sessions.unpin': '取消置顶',
+      'ui.sessions.markRead': '标为已读',
+      'ui.sessions.markUnread': '标为未读',
+      'ui.sessions.archive': '归档',
+      'ui.sessions.unarchive': '取消归档',
+      'ui.sessions.archiveActive': '该会话仍有运行中的工作（回合、子代理、后台任务或定时任务）。',
+      'ui.sessions.stopAndArchive': '停止并归档',
+      'ui.sessions.stopping': '正在停止并归档…',
+      'ui.sessions.rename': '重命名',
+      'ui.sessions.save': '保存',
+      'ui.sessions.cancel': '取消',
+      'ui.sessions.renameLabel': '会话「{title}」的新标题',
+      'ui.sessions.titleRequired': '会话标题不能为空。',
+      'ui.sessions.pinned': '已置顶「{title}」。',
+      'ui.sessions.unpinned': '已取消置顶「{title}」。',
+      'ui.sessions.markedRead': '已把「{title}」标为已读。',
+      'ui.sessions.markedUnread': '已把「{title}」标为未读。',
+      'ui.sessions.archived': '已归档「{title}」。',
+      'ui.sessions.unarchived': '已取消归档「{title}」。',
+      'ui.sessions.renamed': '已将会话重命名为「{title}」。',
+      'ui.sessions.failed': '操作失败：{message}',
+      'ui.sessions.openFailed': '当前 DSH 无法打开会话。',
+      'ui.sessions.statusUnavailable': '当前界面无法修改会话的已读状态。',
+      'ui.sessions.running': '运行中',
+      'ui.sessions.archivedBadge': '已归档',
+      'ui.sessions.pinnedBadge': '已置顶',
+      'ui.sessions.unread': '未读',
+      'ui.sessions.failedBadge': '未读 · 失败'
+    }
+
+    const PANEL_EN = {
+      'ui.panel': 'Session Utils',
+      'ui.heading': 'Session Utils',
+      'ui.subtitle': 'Manage registered workspaces and search session content by scope.',
+      'ui.tab.workspaces': 'Workspaces',
+      'ui.tab.search': 'Search sessions',
+      'ui.workspaces.count': '{count} workspaces',
+      'ui.workspaces.loading': 'Loading workspaces…',
+      'ui.workspaces.empty': 'No workspaces are registered yet.',
+      'ui.workspaces.loadError': 'Could not read the workspace list: {message}',
+      'ui.workspaces.addTitle': 'Add workspace',
+      'ui.workspaces.addDesc': 'Register an existing folder on this Host. Folder path is required and the title is optional; an already registered folder is reused.',
+      'ui.workspaces.pathLabel': 'Folder path',
+      'ui.workspaces.pathPlaceholder': 'Absolute path, e.g. /path/to/project',
+      'ui.workspaces.titleLabel': 'Display title (optional)',
+      'ui.workspaces.titlePlaceholder': 'Leave blank for the default title',
+      'ui.workspaces.add': 'Add',
+      'ui.workspaces.adding': 'Adding…',
+      'ui.workspaces.added': 'Added workspace "{title}".',
+      'ui.workspaces.exists': 'That folder is already registered as "{title}".',
+      'ui.workspaces.pathRequired': 'Enter the absolute path of an existing folder.',
+      'ui.workspaces.noPermissionCreate': 'Your current access does not allow adding workspaces.',
+      'ui.workspaces.sessions': '{count} sessions',
+      'ui.workspaces.rename': 'Rename',
+      'ui.workspaces.save': 'Save',
+      'ui.workspaces.cancel': 'Cancel',
+      'ui.workspaces.delete': 'Delete',
+      'ui.workspaces.deleteConfirm': 'Remove this workspace from DSH? Its folder and session logs are kept.',
+      'ui.workspaces.deleteAction': 'Remove workspace',
+      'ui.workspaces.up': 'Move up',
+      'ui.workspaces.down': 'Move down',
+      'ui.workspaces.renameLabel': 'New title for workspace "{title}"',
+      'ui.workspaces.renamed': 'Renamed workspace to "{title}".',
+      'ui.workspaces.moved': 'Workspace order updated.',
+      'ui.workspaces.deleted': 'Removed workspace "{title}".',
+      'ui.workspaces.titleRequired': 'Workspace title cannot be blank.',
+      'ui.workspaces.failed': 'Operation failed: {message}',
+      'ui.workspaces.footer': 'Deleting only unregisters the workspace; folders, session logs and history remain.',
+      'ui.search.inputLabel': 'Search sessions',
+      'ui.search.placeholder': 'Enter a regular expression, e.g. TODO|FIXME',
+      'ui.search.submit': 'Search',
+      'ui.search.searching': 'Searching…',
+      'ui.search.scopeLabel': 'Search scope',
+      'ui.search.workspaceLabel': 'Workspace',
+      'ui.search.allWorkspaces': 'All workspaces',
+      'ui.search.caseSensitive': 'Case sensitive',
+      'ui.search.includeArchived': 'Include archived sessions',
+      'ui.search.includeSubagents': 'Include subagent sessions',
+      'ui.search.hint': 'Choose a search scope, then enter a regular expression and press Enter. Results are grouped by session.',
+      'ui.search.scope.title': 'Titles only',
+      'ui.search.scope.context': 'Assistant output and tool results',
+      'ui.search.scope.thinking': 'Reasoning',
+      'ui.search.scope.tool_calls': 'Tool calls',
+      'ui.search.scope.user_input': 'User input',
+      'ui.search.scope.context_inject': 'Injected context',
+      'ui.search.scope.non_user_input': 'Other messages',
+      'ui.search.scope.session_log': 'Entire session log',
+      'ui.search.scopeHint.title': 'Matches session titles only.',
+      'ui.search.scopeHint.context': 'Matches assistant text replies and tool results.',
+      'ui.search.scopeHint.thinking': 'Matches assistant reasoning blocks.',
+      'ui.search.scopeHint.tool_calls': 'Matches tool names and tool arguments.',
+      'ui.search.scopeHint.user_input': 'Matches messages typed by the user.',
+      'ui.search.scopeHint.context_inject': 'Matches injected context such as instructions, runtime context and skills.',
+      'ui.search.scopeHint.non_user_input': 'Matches user-role messages from other sessions or plugins.',
+      'ui.search.scopeHint.session_log': 'Matches every event type and its raw data; broadest scope.',
+      'ui.search.required': 'Enter a regular expression to search for.',
+      'ui.search.summary': '{total} matches · {returned} shown · {sessions} sessions · {ms} ms',
+      'ui.search.truncated': 'Showing only the first {returned} matches.',
+      'ui.search.stoppedEarly': 'The scan budget was reached; results may be incomplete.',
+      'ui.search.capped': 'Some matches were not collected because a session had too many.',
+      'ui.search.unreadable': '{count} sessions could not be read.',
+      'ui.search.empty': 'No matches in the selected search scope.',
+      'ui.search.untitled': 'Untitled session',
+      'ui.search.matchCount': '{count} matches',
+      'ui.search.openHint': 'Click to open the session',
+      'ui.search.openFailed': 'This DSH build cannot open sessions.',
+      'ui.search.failed': 'Search failed: {message}',
+      'ui.tab.sessions': 'Sessions',
+      'ui.workspaces.newSession': 'New session',
+      'ui.workspaces.newSessionFailed': 'This DSH build cannot open a new session for that workspace.',
+      'ui.sessions.heading': 'Manage sessions',
+      'ui.sessions.desc': 'Filter sessions by title or workspace, then open, rename, pin, mark read, or archive them.',
+      'ui.sessions.searchLabel': 'Filter sessions',
+      'ui.sessions.searchPlaceholder': 'Filter by title or session ID',
+      'ui.sessions.ungrouped': 'Ungrouped',
+      'ui.sessions.count': '{shown} of {total} sessions',
+      'ui.sessions.loading': 'Loading sessions…',
+      'ui.sessions.empty': 'No sessions match the current filters.',
+      'ui.sessions.showMore': 'Show {count} more',
+      'ui.sessions.open': 'Open',
+      'ui.sessions.pin': 'Pin',
+      'ui.sessions.unpin': 'Unpin',
+      'ui.sessions.markRead': 'Mark read',
+      'ui.sessions.markUnread': 'Mark unread',
+      'ui.sessions.archive': 'Archive',
+      'ui.sessions.unarchive': 'Unarchive',
+      'ui.sessions.archiveActive': 'This session still has running work (a turn, subagent, background job, or schedule).',
+      'ui.sessions.stopAndArchive': 'Stop and archive',
+      'ui.sessions.stopping': 'Stopping and archiving…',
+      'ui.sessions.rename': 'Rename',
+      'ui.sessions.save': 'Save',
+      'ui.sessions.cancel': 'Cancel',
+      'ui.sessions.renameLabel': 'New title for session "{title}"',
+      'ui.sessions.titleRequired': 'Session title cannot be blank.',
+      'ui.sessions.pinned': 'Pinned "{title}".',
+      'ui.sessions.unpinned': 'Unpinned "{title}".',
+      'ui.sessions.markedRead': 'Marked "{title}" as read.',
+      'ui.sessions.markedUnread': 'Marked "{title}" as unread.',
+      'ui.sessions.archived': 'Archived "{title}".',
+      'ui.sessions.unarchived': 'Unarchived "{title}".',
+      'ui.sessions.renamed': 'Renamed session to "{title}".',
+      'ui.sessions.failed': 'Operation failed: {message}',
+      'ui.sessions.openFailed': 'This DSH build cannot open sessions.',
+      'ui.sessions.statusUnavailable': 'Session read status cannot be changed in this client.',
+      'ui.sessions.running': 'Running',
+      'ui.sessions.archivedBadge': 'Archived',
+      'ui.sessions.pinnedBadge': 'Pinned',
+      'ui.sessions.unread': 'Unread',
+      'ui.sessions.failedBadge': 'Unread · failed'
+    }
+
     /**
      * The two digit-grouping words the platform keeps in its shared `common`
      * namespace. The locale service resolves them for any namespace; this copy
@@ -486,6 +728,7 @@ window.__ModuleLoader__.load({
       WAIT_ZH,
       USAGE_ZH,
       TOOLVIEW_ZH,
+      PANEL_ZH,
       FALLBACK_COMMON
     )
 
@@ -2427,6 +2670,934 @@ window.__ModuleLoader__.load({
       )
     }
 
+
+    /* ------------------------------------------------------------------ */
+    /* Workspace lifecycle & scoped session search panel                    */
+    /* ------------------------------------------------------------------ */
+
+    /** Global sidebar panel id shared by the sidebar icon and the main view. */
+    const UI_PANEL_ID = 'session-utils'
+    /** Host UI search endpoint; the same read-only core backs session_search. */
+    const UI_SEARCH_URL = '/session-utils/api/search'
+    /** Matches collected per UI search; total still counts every match. */
+    const UI_SEARCH_LIMIT = 50
+    /** Session rows shown per page in the management tab. */
+    const UI_SESSION_PAGE = 30
+    /** The eight session_search scopes, in documentation order. */
+    const UI_SEARCH_SCOPES = ['title', 'context', 'thinking', 'tool_calls', 'user_input', 'context_inject', 'non_user_input', 'session_log']
+
+    /** Readable message from a Host/Remote failure or a plain Error. */
+    function uiErrorMessage(error) {
+      if (error !== null && typeof error === 'object') {
+        if (error.rpcError !== null && typeof error.rpcError === 'object' && typeof error.rpcError.message === 'string' && error.rpcError.message.length > 0) {
+          return error.rpcError.message
+        }
+        if (typeof error.message === 'string' && error.message.length > 0) return error.message
+      }
+      return String(error)
+    }
+
+    /** Stable workspace id across DSH 0.4 (workspaceId) and older client views. */
+    function uiWorkspaceId(workspace) {
+      if (workspace === null || typeof workspace !== 'object') return ''
+      return String(workspace.workspaceId ?? workspace.id ?? '')
+    }
+
+    /**
+     * UI-facing actions over the official Workspace Controller and Host search.
+     *
+     * Creation uses the same controller as the built-in sidebar, then applies an
+     * optional title only to a newly registered Workspace (never renaming an
+     * existing one). Rename, delete and reorder use the controller's authorized
+     * commands so permissions and the live workspace stream stay authoritative.
+     */
+    function createPanelActions(workspaces, openSession, post) {
+      return {
+        async createWorkspace(input) {
+          const path = typeof input?.path === 'string' ? input.path.trim() : ''
+          if (path.length === 0) throw new Error('path is required')
+          const before = new Set((workspaces.list.getSnapshot()?.items ?? []).map(uiWorkspaceId))
+          const created = await workspaces.create({ path })
+          const id = uiWorkspaceId(created)
+          const wasNew = id !== '' && !before.has(id)
+          const title = typeof input?.title === 'string' ? input.title.trim() : ''
+          let workspace = created
+          let titleApplied = false
+          if (wasNew && title.length > 0 && title !== String(created.title ?? '')) {
+            workspace = await workspaces.rename(id, title)
+            titleApplied = true
+          }
+          return { workspace, created: wasNew, titleApplied }
+        },
+        renameWorkspace(workspaceId, title) {
+          return workspaces.rename(workspaceId, title)
+        },
+        deleteWorkspace(workspaceId) {
+          return workspaces.delete(workspaceId)
+        },
+        moveWorkspace(workspaceId, beforeWorkspaceId) {
+          return beforeWorkspaceId === undefined
+            ? workspaces.insertBefore(workspaceId)
+            : workspaces.insertBefore(workspaceId, beforeWorkspaceId)
+        },
+        openSession(sessionId) {
+          return openSession(sessionId)
+        },
+        searchSessions(payload) {
+          return post(UI_SEARCH_URL, payload)
+        }
+      }
+    }
+
+    const UI_PANEL_CSS = "\n.su-console{height:100%;width:100%;min-width:0;box-sizing:border-box;overflow-y:auto;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.55}\n.su-console *{box-sizing:border-box}\n.su-console [hidden]{display:none!important}\n.su-console-inner{display:flex;flex-direction:column;gap:18px;width:100%;max-width:960px;min-height:100%;margin:0 auto;padding:28px clamp(24px,4vw,48px) 48px}\n.su-console-head{display:flex;flex-direction:column;gap:4px}\n.su-console-title{margin:0;font-size:20px;line-height:28px;font-weight:500;letter-spacing:-.01em}\n.su-console-sub{margin:0;font-size:13px;color:var(--dsw-alias-label-secondary)}\n.su-console-tabs{display:inline-flex;align-self:flex-start;align-items:center;gap:3px;padding:3px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:11px}\n.su-console-tab{display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:4px 14px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12.5px;cursor:pointer;transition:background .12s,color .12s}\n.su-console-tab:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}\n.su-console-tab[data-active=\"true\"]{background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary);font-weight:600}\n.su-console button:focus-visible,.su-console input:focus-visible,.su-console select:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}\n.su-ui-view{display:flex;flex-direction:column;gap:16px;min-width:0}\n.su-ui-card{display:flex;flex-direction:column;gap:12px;min-width:0;padding:16px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:14px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base))}\n.su-ui-card-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 16px}\n.su-ui-card-title{margin:0;font-size:14px;font-weight:600}\n.su-ui-desc{margin:2px 0 0;font-size:12px;line-height:1.55;color:var(--dsw-alias-label-secondary)}\n.su-ui-muted{font-size:12px;color:var(--dsw-alias-label-secondary)}\n.su-ui-notice{display:flex;align-items:flex-start;gap:8px;padding:9px 12px;border:1px solid transparent;border-radius:10px;font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}\n.su-ui-notice[data-tone=\"ok\"]{color:var(--dsw-alias-state-success-primary);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 9%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 24%,transparent)}\n.su-ui-notice[data-tone=\"error\"]{color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 9%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 24%,transparent)}\n.su-ui-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;padding:5px 12px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.28));border-radius:var(--dsw-radius-md,8px);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px;line-height:1.3;white-space:nowrap;cursor:pointer;transition:background .12s,border-color .12s,color .12s}\n.su-ui-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}\n.su-ui-btn:disabled{opacity:.5;cursor:default}\n.su-ui-btn-primary{border-color:transparent;background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-foreground,#fff)}\n.su-ui-btn-primary:hover:not(:disabled){background:var(--dsw-alias-state-business-primary);filter:brightness(1.08)}\n.su-ui-btn-danger{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 38%,transparent)}\n.su-ui-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 11%,transparent)}\n.su-ui-btn-sm{min-height:28px;padding:3px 9px;border-radius:var(--dsw-radius-sm,7px);font-size:12px}\n.su-ui-icon-btn{flex:none;width:28px;height:28px;min-height:28px;padding:0}\n.su-ui-form-row{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto;align-items:end;gap:10px}\n.su-ui-field{display:flex;flex-direction:column;gap:5px;min-width:0;font-size:12px;color:var(--dsw-alias-label-secondary)}\n.su-ui-input{width:100%;min-width:0;height:34px;padding:6px 10px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.28));border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:1.3}\n.su-ui-input::placeholder{color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));opacity:.82}\nselect.su-ui-input{cursor:pointer}\n.su-ui-ws-list{display:flex;flex-direction:column}\n.su-ui-ws{display:flex;flex-wrap:wrap;align-items:flex-start;gap:10px 16px;padding:12px 0;border-top:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.18))}\n.su-ui-ws:first-child{border-top:0;padding-top:4px}\n.su-ui-ws:last-child{padding-bottom:2px}\n.su-ui-ws-main{display:flex;flex:1 1 260px;flex-direction:column;gap:3px;min-width:0}\n.su-ui-ws-title-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-width:0}\n.su-ui-ws-title{font-size:13.5px;font-weight:600;overflow-wrap:anywhere}\n.su-ui-ws-meta{font-size:11.5px;color:var(--dsw-alias-label-secondary);white-space:nowrap}\n.su-ui-path{display:block;max-width:100%;overflow:hidden;color:var(--dsw-alias-label-secondary);font:11.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;text-overflow:ellipsis;white-space:nowrap}\n.su-ui-ws-actions{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:6px}\n.su-ui-ws-rename,.su-ui-session-rename{display:flex;flex:1 1 240px;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}\n.su-ui-ws-rename .su-ui-input,.su-ui-session-rename .su-ui-input{flex:1 1 180px;height:28px;min-width:0;max-width:320px;padding:3px 8px;font-size:12.5px}\n.su-ui-confirm{display:flex;flex:1 0 100%;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:9px 11px;border-radius:9px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,transparent);font-size:12px}\n.su-ui-confirm-actions{display:flex;flex-wrap:wrap;gap:6px}\n.su-ui-search-card{gap:14px}\n.su-ui-search-main{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px}\n.su-ui-search-field{display:flex;flex:1 1 320px;flex-direction:column;gap:5px;min-width:0;font-size:12px;color:var(--dsw-alias-label-secondary)}\n.su-ui-search-box{position:relative;display:flex;align-items:center}\n.su-ui-search-glyph{position:absolute;left:11px;display:flex;color:var(--dsw-alias-label-secondary);pointer-events:none}\n.su-ui-search-input{width:100%;height:36px;padding:6px 10px 6px 35px;font-size:13.5px}\n.su-ui-search-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:10px}\n.su-ui-flags{display:flex;flex-wrap:wrap;gap:8px 18px}\n.su-ui-check{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:pointer}\n.su-ui-check input{width:14px;height:14px;margin:0;accent-color:var(--dsw-alias-state-business-primary)}\n.su-ui-scope-hint{margin:0;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary)}\n.su-ui-results{display:flex;flex-direction:column;gap:12px;min-width:0}\n.su-ui-summary{display:flex;flex-wrap:wrap;align-items:center;gap:5px 14px;font-size:12px;color:var(--dsw-alias-label-secondary)}\n.su-ui-summary strong{color:var(--dsw-alias-label-primary);font-weight:600}\n.su-ui-result{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px 14px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:12px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base))}\n.su-ui-result-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;width:100%;padding:0;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}\n.su-ui-result-head:hover .su-ui-result-title{color:var(--dsw-alias-state-business-primary);text-decoration:underline}\n.su-ui-result-title{font-size:13px;font-weight:600;overflow-wrap:anywhere}\n.su-ui-result-meta{display:flex;flex-wrap:wrap;gap:3px 10px;margin-top:3px;font-size:11.5px;color:var(--dsw-alias-label-secondary)}\n.su-ui-result-count{flex:none;padding:1px 7px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));border-radius:999px;font-size:11px;white-space:nowrap;color:var(--dsw-alias-label-secondary)}\n.su-ui-matches{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none}\n.su-ui-match{display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px;padding:6px 8px;border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent)}\n.su-ui-badge{flex:none;padding:0 5px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));border-radius:5px;font:10.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--dsw-alias-label-secondary);white-space:nowrap}\n.su-ui-snippet{flex:1 1 220px;min-width:0;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere;white-space:pre-wrap}\n\n.su-ui-filter-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:10px}\n.su-ui-session-list{display:flex;flex-direction:column}\n.su-ui-session{display:flex;flex-wrap:wrap;align-items:flex-start;gap:10px 16px;padding:11px 0;border-top:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.18))}\n.su-ui-session:first-child{border-top:0;padding-top:2px}\n.su-ui-session:last-child{padding-bottom:2px}\n.su-ui-session-main{display:flex;flex:1 1 260px;flex-direction:column;gap:3px;min-width:0}\n.su-ui-session-title-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px 8px;min-width:0}\n.su-ui-session-title{font-size:13.5px;font-weight:600;overflow-wrap:anywhere}\n.su-ui-session-meta{display:flex;flex-wrap:wrap;gap:2px 8px;min-width:0;font-size:11.5px;color:var(--dsw-alias-label-secondary)}\n.su-ui-session-id{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}\n.su-ui-session-actions{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:6px}\n.su-ui-state{display:inline-flex;align-items:center;padding:1px 7px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:999px;font-size:10.5px;line-height:1.5;color:var(--dsw-alias-label-secondary);white-space:nowrap}\n.su-ui-state[data-tone=\"running\"]{color:var(--dsw-alias-state-business-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 38%,transparent)}\n.su-ui-state[data-tone=\"unread\"]{color:var(--dsw-alias-state-business-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 30%,transparent)}\n.su-ui-state[data-tone=\"failed\"]{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 38%,transparent)}\n.su-ui-session-confirm{display:flex;flex:1 0 100%;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:9px 11px;border-radius:9px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,transparent);font-size:12px}\n.su-ui-pager{display:flex;justify-content:center;margin-top:12px}\n@media (max-width:767px){\n.su-console-inner{padding:24px 20px 36px}\n.su-ui-form-row,.su-ui-search-controls,.su-ui-filter-grid{grid-template-columns:1fr}\n}\n@media (pointer:coarse){\n.su-ui-input,.su-ui-search-input{font-size:16px}\n}\n"
+
+
+    /** Sidebar glyph for the Session Utils panel: two list rows and a magnifier. */
+    function SessionUtilsPanelGlyph(props) {
+      const size = typeof props?.size === 'number' && props.size > 0 ? props.size : 18
+      return h('svg', { viewBox: '0 0 16 16', width: size, height: size, fill: 'none', 'aria-hidden': true },
+        h('rect', { x: 1.7, y: 2.1, width: 8.8, height: 3.1, rx: 1.15, stroke: 'currentColor', strokeWidth: 1.25 }),
+        h('rect', { x: 1.7, y: 6.7, width: 7.2, height: 3.1, rx: 1.15, stroke: 'currentColor', strokeWidth: 1.25 }),
+        h('path', { d: 'M1.9 12.4h5.9', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round' }),
+        h('circle', { cx: 11.4, cy: 11.3, r: 2.2, stroke: 'currentColor', strokeWidth: 1.25 }),
+        h('path', { d: 'm13 12.9 1.5 1.5', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round' }))
+    }
+
+    /** Small magnifier inside the search box. */
+    function SessionUtilsSearchGlyph() {
+      return h('svg', { viewBox: '0 0 16 16', width: 15, height: 15, fill: 'none', 'aria-hidden': true },
+        h('circle', { cx: 7, cy: 7, r: 4.3, stroke: 'currentColor', strokeWidth: 1.4 }),
+        h('path', { d: 'm10.2 10.2 3.2 3.2', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }))
+    }
+
+    /** One registered workspace row with inline rename, reorder and delete confirmation. */
+    function WorkspaceRow(props) {
+      const t = typeof props.t === 'function' ? props.t : fallbackTranslate
+      const workspace = props.workspace ?? {}
+      const items = Array.isArray(props.items) ? props.items : [workspace]
+      const index = typeof props.index === 'number' ? props.index : 0
+      const id = uiWorkspaceId(workspace)
+      const title = String(workspace.title ?? '') || id
+      const path = String(workspace.path ?? '')
+      const actions = props.actions ?? {}
+      const canRename = typeof props.useWorkspaceAccess === 'function' ? props.useWorkspaceAccess(id, 'workspace/rename') : true
+      const canDelete = typeof props.useWorkspaceAccess === 'function' ? props.useWorkspaceAccess(id, 'workspace/delete') : true
+      const canReorder = typeof props.useWorkspaceAccess === 'function' ? props.useWorkspaceAccess(id, 'workspace/insertBefore') : true
+      const canStartSession = typeof props.useWorkspaceAccess === 'function' ? props.useWorkspaceAccess(id, 'session/create') : true
+      const [editing, setEditing] = React.useState(false)
+      const [draft, setDraft] = React.useState(title)
+      const [confirming, setConfirming] = React.useState(false)
+      const [pending, setPending] = React.useState('')
+      const [error, setError] = React.useState('')
+      const busy = pending !== ''
+
+      const beginRename = () => {
+        setDraft(title)
+        setError('')
+        setConfirming(false)
+        setEditing(true)
+      }
+      const cancelRename = () => {
+        setDraft(title)
+        setError('')
+        setEditing(false)
+      }
+      const saveRename = async () => {
+        if (busy) return
+        const next = draft.trim()
+        if (next.length === 0) {
+          setError(t('ui.workspaces.titleRequired'))
+          return
+        }
+        if (next === String(workspace.title ?? '')) {
+          setEditing(false)
+          setError('')
+          return
+        }
+        setPending('rename')
+        setError('')
+        try {
+          await actions.renameWorkspace(id, next)
+          setEditing(false)
+          props.onNotice('ok', t('ui.workspaces.renamed', { title: next }))
+        } catch (failure) {
+          setError(t('ui.workspaces.failed', { message: uiErrorMessage(failure) }))
+        } finally {
+          setPending('')
+        }
+      }
+      const moveTo = async (beforeId) => {
+        if (busy) return
+        setPending('move')
+        setError('')
+        try {
+          await actions.moveWorkspace(id, beforeId)
+          props.onNotice('ok', t('ui.workspaces.moved'))
+        } catch (failure) {
+          setError(t('ui.workspaces.failed', { message: uiErrorMessage(failure) }))
+        } finally {
+          setPending('')
+        }
+      }
+      const moveUp = () => {
+        if (index <= 0) return
+        void moveTo(uiWorkspaceId(items[index - 1]))
+      }
+      const moveDown = () => {
+        if (index >= items.length - 1) return
+        const anchor = index + 2 < items.length ? uiWorkspaceId(items[index + 2]) : undefined
+        void moveTo(anchor)
+      }
+      const remove = async () => {
+        if (busy) return
+        setPending('delete')
+        setError('')
+        try {
+          await actions.deleteWorkspace(id)
+          props.onNotice('ok', t('ui.workspaces.deleted', { title }))
+        } catch (failure) {
+          setConfirming(false)
+          setError(t('ui.workspaces.failed', { message: uiErrorMessage(failure) }))
+        } finally {
+          setPending('')
+        }
+      }
+
+      const startSession = () => {
+        if (busy) return
+        if (typeof actions.newSessionInWorkspace !== 'function') {
+          props.onNotice('error', t('ui.workspaces.newSessionFailed'))
+          return
+        }
+        const opened = actions.newSessionInWorkspace(id)
+        if (opened === false) props.onNotice('error', t('ui.workspaces.newSessionFailed'))
+      }
+
+      return h('div', { className: 'su-ui-ws', 'data-su-workspace-row': id },
+        h('div', { className: 'su-ui-ws-main' },
+          editing
+            ? h('div', { className: 'su-ui-ws-rename' },
+                h('input', {
+                  type: 'text',
+                  className: 'su-ui-input',
+                  value: draft,
+                  disabled: busy,
+                  maxLength: 200,
+                  autoFocus: true,
+                  'aria-label': t('ui.workspaces.renameLabel', { title }),
+                  onChange: (event) => setDraft(event.target.value),
+                  onKeyDown: (event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      void saveRename()
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault()
+                      if (!busy) cancelRename()
+                    }
+                  }
+                }),
+                h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy, onClick: () => { void saveRename() } }, pending === 'rename' ? t('ui.workspaces.save') + '…' : t('ui.workspaces.save')),
+                h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy, onClick: cancelRename }, t('ui.workspaces.cancel')))
+            : h('div', { className: 'su-ui-ws-title-row' },
+                h('span', { className: 'su-ui-ws-title' }, title),
+                h('span', { className: 'su-ui-ws-meta' }, t('ui.workspaces.sessions', { count: props.sessionCount ?? 0 }))),
+          h('code', { className: 'su-ui-path', title: path }, path)),
+        !editing && !confirming ? h('div', { className: 'su-ui-ws-actions' },
+          canStartSession ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy, onClick: startSession }, t('ui.workspaces.newSession')) : null,
+          canReorder ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-icon-btn', disabled: busy || index <= 0, title: t('ui.workspaces.up'), 'aria-label': t('ui.workspaces.up'), onClick: moveUp }, '↑') : null,
+          canReorder ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-icon-btn', disabled: busy || index >= items.length - 1, title: t('ui.workspaces.down'), 'aria-label': t('ui.workspaces.down'), onClick: moveDown }, '↓') : null,
+          canRename ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy, onClick: beginRename }, t('ui.workspaces.rename')) : null,
+          canDelete ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-danger', disabled: busy, onClick: () => { setError(''); setEditing(false); setConfirming(true) } }, t('ui.workspaces.delete')) : null) : null,
+        confirming ? h('div', { className: 'su-ui-confirm', role: 'group', 'aria-label': t('ui.workspaces.delete') },
+          h('span', null, t('ui.workspaces.deleteConfirm')),
+          h('div', { className: 'su-ui-confirm-actions' },
+            h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-danger', disabled: busy, onClick: () => { void remove() } }, pending === 'delete' ? t('ui.workspaces.deleteAction') + '…' : t('ui.workspaces.deleteAction')),
+            h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy, onClick: () => setConfirming(false) }, t('ui.workspaces.cancel')))) : null,
+        error === '' ? null : h('div', { className: 'su-ui-notice', 'data-tone': 'error', role: 'alert', style: { flexBasis: '100%' } }, error))
+    }
+
+    /** Workspaces tab: register, rename, reorder and remove registrations. */
+    function WorkspacesView(props) {
+      const t = typeof props.t === 'function' ? props.t : fallbackTranslate
+      const snapshot = props.snapshot ?? {}
+      const items = Array.isArray(snapshot.items) ? snapshot.items : []
+      const archived = new Set(Array.isArray(snapshot.archivedSessionIds) ? snapshot.archivedSessionIds.map(String) : [])
+      const actions = props.actions ?? {}
+      const canCreate = props.canCreate !== false
+      const [path, setPath] = React.useState('')
+      const [title, setTitle] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+      const [notice, setNotice] = React.useState(null)
+      const notify = (tone, text) => setNotice({ tone, text })
+      const create = async () => {
+        if (busy) return
+        const absolutePath = path.trim()
+        if (absolutePath.length === 0) {
+          notify('error', t('ui.workspaces.pathRequired'))
+          return
+        }
+        setBusy(true)
+        setNotice(null)
+        try {
+          const result = await actions.createWorkspace({ path: absolutePath, title })
+          const workspaceTitle = String(result?.workspace?.title ?? '') || absolutePath
+          if (result?.created === true) {
+            setPath('')
+            setTitle('')
+            notify('ok', t('ui.workspaces.added', { title: workspaceTitle }))
+          } else {
+            notify('ok', t('ui.workspaces.exists', { title: workspaceTitle }))
+          }
+        } catch (failure) {
+          notify('error', t('ui.workspaces.failed', { message: uiErrorMessage(failure) }))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const loading = snapshot.state === 'loading' && items.length === 0
+      const loadError = snapshot.state === 'error'
+        ? String(uiErrorMessage(snapshot.error))
+        : ''
+
+      return h('div', { className: 'su-ui-view', 'data-su-view': 'workspaces' },
+        canCreate
+          ? h('form', { className: 'su-ui-card', 'aria-label': t('ui.workspaces.addTitle'), onSubmit: (event) => { event.preventDefault(); void create() } },
+              h('div', null,
+                h('h2', { className: 'su-ui-card-title' }, t('ui.workspaces.addTitle')),
+                h('p', { className: 'su-ui-desc' }, t('ui.workspaces.addDesc'))),
+              h('div', { className: 'su-ui-form-row' },
+                h('label', { className: 'su-ui-field' },
+                  h('span', null, t('ui.workspaces.pathLabel')),
+                  h('input', { type: 'text', className: 'su-ui-input', value: path, disabled: busy, placeholder: t('ui.workspaces.pathPlaceholder'), autoComplete: 'off', spellCheck: false, onChange: (event) => setPath(event.target.value) })),
+                h('label', { className: 'su-ui-field' },
+                  h('span', null, t('ui.workspaces.titleLabel')),
+                  h('input', { type: 'text', className: 'su-ui-input', value: title, disabled: busy, placeholder: t('ui.workspaces.titlePlaceholder'), onChange: (event) => setTitle(event.target.value) })),
+                h('button', { type: 'submit', className: 'su-ui-btn su-ui-btn-primary', disabled: busy }, busy ? t('ui.workspaces.adding') : t('ui.workspaces.add'))))
+          : h('div', { className: 'su-ui-card' }, h('div', { className: 'su-ui-muted' }, t('ui.workspaces.noPermissionCreate'))),
+        notice === null ? null : h('div', { className: 'su-ui-notice', 'data-tone': notice.tone, role: notice.tone === 'error' ? 'alert' : 'status' }, notice.text),
+        h('div', { className: 'su-ui-card', 'aria-busy': loading ? 'true' : 'false' },
+          h('div', { className: 'su-ui-card-head' },
+            h('h2', { className: 'su-ui-card-title' }, t('ui.workspaces.count', { count: items.length })),
+            h('span', { className: 'su-ui-muted' }, t('ui.workspaces.footer'))),
+          loading
+            ? h('div', { className: 'su-ui-muted', role: 'status' }, t('ui.workspaces.loading'))
+            : loadError !== ''
+              ? h('div', { className: 'su-ui-notice', 'data-tone': 'error', role: 'alert' }, t('ui.workspaces.loadError', { message: loadError }))
+              : items.length === 0
+                ? h('div', { className: 'su-ui-muted' }, t('ui.workspaces.empty'))
+                : h('div', { className: 'su-ui-ws-list', role: 'list' },
+                    items.map((workspace, index) => {
+                      const id = uiWorkspaceId(workspace)
+                      const sessionIds = Array.isArray(workspace.sessionIds) ? workspace.sessionIds : []
+                      const sessionCount = sessionIds.filter((sessionId) => !archived.has(String(sessionId))).length
+                      return h('div', { key: id || String(index), role: 'listitem' },
+                        h(WorkspaceRow, { workspace, items, index, sessionCount, t, actions, useWorkspaceAccess: props.useWorkspaceAccess, onNotice: notify }))
+                    }))))
+    }
+
+    /** Search tab: one search box with an explicit, user-selected search scope. */
+    function SessionSearchView(props) {
+      const t = typeof props.t === 'function' ? props.t : fallbackTranslate
+      const actions = props.actions ?? {}
+      const workspaces = Array.isArray(props.workspaces) ? props.workspaces : []
+      const [query, setQuery] = React.useState('')
+      const [mode, setMode] = React.useState('session_log')
+      const [workspaceId, setWorkspaceId] = React.useState('')
+      const [caseSensitive, setCaseSensitive] = React.useState(false)
+      const [includeArchived, setIncludeArchived] = React.useState(false)
+      const [includeSubagents, setIncludeSubagents] = React.useState(false)
+      const [searching, setSearching] = React.useState(false)
+      const [result, setResult] = React.useState(null)
+      const [error, setError] = React.useState('')
+      const requestSeq = React.useRef(0)
+
+      const cancelPending = () => {
+        requestSeq.current += 1
+        setSearching(false)
+        setResult(null)
+        setError('')
+      }
+      React.useEffect(() => () => { requestSeq.current += 1 }, [])
+      React.useEffect(() => {
+        if (workspaceId !== '' && !workspaces.some((workspace) => uiWorkspaceId(workspace) === workspaceId)) {
+          setWorkspaceId('')
+          requestSeq.current += 1
+          setSearching(false)
+          setResult(null)
+        }
+      }, [workspaceId, workspaces])
+
+      const performSearch = async () => {
+        if (searching) return
+        if (query.length === 0) {
+          setError(t('ui.search.required'))
+          return
+        }
+        const ticket = ++requestSeq.current
+        setSearching(true)
+        setError('')
+        setResult(null)
+        const payload = {
+          pattern: query,
+          mode,
+          case_sensitive: caseSensitive,
+          include_archived: includeArchived,
+          include_subagents: includeSubagents,
+          limit: UI_SEARCH_LIMIT
+        }
+        if (workspaceId !== '') payload.workspace_id = workspaceId
+        try {
+          const body = await actions.searchSessions(payload)
+          if (ticket !== requestSeq.current) return
+          setResult(body)
+        } catch (failure) {
+          if (ticket === requestSeq.current) setError(t('ui.search.failed', { message: uiErrorMessage(failure) }))
+        } finally {
+          if (ticket === requestSeq.current) setSearching(false)
+        }
+      }
+
+      const openSession = (sessionId) => {
+        if (typeof actions.openSession !== 'function') {
+          setError(t('ui.search.openFailed'))
+          return
+        }
+        const opened = actions.openSession(String(sessionId))
+        if (opened === false) setError(t('ui.search.openFailed'))
+      }
+
+      const sessions = result !== null && Array.isArray(result.sessions) ? result.sessions : []
+      const notes = []
+      if (result !== null) {
+        if (result.truncated === true) notes.push(t('ui.search.truncated', { returned: result.returned ?? 0 }))
+        if (result.stoppedEarly === true) notes.push(t('ui.search.stoppedEarly'))
+        if (result.capped === true) notes.push(t('ui.search.capped'))
+        if (typeof result.unreadable === 'number' && result.unreadable > 0) notes.push(t('ui.search.unreadable', { count: result.unreadable }))
+      }
+
+      return h('div', { className: 'su-ui-view', 'data-su-view': 'search' },
+        h('form', { className: 'su-ui-card su-ui-search-card', role: 'search', 'aria-label': t('ui.search.inputLabel'), onSubmit: (event) => { event.preventDefault(); void performSearch() } },
+          h('div', { className: 'su-ui-search-main' },
+            h('label', { className: 'su-ui-search-field' },
+              h('span', null, t('ui.search.inputLabel')),
+              h('span', { className: 'su-ui-search-box' },
+                h('span', { className: 'su-ui-search-glyph' }, h(SessionUtilsSearchGlyph)),
+                h('input', {
+                  type: 'search',
+                  role: 'searchbox',
+                  className: 'su-ui-input su-ui-search-input',
+                  value: query,
+                  placeholder: t('ui.search.placeholder'),
+                  autoComplete: 'off',
+                  spellCheck: false,
+                  'aria-label': t('ui.search.inputLabel'),
+                  onChange: (event) => {
+                    cancelPending()
+                    setQuery(event.target.value)
+                  },
+                  onKeyDown: (event) => {
+                    if (event.key === 'Escape' && query.length > 0) {
+                      event.preventDefault()
+                      cancelPending()
+                      setQuery('')
+                    }
+                  }
+                }))),
+            h('button', { type: 'submit', className: 'su-ui-btn su-ui-btn-primary', disabled: searching || query.length === 0 }, searching ? t('ui.search.searching') : t('ui.search.submit'))),
+          h('div', { className: 'su-ui-search-controls' },
+            h('label', { className: 'su-ui-field' },
+              h('span', null, t('ui.search.scopeLabel')),
+              h('select', {
+                className: 'su-ui-input',
+                value: mode,
+                'aria-label': t('ui.search.scopeLabel'),
+                'aria-describedby': 'su-ui-search-scope-hint',
+                onChange: (event) => {
+                  cancelPending()
+                  setMode(event.target.value)
+                }
+              }, UI_SEARCH_SCOPES.map((scope) => h('option', { key: scope, value: scope }, t('ui.search.scope.' + scope))))),
+            h('label', { className: 'su-ui-field' },
+              h('span', null, t('ui.search.workspaceLabel')),
+              h('select', {
+                className: 'su-ui-input',
+                value: workspaceId,
+                'aria-label': t('ui.search.workspaceLabel'),
+                onChange: (event) => {
+                  cancelPending()
+                  setWorkspaceId(event.target.value)
+                }
+              },
+                h('option', { value: '' }, t('ui.search.allWorkspaces')),
+                workspaces.map((workspace) => {
+                  const id = uiWorkspaceId(workspace)
+                  const workspaceTitle = String(workspace.title ?? '') || id
+                  const workspacePath = String(workspace.path ?? '')
+                  return h('option', { key: id, value: id }, workspacePath === '' ? workspaceTitle : workspaceTitle + ' — ' + workspacePath)
+                })))),
+          h('p', { className: 'su-ui-scope-hint', id: 'su-ui-search-scope-hint' }, t('ui.search.scopeHint.' + mode)),
+          h('div', { className: 'su-ui-flags' },
+            h('label', { className: 'su-ui-check' },
+              h('input', { type: 'checkbox', checked: caseSensitive, onChange: (event) => { cancelPending(); setCaseSensitive(event.target.checked) } }),
+              h('span', null, t('ui.search.caseSensitive'))),
+            h('label', { className: 'su-ui-check' },
+              h('input', { type: 'checkbox', checked: includeArchived, onChange: (event) => { cancelPending(); setIncludeArchived(event.target.checked) } }),
+              h('span', null, t('ui.search.includeArchived'))),
+            h('label', { className: 'su-ui-check' },
+              h('input', { type: 'checkbox', checked: includeSubagents, onChange: (event) => { cancelPending(); setIncludeSubagents(event.target.checked) } }),
+              h('span', null, t('ui.search.includeSubagents'))))),
+        error === '' ? null : h('div', { className: 'su-ui-notice', 'data-tone': 'error', role: 'alert' }, error),
+        searching
+          ? h('div', { className: 'su-ui-card' }, h('div', { className: 'su-ui-muted', role: 'status' }, t('ui.search.searching')))
+          : result === null
+            ? (error === '' ? h('div', { className: 'su-ui-card' }, h('div', { className: 'su-ui-muted' }, t('ui.search.hint'))) : null)
+            : h('div', { className: 'su-ui-results', 'data-su-search-results': 'true' },
+                h('div', { className: 'su-ui-summary', role: 'status' },
+                  h('span', null, t('ui.search.summary', {
+                    total: result.total ?? 0,
+                    returned: result.returned ?? 0,
+                    sessions: sessions.length,
+                    ms: result.durationMs ?? 0
+                  })),
+                  notes.length > 0 ? h('span', { className: 'su-ui-muted' }, notes.join(' · ')) : null),
+                sessions.length === 0
+                  ? h('div', { className: 'su-ui-card' }, h('div', { className: 'su-ui-muted' }, t('ui.search.empty')))
+                  : sessions.map((session, sessionIndex) => h('section', { key: session.sessionId || String(sessionIndex), className: 'su-ui-result' },
+                      h('button', { type: 'button', className: 'su-ui-result-head', title: t('ui.search.openHint'), onClick: () => openSession(session.sessionId) },
+                        h('span', { style: { minWidth: 0 } },
+                          h('span', { className: 'su-ui-result-title', style: { display: 'block' } }, String(session.title ?? '') || t('ui.search.untitled')),
+                          h('span', { className: 'su-ui-result-meta' },
+                            session.workspace ? h('span', null, String(session.workspace)) : null,
+                            h('span', null, String(session.sessionId ?? '')))),
+                        h('span', { className: 'su-ui-result-count' }, t('ui.search.matchCount', { count: session.count ?? (Array.isArray(session.matches) ? session.matches.length : 0) }))),
+                      Array.isArray(session.matches) && session.matches.length > 0
+                        ? h('ul', { className: 'su-ui-matches' },
+                            session.matches.map((match, matchIndex) => h('li', { key: String(matchIndex), className: 'su-ui-match' },
+                              h('span', { className: 'su-ui-badge' }, String(match?.type ?? 'match')),
+                              typeof match?.role === 'string' && match.role.length > 0 ? h('span', { className: 'su-ui-badge' }, match.role) : null,
+                              typeof match?.seq === 'number' ? h('span', { className: 'su-ui-badge' }, '#' + match.seq) : null,
+                              h('span', { className: 'su-ui-snippet' }, String(match?.snippet ?? match?.match ?? '')))))
+                        : null)))
+      )
+    }
+
+
+    /** Title shown for one session row, falling back to the client display title. */
+    function uiSessionTitle(session, t) {
+      const title = String(session?.title ?? '').trim()
+      if (title.length > 0) return title
+      const displayTitle = String(session?.displayTitle ?? '').trim()
+      if (displayTitle.length > 0) return displayTitle
+      return t('ui.search.untitled')
+    }
+
+    /** One session row with open, pin, read-state, rename and archive controls. */
+    function SessionRow(props) {
+      const t = typeof props.t === 'function' ? props.t : fallbackTranslate
+      const session = props.session ?? {}
+      const id = String(session.id ?? session.sessionId ?? '')
+      const title = uiSessionTitle(session, t)
+      const actions = props.actions ?? {}
+      const archived = props.archived === true
+      const pinned = props.pinned === true
+      const status = props.status ?? {}
+      const [editing, setEditing] = React.useState(false)
+      const [draft, setDraft] = React.useState(title)
+      const [pending, setPending] = React.useState('')
+      const [error, setError] = React.useState('')
+      const [stopPrompt, setStopPrompt] = React.useState(false)
+      const busy = pending !== ''
+      const canRename = typeof props.useSessionAccess === 'function' ? props.useSessionAccess(id, 'session/rename') : true
+      const canPin = typeof props.useSessionAccess === 'function' ? props.useSessionAccess(id, pinned ? 'workspace/unpinSession' : 'workspace/pinSession') : true
+      const canArchive = typeof props.useSessionAccess === 'function' ? props.useSessionAccess(id, archived ? 'workspace/unarchiveSession' : 'workspace/archiveSession') : true
+      const canMark = typeof props.useSessionAccess === 'function' ? props.useSessionAccess(id, 'sessionStatus/mark') : true
+      const running = status.running === true || session.running === true
+      const unread = status.completionUnread === true
+      const failed = status.completionFailed === true
+      const failureText = (failure) => t('ui.sessions.failed', { message: uiErrorMessage(failure) })
+
+      const open = () => {
+        if (typeof actions.openSession !== 'function') {
+          setError(t('ui.sessions.openFailed'))
+          return
+        }
+        const opened = actions.openSession(id)
+        if (opened === false) setError(t('ui.sessions.openFailed'))
+      }
+      const beginRename = () => {
+        if (typeof actions.renameSession !== 'function') {
+          setError(t('ui.sessions.failed', { message: 'session rename is unavailable' }))
+          return
+        }
+        setDraft(title)
+        setError('')
+        setStopPrompt(false)
+        setEditing(true)
+      }
+      const cancelRename = () => {
+        setDraft(title)
+        setError('')
+        setEditing(false)
+      }
+      const saveRename = async () => {
+        if (busy) return
+        const next = draft.trim()
+        if (next.length === 0) {
+          setError(t('ui.sessions.titleRequired'))
+          return
+        }
+        if (next === title) {
+          setEditing(false)
+          setError('')
+          return
+        }
+        setPending('rename')
+        setError('')
+        try {
+          await actions.renameSession(id, next)
+          setEditing(false)
+          props.onNotice('ok', t('ui.sessions.renamed', { title: next }))
+        } catch (failure) {
+          setError(failureText(failure))
+        } finally {
+          setPending('')
+        }
+      }
+      const togglePin = async () => {
+        if (busy) return
+        setPending('pin')
+        setError('')
+        try {
+          if (pinned) {
+            await actions.unpinSession(id)
+            props.onNotice('ok', t('ui.sessions.unpinned', { title }))
+          } else {
+            await actions.pinSession(id)
+            props.onNotice('ok', t('ui.sessions.pinned', { title }))
+          }
+        } catch (failure) {
+          setError(failureText(failure))
+        } finally {
+          setPending('')
+        }
+      }
+      const toggleRead = async () => {
+        if (busy) return
+        if (typeof actions.markSession !== 'function') {
+          setError(t('ui.sessions.statusUnavailable'))
+          return
+        }
+        setPending('read')
+        setError('')
+        try {
+          await actions.markSession(id, !unread)
+          props.onNotice('ok', unread
+            ? t('ui.sessions.markedRead', { title })
+            : t('ui.sessions.markedUnread', { title }))
+        } catch (failure) {
+          setError(failureText(failure))
+        } finally {
+          setPending('')
+        }
+      }
+      const toggleArchive = async () => {
+        if (busy) return
+        setPending('archive')
+        setError('')
+        setStopPrompt(false)
+        try {
+          if (archived) {
+            await actions.unarchiveSession(id)
+            props.onNotice('ok', t('ui.sessions.unarchived', { title }))
+          } else {
+            await actions.archiveSession(id)
+            props.onNotice('ok', t('ui.sessions.archived', { title }))
+          }
+        } catch (failure) {
+          if (!archived && failure?.rpcError?.code === 'workspace/session-active') {
+            setStopPrompt(true)
+          } else {
+            setError(failureText(failure))
+          }
+        } finally {
+          setPending('')
+        }
+      }
+      const stopAndArchive = async () => {
+        if (busy) return
+        setPending('stop')
+        setError('')
+        try {
+          await actions.archiveSession(id, { stopActivity: true })
+          setStopPrompt(false)
+          props.onNotice('ok', t('ui.sessions.archived', { title }))
+        } catch (failure) {
+          setStopPrompt(false)
+          setError(failureText(failure))
+        } finally {
+          setPending('')
+        }
+      }
+
+      const badges = []
+      if (running) badges.push(h('span', { key: 'running', className: 'su-ui-state', 'data-tone': 'running' }, t('ui.sessions.running')))
+      if (failed) badges.push(h('span', { key: 'failed', className: 'su-ui-state', 'data-tone': 'failed' }, t('ui.sessions.failedBadge')))
+      else if (unread) badges.push(h('span', { key: 'unread', className: 'su-ui-state', 'data-tone': 'unread' }, t('ui.sessions.unread')))
+      if (pinned) badges.push(h('span', { key: 'pinned', className: 'su-ui-state' }, t('ui.sessions.pinnedBadge')))
+      if (archived) badges.push(h('span', { key: 'archived', className: 'su-ui-state' }, t('ui.sessions.archivedBadge')))
+
+      return h('div', { className: 'su-ui-session', 'data-su-session-row': id },
+        h('div', { className: 'su-ui-session-main' },
+          editing
+            ? h('div', { className: 'su-ui-session-rename' },
+                h('input', {
+                  type: 'text',
+                  className: 'su-ui-input',
+                  value: draft,
+                  disabled: busy,
+                  maxLength: 500,
+                  autoFocus: true,
+                  'aria-label': t('ui.sessions.renameLabel', { title }),
+                  onChange: (event) => setDraft(event.target.value),
+                  onKeyDown: (event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      void saveRename()
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault()
+                      if (!busy) cancelRename()
+                    }
+                  }
+                }),
+                h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy, onClick: () => { void saveRename() } }, pending === 'rename' ? t('ui.sessions.save') + '…' : t('ui.sessions.save')),
+                h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy, onClick: cancelRename }, t('ui.sessions.cancel')))
+            : h('div', { className: 'su-ui-session-title-row' },
+                h('span', { className: 'su-ui-session-title' }, title),
+                badges),
+          h('div', { className: 'su-ui-session-meta' },
+            h('span', null, String(props.workspaceTitle ?? '') || t('ui.sessions.ungrouped')),
+            h('span', { className: 'su-ui-session-id', title: id }, id))),
+        !editing && !stopPrompt ? h('div', { className: 'su-ui-session-actions' },
+          h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy || archived, onClick: open }, t('ui.sessions.open')),
+          !archived && canPin ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy, onClick: () => { void togglePin() } }, pinned ? t('ui.sessions.unpin') : t('ui.sessions.pin')) : null,
+          !archived && canMark && typeof actions.markSession === 'function' ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy, onClick: () => { void toggleRead() } }, unread ? t('ui.sessions.markRead') : t('ui.sessions.markUnread')) : null,
+          canRename && typeof actions.renameSession === 'function' ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy, onClick: beginRename }, t('ui.sessions.rename')) : null,
+          canArchive ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm' + (archived ? '' : ' su-ui-btn-danger'), disabled: busy, onClick: () => { void toggleArchive() } }, archived ? t('ui.sessions.unarchive') : t('ui.sessions.archive')) : null) : null,
+        stopPrompt ? h('div', { className: 'su-ui-session-confirm', role: 'group', 'aria-label': t('ui.sessions.archive') },
+          h('span', null, t('ui.sessions.archiveActive')),
+          h('div', { className: 'su-ui-confirm-actions' },
+            h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-danger', disabled: busy, onClick: () => { void stopAndArchive() } }, pending === 'stop' ? t('ui.sessions.stopping') : t('ui.sessions.stopAndArchive')),
+            h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy, onClick: () => { setStopPrompt(false); setError('') } }, t('ui.sessions.cancel')))) : null,
+        error === '' ? null : h('div', { className: 'su-ui-notice', 'data-tone': 'error', role: 'alert', style: { flexBasis: '100%' } }, error))
+    }
+
+    /** Sessions tab: filter the live session catalog and manage common verbs. */
+    function SessionsView(props) {
+      const t = typeof props.t === 'function' ? props.t : fallbackTranslate
+      const actions = props.actions ?? {}
+      const workspacesSnapshot = props.workspacesSnapshot ?? {}
+      const workspaceItems = Array.isArray(workspacesSnapshot.items) ? workspacesSnapshot.items : []
+      const archived = new Set(Array.isArray(workspacesSnapshot.archivedSessionIds) ? workspacesSnapshot.archivedSessionIds.map(String) : [])
+      const pinnedIds = Array.isArray(workspacesSnapshot.pinnedSessionIds) ? workspacesSnapshot.pinnedSessionIds.map(String) : []
+      const pinnedRank = new Map(pinnedIds.map((id, index) => [id, index]))
+      const ownerBySession = new Map()
+      const workspaceTitleById = new Map()
+      for (const workspace of workspaceItems) {
+        const workspaceId = uiWorkspaceId(workspace)
+        workspaceTitleById.set(workspaceId, String(workspace.title ?? '') || workspaceId)
+        for (const sessionId of Array.isArray(workspace.sessionIds) ? workspace.sessionIds : []) {
+          if (!ownerBySession.has(String(sessionId))) ownerBySession.set(String(sessionId), workspaceId)
+        }
+      }
+      const sessionState = typeof props.useSessions === 'function' ? props.useSessions((value) => value) : null
+      const statusMap = typeof props.useSessionStatus === 'function' ? props.useSessionStatus((value) => value) : null
+      const byId = sessionState !== null && sessionState.byId !== null && typeof sessionState?.byId === 'object' ? sessionState.byId : {}
+      const ids = Array.isArray(sessionState?.ids) && sessionState.ids.length > 0 ? sessionState.ids : Object.keys(byId)
+      const rows = []
+      for (const id of ids) {
+        const row = byId[String(id)]
+        if (row !== null && typeof row === 'object') rows.push(row)
+      }
+      const [query, setQuery] = React.useState('')
+      const [workspaceFilter, setWorkspaceFilter] = React.useState('')
+      const [includeArchived, setIncludeArchived] = React.useState(false)
+      const [includeSubagents, setIncludeSubagents] = React.useState(false)
+      const [visibleCount, setVisibleCount] = React.useState(UI_SESSION_PAGE)
+      const [notice, setNotice] = React.useState(null)
+      const notify = (tone, text) => setNotice({ tone, text })
+
+      React.useEffect(() => {
+        if (workspaceFilter !== '' && workspaceFilter !== '__ungrouped__' && !workspaceTitleById.has(workspaceFilter)) {
+          setWorkspaceFilter('')
+          setVisibleCount(UI_SESSION_PAGE)
+        }
+      }, [workspaceFilter, workspaceItems])
+
+      const normalizedQuery = query.trim().toLowerCase()
+      const filtered = rows.filter((row) => {
+        const id = String(row.id ?? row.sessionId ?? '')
+        if (!includeArchived && archived.has(id)) return false
+        if (!includeSubagents && (row.origin === 'subagent' || row.origin === 'side')) return false
+        const owner = ownerBySession.get(id) ?? '__ungrouped__'
+        if (workspaceFilter !== '' && owner !== workspaceFilter) return false
+        if (normalizedQuery.length > 0) {
+          const haystack = (String(row.title ?? '') + ' ' + String(row.displayTitle ?? '') + ' ' + id).toLowerCase()
+          if (!haystack.includes(normalizedQuery)) return false
+        }
+        return true
+      }).sort((left, right) => {
+        const leftId = String(left.id ?? left.sessionId ?? '')
+        const rightId = String(right.id ?? right.sessionId ?? '')
+        const leftPinned = pinnedRank.has(leftId)
+        const rightPinned = pinnedRank.has(rightId)
+        if (leftPinned && !rightPinned) return -1
+        if (!leftPinned && rightPinned) return 1
+        if (leftPinned && rightPinned) return pinnedRank.get(leftId) - pinnedRank.get(rightId)
+        return (Number(right.updatedAt) || 0) - (Number(left.updatedAt) || 0) || leftId.localeCompare(rightId)
+      })
+      const visible = filtered.slice(0, visibleCount)
+      const remaining = filtered.length - visible.length
+      const loading = sessionState === null || (sessionState.phase === 'pending' && rows.length === 0)
+
+      return h('div', { className: 'su-ui-view', 'data-su-view': 'sessions' },
+        h('div', { className: 'su-ui-card' },
+          h('div', null,
+            h('h2', { className: 'su-ui-card-title' }, t('ui.sessions.heading')),
+            h('p', { className: 'su-ui-desc' }, t('ui.sessions.desc'))),
+          h('div', { className: 'su-ui-filter-grid' },
+            h('label', { className: 'su-ui-search-field' },
+              h('span', null, t('ui.sessions.searchLabel')),
+              h('span', { className: 'su-ui-search-box' },
+                h('span', { className: 'su-ui-search-glyph' }, h(SessionUtilsSearchGlyph)),
+                h('input', {
+                  type: 'search',
+                  className: 'su-ui-input su-ui-search-input',
+                  value: query,
+                  placeholder: t('ui.sessions.searchPlaceholder'),
+                  autoComplete: 'off',
+                  spellCheck: false,
+                  'aria-label': t('ui.sessions.searchLabel'),
+                  onChange: (event) => {
+                    setQuery(event.target.value)
+                    setVisibleCount(UI_SESSION_PAGE)
+                  }
+                }))),
+            h('label', { className: 'su-ui-field' },
+              h('span', null, t('ui.search.workspaceLabel')),
+              h('select', {
+                className: 'su-ui-input',
+                value: workspaceFilter,
+                'aria-label': t('ui.search.workspaceLabel'),
+                onChange: (event) => {
+                  setWorkspaceFilter(event.target.value)
+                  setVisibleCount(UI_SESSION_PAGE)
+                }
+              },
+                h('option', { value: '' }, t('ui.search.allWorkspaces')),
+                h('option', { value: '__ungrouped__' }, t('ui.sessions.ungrouped')),
+                workspaceItems.map((workspace) => {
+                  const id = uiWorkspaceId(workspace)
+                  const workspaceTitle = String(workspace.title ?? '') || id
+                  const workspacePath = String(workspace.path ?? '')
+                  return h('option', { key: id, value: id }, workspacePath === '' ? workspaceTitle : workspaceTitle + ' — ' + workspacePath)
+                })))),
+          h('div', { className: 'su-ui-flags' },
+            h('label', { className: 'su-ui-check' },
+              h('input', {
+                type: 'checkbox',
+                checked: includeArchived,
+                onChange: (event) => {
+                  setIncludeArchived(event.target.checked)
+                  setVisibleCount(UI_SESSION_PAGE)
+                }
+              }),
+              h('span', null, t('ui.search.includeArchived'))),
+            h('label', { className: 'su-ui-check' },
+              h('input', {
+                type: 'checkbox',
+                checked: includeSubagents,
+                onChange: (event) => {
+                  setIncludeSubagents(event.target.checked)
+                  setVisibleCount(UI_SESSION_PAGE)
+                }
+              }),
+              h('span', null, t('ui.search.includeSubagents'))))),
+        notice === null ? null : h('div', { className: 'su-ui-notice', 'data-tone': notice.tone, role: notice.tone === 'error' ? 'alert' : 'status' }, notice.text),
+        h('div', { className: 'su-ui-card', 'aria-busy': loading ? 'true' : 'false' },
+          h('div', { className: 'su-ui-card-head' },
+            h('h2', { className: 'su-ui-card-title' }, t('ui.sessions.count', { shown: visible.length, total: filtered.length }))),
+          loading
+            ? h('div', { className: 'su-ui-muted', role: 'status' }, t('ui.sessions.loading'))
+            : filtered.length === 0
+              ? h('div', { className: 'su-ui-muted' }, t('ui.sessions.empty'))
+              : h('div', { className: 'su-ui-session-list', role: 'list' },
+                  visible.map((session) => {
+                    const id = String(session.id ?? session.sessionId ?? '')
+                    const owner = ownerBySession.get(id)
+                    const status = statusMap !== null && typeof statusMap?.get === 'function' ? statusMap.get(id) : statusMap?.[id]
+                    return h('div', { key: id, role: 'listitem' },
+                      h(SessionRow, {
+                        session,
+                        t,
+                        actions,
+                        workspaceTitle: owner === undefined ? '' : workspaceTitleById.get(owner) ?? '',
+                        archived: archived.has(id),
+                        pinned: pinnedRank.has(id),
+                        status,
+                        useSessionAccess: props.useSessionAccess,
+                        onNotice: notify
+                      }))
+                  }),
+                  remaining > 0
+                    ? h('div', { className: 'su-ui-pager' },
+                        h('button', {
+                          type: 'button',
+                          className: 'su-ui-btn su-ui-btn-sm',
+                          onClick: () => setVisibleCount((current) => current + UI_SESSION_PAGE)
+                        }, t('ui.sessions.showMore', { count: Math.min(UI_SESSION_PAGE, remaining) })))
+                    : null))
+      )
+    }
+
+    /** Root of the Session Utils global panel, opened from its sidebar icon. */
+    function SessionUtilsPanel(props) {
+      const t = typeof props.t === 'function' ? props.t : fallbackTranslate
+      const [tab, setTab] = React.useState('workspaces')
+      const snapshot = typeof props.useWorkspaces === 'function'
+        ? props.useWorkspaces((value) => value)
+        : { items: [], archivedSessionIds: [], state: 'ready', error: null }
+      const canCreate = typeof props.useRemoteAccess === 'function' ? props.useRemoteAccess('workspace/create') : true
+      const items = Array.isArray(snapshot?.items) ? snapshot.items : []
+      const tabButton = (id, label) => h('button', {
+        key: id,
+        type: 'button',
+        role: 'tab',
+        id: 'su-ui-tab-' + id,
+        'aria-selected': tab === id,
+        'aria-controls': 'su-ui-panel-' + id,
+        'data-active': tab === id ? 'true' : 'false',
+        className: 'su-console-tab',
+        onClick: () => setTab(id)
+      }, label)
+      return h('div', { className: 'su-console', 'data-su-panel': 'root' },
+        h('style', { key: 'su-console-style' }, UI_PANEL_CSS),
+        h('div', { className: 'su-console-inner' },
+          h('header', { className: 'su-console-head' },
+            h('h1', { className: 'su-console-title' }, t('ui.heading')),
+            h('p', { className: 'su-console-sub' }, t('ui.subtitle'))),
+          h('div', { className: 'su-console-tabs', role: 'tablist', 'aria-label': t('ui.heading') },
+            tabButton('workspaces', t('ui.tab.workspaces')),
+            tabButton('sessions', t('ui.tab.sessions')),
+            tabButton('search', t('ui.tab.search'))),
+          h('div', { role: 'tabpanel', id: 'su-ui-panel-workspaces', 'aria-labelledby': 'su-ui-tab-workspaces', hidden: tab !== 'workspaces' },
+            h(WorkspacesView, { ...props, t, snapshot, canCreate })),
+          h('div', { role: 'tabpanel', id: 'su-ui-panel-sessions', 'aria-labelledby': 'su-ui-tab-sessions', hidden: tab !== 'sessions' },
+            h(SessionsView, { ...props, t, workspacesSnapshot: snapshot })),
+          h('div', { role: 'tabpanel', id: 'su-ui-panel-search', 'aria-labelledby': 'su-ui-tab-search', hidden: tab !== 'search' },
+            h(SessionSearchView, { ...props, t, workspaces: items }))))
+    }
+
     const plugin = {
       inject: ['slots'],
       apply(ctx) {
@@ -2446,8 +3617,8 @@ window.__ModuleLoader__.load({
           }
           // One namespace, four prefixed key groups: the ported controls keep
           // their original texts without owning a namespace each.
-          Object.assign(dict, SETTINGS, PAUSE_ZH, CONTINUE_ZH, WAIT_ZH, USAGE_ZH, TOOLVIEW_ZH)
-          Object.assign(en, SETTINGS_EN, PAUSE_EN, CONTINUE_EN, WAIT_EN, USAGE_EN, TOOLVIEW_EN)
+          Object.assign(dict, SETTINGS, PAUSE_ZH, CONTINUE_ZH, WAIT_ZH, USAGE_ZH, TOOLVIEW_ZH, PANEL_ZH)
+          Object.assign(en, SETTINGS_EN, PAUSE_EN, CONTINUE_EN, WAIT_EN, USAGE_EN, TOOLVIEW_EN, PANEL_EN)
           ctx.effect(() => locale.register('session-utils', 'zh', dict))
           ctx.effect(() => locale.register('session-utils', 'zh-CN', dict))
           ctx.effect(() => locale.register('session-utils', 'en', en))
@@ -2533,6 +3704,105 @@ window.__ModuleLoader__.load({
           id: 'session-utils'
         }, SessionUtilsIcon))
 
+        // Session read/unread marks come from the optional status service. The
+        // actions bag is built when workspaces are available, so keep the sink
+        // mutable and clear it again when the status plugin unloads.
+        let markSessionStatus
+        ctx.inject(['uiSession', 'uiSession:sessionStatus'], (statusScope) => {
+          const uiSession = statusScope.get('uiSession')
+          const status = uiSession?.sessionStatus
+          if (status === undefined || typeof status.mark !== 'function') return
+          markSessionStatus = (sessionId, unread) => status.mark(sessionId, unread)
+          statusScope.effect(() => () => {
+            markSessionStatus = undefined
+          }, 'session-utils: panel read status')
+        })
+
+        // Workspace / session management and the scoped search box live in one
+        // root panel. It registers only once the Client workspace controller is
+        // present; every mutation goes through its authorized commands so the
+        // sidebar, this panel, and other windows stay in sync.
+        ctx.inject(['workspaces'], (scope) => {
+          const workspaces = scope.get('workspaces')
+          if (workspaces === undefined || typeof workspaces.create !== 'function') return
+          const actions = createPanelActions(
+            workspaces,
+            (sessionId) => {
+              const ui = ctx.get('uiWorkspace')
+              if (ui === undefined || typeof ui.openSession !== 'function') return false
+              ui.openSession(sessionId)
+              return true
+            },
+            (url, body) => apiPost(url, body)
+          )
+          /** Resolve an optional Client UI bridge at call time. */
+          const bridge = (method) => {
+            const ui = ctx.get('uiWorkspace')
+            if (ui === undefined || typeof ui[method] !== 'function') return undefined
+            return (...args) => ui[method](...args)
+          }
+          Object.assign(actions, {
+            newSessionInWorkspace(workspaceId) {
+              const start = bridge('startSession')
+              if (start === undefined) return false
+              start(workspaceId)
+              return true
+            },
+            pinSession(sessionId) {
+              const pin = bridge('pinSession')
+              return pin === undefined
+                ? Promise.reject(new Error('workspace pinning is unavailable in this client'))
+                : pin(sessionId)
+            },
+            unpinSession(sessionId) {
+              const unpin = bridge('unpinSession')
+              return unpin === undefined
+                ? Promise.reject(new Error('workspace pinning is unavailable in this client'))
+                : unpin(sessionId)
+            },
+            archiveSession(sessionId, options) {
+              const archive = bridge('archiveSession')
+              if (archive === undefined) return Promise.reject(new Error('session archiving is unavailable in this client'))
+              return options === undefined ? archive(sessionId) : archive(sessionId, options)
+            },
+            unarchiveSession(sessionId) {
+              const unarchive = bridge('unarchiveSession')
+              return unarchive === undefined
+                ? Promise.reject(new Error('session archiving is unavailable in this client'))
+                : unarchive(sessionId)
+            },
+            renameSession(sessionId, title) {
+              const sessions = ctx.get('sessions')
+              if (sessions === undefined || typeof sessions.using !== 'function') {
+                return Promise.reject(new Error('session renaming is unavailable in this client'))
+              }
+              return sessions.using(sessionId, { source: 'workspaceOperation' }, async (reference) => {
+                const result = await reference.binding.session.rename(title)
+                if (result !== null && typeof result === 'object' && result.ok === false) {
+                  throw new Error(result.error?.message ?? 'session rename failed')
+                }
+                return result
+              })
+            },
+            markSession(sessionId, unread) {
+              return markSessionStatus === undefined
+                ? Promise.reject(new Error(t('ui.sessions.statusUnavailable')))
+                : markSessionStatus(sessionId, unread)
+            }
+          })
+          scope.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
+            name: 'main',
+            key: UI_PANEL_ID,
+            inject: () => ({ actions })
+          }, (props) => h(SessionUtilsPanel, withT(props)))), 'session-utils: management panel')
+          scope.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+            name: 'sidebar.panellist',
+            id: UI_PANEL_ID,
+            order: 20,
+            label: () => t('ui.panel')
+          }, SessionUtilsPanelGlyph)), 'session-utils: sidebar panel entry')
+        })
+
         // Grand token total, ported from `@local/dsh-usage-total`. Its detail
         // level lives in the Chat plugin's settings namespace, so registration
         // waits for `configForms` rather than reading it once during apply: a
@@ -2561,6 +3831,29 @@ window.__ModuleLoader__.load({
         })
       }
     }
+    Object.defineProperty(plugin, '__sessionUtilsUiTest', {
+      value: {
+        UI_PANEL_ID,
+        UI_SEARCH_URL,
+        UI_SEARCH_LIMIT,
+        UI_SEARCH_SCOPES,
+        UI_SESSION_PAGE,
+        UI_PANEL_ZH: PANEL_ZH,
+        UI_PANEL_EN: PANEL_EN,
+        UI_PANEL_CSS,
+        PanelGlyph: SessionUtilsPanelGlyph,
+        SearchGlyph: SessionUtilsSearchGlyph,
+        WorkspaceRow,
+        WorkspacesView,
+        SessionsView,
+        SessionRow,
+        SessionSearchView,
+        SessionUtilsPanel,
+        createPanelActions,
+        uiErrorMessage,
+        uiWorkspaceId
+      }
+    })
     Object.defineProperty(plugin, '__sessionUtilsToolviewTest', {
       value: {
         TOOLVIEW_NAMES,

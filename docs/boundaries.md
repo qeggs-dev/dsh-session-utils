@@ -40,3 +40,5 @@
   Electron / Node 24 在 worker 构造 zstd 解压上下文期间被 terminate 会触发原生断言
   `init_done_ && "close before init"`（Host 进程 exit 134）。worker 在读帧、切块与任务之间检查停止标志并自然退出；
   `findAll` 也按剩余匹配预算截断，避免 `pattern: "."` 这类通配正则在大文本上生成海量匹配对象。
+- 专属管理面板需要 Client `workspaces` 服务；缺少时不注册入口，工具与设置页不受影响。会话已读/未读按钮依赖可选的 `uiSession:sessionStatus` 服务，缺失时给出不可用提示；归档、置顶与打开依赖 `uiWorkspace`，对应操作在缺失时失败并显示原因。面板不提供删除会话；管理员仍需保留的合成或历史会话只能归档。
+- 管理面板的 UI 搜索接口 `POST /session-utils/api/search` 只读、需页面令牌与浏览器准入，不经过 Agent 工具审批；它与 `session_search` 一样扫描最近活跃的会话（默认 50 个，扫描预算由设置决定），因此不会自动穷举所有历史。面板每次只显示前 50 条匹配，`total` 不受显示条数影响。

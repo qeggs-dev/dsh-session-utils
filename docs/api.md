@@ -86,6 +86,10 @@ const report = api.providers.register('relay', {
 | `description` 缺失/非法 | 与工具相同：`description is required` 等 |
 | 操作内部失败 | 原样抛错，不吞异常 |
 
+## UI 接口（只读搜索）
+
+Client 半侧的专属管理面板除直接使用 DSH 官方 Workspace Controller 与 Session Controller 外，还通过本插件 Host 的 `POST /session-utils/api/search` 提供搜索框接口：先用同源浏览器准入的 `GET /session-utils/api/token` 取页面令牌，再在 POST 上携带 `x-dsh-session-utils` 与 JSON 请求体（`pattern` 必填，可选 `mode` / `workspace_id` / `case_sensitive` / `include_archived` / `include_subagents` / `limit` 等）。它与 `session_search` 共用 `runSessionSearch()` 实现和结果结构，只接受 8 种 `mode`，需要浏览器准入、同源 Origin 与页面令牌，不经过 Agent 工具审批、不修改任何会话。工作区生命周期与会话管理动作不另开 HTTP 接口，而是使用 DSH Client 的 `ctx.workspaces`、`ctx.uiWorkspace`、`ctx.uiSession.sessionStatus`、`ctx.sessions` 官方授权通道。完整 UI 行为与请求/响应说明见 [panel.md](panel.md)。
+
 ## 与工具的关系
 
 工具注册时包装过的 `execute`（校验 description、记录 purpose、审批卡关联）就是接口调用的入口；`sessionUtils.execute` 只是把它以「调用方 Agent」身份跑一遍。因此不存在第二套实现，新增工具时会自动出现在接口里。

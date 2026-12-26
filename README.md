@@ -9,7 +9,7 @@
 <p>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2f5fc4?style=flat-square"></a>
   <a href="https://github.com/qeggs-dev/dsh-session-utils"><img alt="DSH plugin" src="https://img.shields.io/badge/DSH-plugin-2f5fc4?style=flat-square"></a>
-  <img alt="Version" src="https://img.shields.io/badge/version-0.23.1-informational?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.24.0-informational?style=flat-square">
   <img alt="Tools" src="https://img.shields.io/badge/tools-42-2f5fc4?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/qeggs-dev/dsh-session-utils?style=flat-square">
   <img alt="Issues" src="https://img.shields.io/github/issues/qeggs-dev/dsh-session-utils?style=flat-square">
@@ -19,7 +19,7 @@
 
 </div>
 
-> English: a git-like Session control toolkit for DeepSeek Harness agents — list, inspect, create, send to, wait for, fork, archive/unarchive, pin, archive a whole workspace, move, and change the permission of Sessions; address subagents with nested or flattened paths; regex-search Session history; configure per-tool approvals in Settings; and copy the current Session ID from the composer.
+> English: a git-like Session control toolkit for DeepSeek Harness agents — list, inspect, create, send to, wait for, fork, archive/unarchive, pin, archive a whole workspace, move, and change the permission of Sessions; manage workspaces, sessions, and scoped regex search from a dedicated sidebar panel; address subagents with nested or flattened paths; configure per-tool approvals in Settings; and copy the current Session ID from the composer.
 
 ## 能力
 
@@ -39,6 +39,7 @@
 - **插件接口**：`sessionUtils` 服务让其它插件直接触发同一批操作（`execute(name, args, { agent })` + `operations()` / `describe()`），与模型工具共用实现、审批与审计，详见 [docs/api.md](docs/api.md)
 - **ToolView**：42 个模型工具全部注册自定义会话行视图：官方图标 + 中英双语标题，折叠行只显示本次调用的 `description`（操作目的），不回显参数值、消息正文或结果字段；展开后是格式化输入/输出卡片，失败时保留目的摘要并标成错误色、原始错误输出在展开区可见，复用宿主 `DisclosureRow` 与主题 token，并覆盖内置 `session_search` 行
 - **事件驱动工具栏**：暂停开关、等待/转后台按钮通过每会话共享的 SSE 事件流接收 Host 推送（暂停闸门、等待中心、工具外壳只在状态变化时通知）；首帧快照、事件去重、25 秒心跳与断线退避重连，替代原先两个 1.2 秒轮询
+- **专属管理面板**：侧栏「会话工具」进入三页签管理面板——**工作区**（列表/添加/行内重命名/上下移动/确认删除/新建会话）、**会话**（实时列表，按标题或 ID、工作区、归档/子代理筛选，打开/置顶/已读未读/重命名/归档/取消归档，活跃会话先确认停止再归档）、**搜索会话**（专用搜索框，自选 8 种搜索范围与工作区范围，区分大小写/归档/子代理开关，分组结果点击打开）。工作区与会话操作走 DSH 官方授权 Controller，搜索复用 `session_search` 的只读核心与页面令牌接口，详见 [docs/panel.md](docs/panel.md)
 - **设置页**：设置 → 会话工具，横向四个标签页（常规 / 权限 / 提供方 / 关于）
 - 写操作在非完全权限下逐次审批（默认开启，可在设置页按工具关闭）；结果统一为 JSON，错误统一为英文短句
 
@@ -63,6 +64,7 @@ plugin_manager → install_bundle → github:qeggs-dev/dsh-session-utils
 |---|---|
 | [docs/install.md](docs/install.md) | 安装步骤、生效方式、何时才需要重启 DSH |
 | [docs/usage.md](docs/usage.md) | 工具参数、通用规则、子代理寻址与示例 |
+| [docs/panel.md](docs/panel.md) | 侧栏专属管理面板：工作区生命周期、会话管理与可选范围的搜索框 |
 | [docs/providers.md](docs/providers.md) | 注册自己的命名空间后端（provider 接口与示例） |
 | [docs/api.md](docs/api.md) | 插件接口：`sessionUtils` 执行操作与注册提供方 |
 | [docs/settings.md](docs/settings.md) | 设置页：权限审批开关、提供方管理、关于 |

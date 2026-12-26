@@ -40,6 +40,12 @@
    审批卡的 `reason` 与 `displayReason`（`Purpose: …` / `目的：…`），以及结果 JSON 的 `purpose` 字段，
    所以逐条日志都能回答「为什么调了这个工具」。触发审批时这段文字也会出现在审批卡上。
 
+## 专属管理面板
+
+侧栏的 **会话工具** 是全局面板（不是设置页），刷新页面后出现，内含 **工作区 / 会话 / 搜索会话** 三个页签。
+工作区页支持添加、行内重命名、上下移动、确认删除与「新建会话」；会话页支持按标题/ID 与工作区筛选、包含归档/子代理、分页，以及打开、置顶/取消置顶、标为已读/未读、重命名、归档/取消归档（活跃会话会先询问是否停止并归档）；搜索页提供专用搜索框、8 种可选搜索范围、工作区范围与三个过滤开关，结果分组展示并可点击打开。
+工作区和会话写操作全部走 DSH 官方 Workspace Controller 及其权限 Hook，搜索通过页面令牌接口复用 `session_search` 的只读核心。完整行为、权限门控与 Host `POST /session-utils/api/search` 契约见 [panel.md](panel.md)。
+
 ## workspace_id（显式工作区）
 
 ```jsonc
@@ -360,6 +366,8 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 
 切片示例：`limit: 2` → 前两条；`{ "s": 0, "e": -1 }` → 全部；`{ "s": 5 }` → 第 6 条到末尾；
 `{ "s": -2 }` → 最后两条；`{ "e": 2 }` → 前三条（`0..2` 含两端）。
+
+**管理面板搜索框**：侧栏「会话工具」的搜索页用同一个只读核心（`runSessionSearch`），可选全部 8 种范围与工作区范围，每次最多显示前 50 条匹配，详情与 UI 接口见 [panel.md](panel.md)。
 
 **并行扫描**：冷会话如果 persistence 给了日志文件路径（`snapshot.location.path`），整条链路（读文件 → zstd 解帧 → JSONL 解析 → 分桶 → 正则匹配）都放进 worker 线程，默认并发 = `min(CPU 可用核心数, 16)`，可用 `concurrency` 调；worker 按日志大小均衡分片，失败的会话回退到主线程的 persistence 读取（live 会话始终走主线程的内存快照）。结果里的 `durationMs` 是扫描耗时、`workers` 是实际由 worker 处理的会话数。
 

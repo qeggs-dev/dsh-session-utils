@@ -1,0 +1,1227 @@
+/**
+ * Session Utils panel UI tests: workspace lifecycle controls and the scoped
+ * session-search box. client.js runs in node:vm with a tiny hook runtime so the
+ * real components, state transitions and injected actions are exercised here.
+ */
+
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import test from 'node:test'
+import vm from 'node:vm'
+
+const CLIENT_PATH = new URL('../client.js', import.meta.url)
+const flush = () => new Promise((resolve) => setImmediate(resolve))
+const plain = (value) => JSON.parse(JSON.stringify(value))
+
+/** Minimal React hook runtime for direct component tests. */
+function createHookRuntime() {
+  const slots = []
+  let cursor = 0
+  let pendingEffects = []
+  let dirty = false
+  const React = {
+    createElement(type, props, ...children) {
+      const own = { ...(props ?? {}) }
+      if (children.length === 1) own.children = children[0]
+      else if (children.length > 1) own.children = children
+      return { type, props: own }
+    },
+    Fragment: 'Fragment',
+    useState(initial) {
+      const index = cursor++
+      if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial
+      const setState = (action) => {
+        const next = typeof action === 'function' ? action(slots[index]) : action
+        if (!Object.is(slots[index], next)) {
+          slots[index] = next
+          dirty = true
+        }
+      }
+      return [slots[index], setState]
+    },
+    useRef(initial) {
+      const index = cursor++
+      if (!(index in slots) || slots[index]?.__ref !== true) slots[index] = { __ref: true, current: initial }
+      return slots[index]
+    },
+    useEffect(effect, deps) {
+      const index = cursor++
+      pendingEffects.push({ index, effect, deps })
+    }
+  }
+  return {
+    React,
+    begin() {
+      cursor = 0
+      pendingEffects = []
+      dirty = false
+    },
+    end() {
+      for (const item of pendingEffects) {
+        const previous = slots[item.index]
+        const changed = previous === undefined
+          || previous.__effect !== true
+          || !Array.isArray(item.deps)
+          || !Array.isArray(previous.deps)
+          || item.deps.some((dep, index) => !Object.is(dep, previous.deps[index]))
+        if (!changed) continue
+        if (typeof previous?.cleanup === 'function') previous.cleanup()
+        const cleanup = item.effect()
+        slots[item.index] = {
+          __effect: true,
+          deps: item.deps,
+          cleanup: typeof cleanup === 'function' ? cleanup : undefined
+        }
+      }
+      return dirty
+    },
+    cleanup() {
+      for (const slot of slots) {
+        if (slot?.__effect === true && typeof slot.cleanup === 'function') slot.cleanup()
+      }
+    },
+    reset() {
+      slots.length = 0
+      cursor = 0
+      pendingEffects = []
+      dirty = false
+    }
+  }
+}
+
+/** Evaluate client.js in a VM and return its real plugin plus test surface. */
+async function loadClient() {
+  const source = await readFile(CLIENT_PATH, 'utf8')
+  const reactRuntime = createHookRuntime()
+  let registration
+  const window = { __ModuleLoader__: { load(value) { registration = value } } }
+  vm.runInNewContext(source, {
+    window,
+    console,
+    document: undefined,
+    navigator: undefined,
+    fetch: async () => { throw new Error('unexpected fetch in unit test') },
+    setTimeout,
+    clearTimeout
+  }, { filename: 'client.js' })
+  const plugin = registration.factory((id) => {
+    if (id === 'react') return reactRuntime.React
+    throw new Error('unexpected module ' + id)
+  })
+  assert.ok(plugin.__sessionUtilsUiTest, 'client exposes its hidden UI test surface')
+  return { plugin, ui: plugin.__sessionUtilsUiTest, reactRuntime }
+}
+
+/** Mount one function component and return a manual rerender handle. */
+function mount(Component, props, reactRuntime) {
+  if (typeof reactRuntime.reset === 'function') reactRuntime.reset()
+  const instance = {
+    props,
+    tree: null,
+    rerender(nextProps) {
+      if (nextProps !== undefined) instance.props = nextProps
+      for (let pass = 0; pass < 8; pass += 1) {
+        reactRuntime.begin()
+        instance.tree = Component(instance.props)
+        if (!reactRuntime.end()) break
+      }
+      return instance.tree
+    },
+    unmount() {
+      reactRuntime.cleanup()
+    }
+  }
+  instance.rerender()
+  return instance
+}
+
+function all(tree, predicate, output = []) {
+  if (tree === null || tree === undefined || typeof tree !== 'object') return output
+  if (Array.isArray(tree)) {
+    for (const child of tree) all(child, predicate, output)
+    return output
+  }
+  if (predicate(tree)) output.push(tree)
+  if (tree.props !== undefined && tree.props !== null && 'children' in tree.props) {
+    all(tree.props.children, predicate, output)
+  }
+  return output
+}
+
+function textOf(node) {
+  if (node === null || node === undefined || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  return textOf(node.props?.children)
+}
+
+function button(tree, label) {
+  const match = all(tree, (node) => node.type === 'button'
+    && (textOf(node).trim() === label || node.props?.['aria-label'] === label || node.props?.title === label))[0]
+  assert.ok(match, 'expected a button named ' + label)
+  return match
+}
+
+function byClass(tree, className) {
+  return all(tree, (node) => typeof node.props?.className === 'string'
+    && node.props.className.split(/\s+/).includes(className))
+}
+
+/** Fake Host/Client services for apply registration tests. */
+async function applyWith(services) {
+  const { plugin, ui, reactRuntime } = await loadClient()
+  const registrations = []
+  const ctx = {
+    effect(factory) {
+      const dispose = factory()
+      return typeof dispose === 'function' ? dispose : () => {}
+    },
+    get(name) {
+      return services[name]
+    },
+    inject(deps, callback) {
+      if (!deps.every((dep) => services[dep] !== undefined)) return () => {}
+      const scope = {
+        get(name) {
+          return services[name]
+        },
+        effect(factory) {
+          const dispose = factory()
+          return typeof dispose === 'function' ? dispose : () => {}
+        }
+      }
+      const dispose = callback(scope)
+      return typeof dispose === 'function' ? dispose : () => {}
+    },
+    slots: {
+      inject(_owner, callback) {
+        const result = callback()
+        if (result !== null && typeof result === 'object' && typeof result[Symbol.iterator] === 'function') {
+          for (const _entry of result) { /* drain generator registrations */ }
+        }
+        return () => {}
+      },
+      register(options, Component) {
+        registrations.push({ options, Component })
+        return () => {}
+      }
+    }
+  }
+  plugin.apply(ctx)
+  return { registrations, plugin, ui, reactRuntime }
+}
+
+test('apply registers the root panel and sidebar icon only when workspaces exist', async () => {
+  const calls = []
+  const snapshot = { items: [{ workspaceId: 'ws-1', title: 'Demo', path: '/demo', sessionIds: [] }] }
+  const fakeWorkspaces = {
+    list: { getSnapshot: () => snapshot },
+    async create(input) { calls.push(['create', input]); return snapshot.items[0] },
+    async rename(id, title) { calls.push(['rename', id, title]); return { workspaceId: id, title } },
+    async delete(id) { calls.push(['delete', id]) },
+    async insertBefore(id, before) { calls.push(['insertBefore', id, before]) }
+  }
+  const opened = []
+  const uiCalls = []
+  const renameCalls = []
+  const statusCalls = []
+  const fakeUiWorkspace = {
+    openSession(id) { opened.push(id) },
+    startSession(id) { uiCalls.push(['start', id]) },
+    async pinSession(id) { uiCalls.push(['pin', id]) },
+    async unpinSession(id) { uiCalls.push(['unpin', id]) },
+    async archiveSession(...args) { uiCalls.push(['archive', ...args]) },
+    async unarchiveSession(id) { uiCalls.push(['unarchive', id]) }
+  }
+  const fakeStatus = { async mark(id, unread) { statusCalls.push([id, unread]) } }
+  const fakeSessions = {
+    async using(sessionId, options, operation) {
+      renameCalls.push({ sessionId, source: options.source })
+      return operation({ binding: { session: { async rename(title) { renameCalls.push({ title }); return { ok: true } } } } })
+    }
+  }
+  const { registrations, ui, reactRuntime } = await applyWith({
+    workspaces: fakeWorkspaces,
+    uiWorkspace: fakeUiWorkspace,
+    sessions: fakeSessions,
+    uiSession: { sessionStatus: fakeStatus },
+    'uiSession:sessionStatus': fakeStatus
+  })
+  const main = registrations.find(({ options }) => options.name === 'main' && options.key === ui.UI_PANEL_ID)
+  assert.ok(main, 'main keyed slot is registered')
+  const side = registrations.find(({ options }) => options.name === 'sidebar.panellist' && options.id === ui.UI_PANEL_ID)
+  assert.ok(side, 'sidebar.panellist entry is registered')
+  assert.equal(side.options.order, 20)
+  assert.equal(side.Component, ui.PanelGlyph)
+  assert.equal(side.options.label(), '会话工具', 'fallback locale supplies the Chinese label')
+  const injected = main.options.inject()
+  assert.equal(typeof injected.actions.createWorkspace, 'function')
+  assert.equal(typeof injected.actions.searchSessions, 'function')
+  assert.equal(typeof injected.actions.openSession, 'function')
+  assert.equal(injected.actions.openSession('session-x'), true)
+  assert.deepEqual(opened, ['session-x'])
+  assert.equal(injected.actions.newSessionInWorkspace('ws-1'), true)
+  await injected.actions.pinSession('session-x')
+  await injected.actions.unpinSession('session-x')
+  await injected.actions.archiveSession('session-x')
+  await injected.actions.archiveSession('session-x', { stopActivity: true })
+  await injected.actions.unarchiveSession('session-x')
+  assert.deepEqual(plain(uiCalls), [
+    ['start', 'ws-1'],
+    ['pin', 'session-x'],
+    ['unpin', 'session-x'],
+    ['archive', 'session-x'],
+    ['archive', 'session-x', { stopActivity: true }],
+    ['unarchive', 'session-x']
+  ])
+  assert.equal(uiCalls[3].length, 2, 'plain archive passes no options argument')
+  await injected.actions.renameSession('session-x', 'Renamed')
+  assert.deepEqual(plain(renameCalls), [{ sessionId: 'session-x', source: 'workspaceOperation' }, { title: 'Renamed' }])
+  await injected.actions.markSession('session-x', true)
+  assert.deepEqual(plain(statusCalls), [['session-x', true]])
+  await injected.actions.createWorkspace({ path: '/demo' })
+  assert.deepEqual(plain(calls[0]), ['create', { path: '/demo' }])
+  const missingUi = await applyWith({ workspaces: fakeWorkspaces })
+  const missingMain = missingUi.registrations.find(({ options }) => options.name === 'main' && options.key === ui.UI_PANEL_ID)
+  assert.equal(missingMain.options.inject().actions.openSession('session-x'), false, 'missing uiWorkspace is reported, not thrown')
+
+  // The real panel wrapper injects the plugin translator and actions.
+  const wrapped = main.Component({
+    useWorkspaces: (selector) => selector(snapshot),
+    useRemoteAccess: () => true,
+    useWorkspaceAccess: () => true,
+    actions: injected.actions
+  })
+  assert.equal(wrapped.type, ui.SessionUtilsPanel)
+  assert.equal(typeof wrapped.props.t, 'function')
+  const mounted = mount(wrapped.type, wrapped.props, reactRuntime)
+  const tree = mounted.tree
+  assert.match(textOf(tree), /会话工具/)
+  assert.match(textOf(tree), /工作区/)
+  assert.match(textOf(tree), /搜索会话/)
+
+  const without = await applyWith({})
+  assert.equal(without.registrations.some(({ options }) => options.name === 'main' && options.key === ui.UI_PANEL_ID), false)
+  assert.equal(without.registrations.some(({ options }) => options.name === 'sidebar.panellist' && options.id === ui.UI_PANEL_ID), false)
+})
+
+test('createPanelActions uses workspace commands and preserves existing titles', async () => {
+  const { ui } = await loadClient()
+  const calls = []
+  const snapshot = { items: [{ workspaceId: 'ws-old', title: 'Old', path: '/old' }] }
+  const workspaces = {
+    list: { getSnapshot: () => snapshot },
+    async create(input) {
+      calls.push(['create', input])
+      if (input.path === '/new') {
+        const created = { workspaceId: 'ws-new', title: 'folder', path: '/new' }
+        snapshot.items = [created, ...snapshot.items]
+        return created
+      }
+      if (input.path === '/untitled') {
+        const created = { workspaceId: 'ws-untitled', title: 'untitled', path: '/untitled' }
+        snapshot.items = [created, ...snapshot.items]
+        return created
+      }
+      return snapshot.items.find((row) => row.path === input.path) ?? snapshot.items[0]
+    },
+    async rename(id, title) {
+      calls.push(['rename', id, title])
+      const found = snapshot.items.find((row) => row.workspaceId === id)
+      if (found !== undefined) found.title = title
+      return { workspaceId: id, title, path: '/new' }
+    },
+    async delete(id) { calls.push(['delete', id]) },
+    async insertBefore(id, before) { calls.push(['insertBefore', id, before]) }
+  }
+  const opened = []
+  const posted = []
+  const actions = ui.createPanelActions(
+    workspaces,
+    (id) => { opened.push(id); return true },
+    async (url, body) => { posted.push({ url, body }); return { ok: true, total: 0, sessions: [] } }
+  )
+
+  const created = await actions.createWorkspace({ path: '  /new  ', title: '  Fresh Name  ' })
+  assert.deepEqual(plain(calls[0]), ['create', { path: '/new' }])
+  assert.deepEqual(plain(calls[1]), ['rename', 'ws-new', 'Fresh Name'])
+  assert.equal(created.created, true)
+  assert.equal(created.titleApplied, true)
+  assert.equal(created.workspace.title, 'Fresh Name')
+
+  const existing = await actions.createWorkspace({ path: '/old', title: 'Should not rename' })
+  assert.equal(existing.created, false)
+  assert.equal(existing.titleApplied, false)
+  assert.equal(calls.filter((call) => call[0] === 'rename').length, 1, 'existing workspaces are never renamed by create')
+
+  const untitled = await actions.createWorkspace({ path: '/untitled' })
+  assert.equal(untitled.created, true)
+  assert.equal(untitled.titleApplied, false)
+  assert.equal(calls.filter((call) => call[0] === 'rename').length, 1, 'no title means no rename')
+
+  await actions.renameWorkspace('ws-new', 'Again')
+  await actions.deleteWorkspace('ws-new')
+  await actions.moveWorkspace('ws-new', 'ws-old')
+  await actions.moveWorkspace('ws-new', undefined)
+  assert.deepEqual(plain(calls.slice(-4, -1)), [
+    ['rename', 'ws-new', 'Again'],
+    ['delete', 'ws-new'],
+    ['insertBefore', 'ws-new', 'ws-old']
+  ])
+  const tail = calls.at(-1)
+  assert.equal(tail[0], 'insertBefore')
+  assert.equal(tail[1], 'ws-new')
+  assert.equal(tail[2], undefined, 'moving to the end omits the anchor')
+  assert.equal(actions.openSession('session-x'), true)
+  assert.deepEqual(opened, ['session-x'])
+  const payload = { pattern: 'needle', mode: 'thinking', limit: 50 }
+  const result = await actions.searchSessions(payload)
+  assert.deepEqual(plain(result), { ok: true, total: 0, sessions: [] })
+  assert.deepEqual(plain(posted), [{ url: ui.UI_SEARCH_URL, body: payload }])
+  assert.equal(ui.uiErrorMessage({ rpcError: { message: 'rpc explanation' } }), 'rpc explanation')
+  assert.equal(ui.uiErrorMessage(new Error('plain')), 'plain')
+  assert.equal(ui.uiErrorMessage('raw'), 'raw')
+  assert.equal(ui.uiWorkspaceId({ workspaceId: 'a', id: 'b' }), 'a')
+  assert.equal(ui.uiWorkspaceId({ id: 'legacy' }), 'legacy')
+  assert.equal(ui.uiWorkspaceId(null), '')
+})
+
+test('SessionUtilsPanel renders three tabs, switches panels and keeps every view mounted', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const snapshot = {
+    items: [{ workspaceId: 'ws-a', title: 'Alpha', path: '/alpha', sessionIds: ['s1'] }],
+    archivedSessionIds: ['s1'],
+    state: 'ready',
+    error: null
+  }
+  const actions = {}
+  const instance = mount(ui.SessionUtilsPanel, {
+    useWorkspaces: (selector) => selector(snapshot),
+    useRemoteAccess: () => true,
+    useWorkspaceAccess: () => true,
+    actions
+  }, reactRuntime)
+  let tree = instance.tree
+  let tabs = all(tree, (node) => node.props?.role === 'tab')
+  assert.equal(tabs.length, 3)
+  assert.deepEqual(tabs.map(textOf), ['工作区', '会话', '搜索会话'])
+  assert.equal(tabs[0].props['aria-selected'], true)
+  let panels = all(tree, (node) => node.props?.role === 'tabpanel')
+  assert.equal(panels.length, 3)
+  assert.deepEqual(panels.map((panel) => panel.props.hidden), [false, true, true])
+  const workspacesView = all(tree, (node) => node.type === ui.WorkspacesView)[0]
+  assert.equal(workspacesView.props.canCreate, true)
+  assert.equal(workspacesView.props.snapshot, snapshot)
+  const sessionsView = all(tree, (node) => node.type === ui.SessionsView)[0]
+  assert.equal(sessionsView.props.workspacesSnapshot, snapshot)
+  assert.ok(all(tree, (node) => node.type === ui.SessionSearchView)[0], 'search view is mounted up front')
+
+  tabs[1].props.onClick()
+  tree = instance.rerender()
+  tabs = all(tree, (node) => node.props?.role === 'tab')
+  panels = all(tree, (node) => node.props?.role === 'tabpanel')
+  assert.equal(tabs[1].props['aria-selected'], true)
+  assert.deepEqual(panels.map((panel) => panel.props.hidden), [true, false, true])
+
+  tabs[2].props.onClick()
+  tree = instance.rerender()
+  tabs = all(tree, (node) => node.props?.role === 'tab')
+  panels = all(tree, (node) => node.props?.role === 'tabpanel')
+  assert.equal(tabs[2].props['aria-selected'], true)
+  assert.deepEqual(panels.map((panel) => panel.props.hidden), [true, true, false])
+  assert.equal(all(tree, (node) => node.type === ui.WorkspacesView).length, 1, 'views stay mounted')
+
+  instance.rerender({
+    useWorkspaces: (selector) => selector(snapshot),
+    useRemoteAccess: () => false,
+    useWorkspaceAccess: () => false,
+    actions
+  })
+  const readOnly = all(instance.tree, (node) => node.type === ui.WorkspacesView)[0]
+  assert.equal(readOnly.props.canCreate, false)
+  instance.unmount()
+})
+
+test('WorkspacesView creates workspaces, validates the path and reports host errors', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const calls = []
+  let outcome = async (input) => ({ created: true, titleApplied: typeof input.title === 'string', workspace: { workspaceId: 'ws-new', title: 'New Title', path: '/new' } })
+  const actions = { createWorkspace: async (input) => { calls.push(input); return outcome(input) } }
+  const snapshot = { items: [{ workspaceId: 'ws-a', title: 'Alpha', path: '/alpha', sessionIds: ['s1', 's2'] }], archivedSessionIds: ['s2'], state: 'ready', error: null }
+  const instance = mount(ui.WorkspacesView, { t: undefined, snapshot, actions, canCreate: true, useWorkspaceAccess: () => true, onNotice: () => {} }, reactRuntime)
+  let tree = instance.rerender()
+  // Nested rows are rendered separately below; this view supplies their props.
+  const row = all(tree, (node) => node.type === ui.WorkspaceRow)[0]
+  assert.equal(row.props.sessionCount, 1, 'archived sessions are excluded from the displayed count')
+  let inputs = all(tree, (node) => node.type === 'input')
+  assert.equal(inputs.length, 2)
+  inputs[0].props.onChange({ target: { value: '  /new  ' } })
+  tree = instance.rerender()
+  all(tree, (node) => node.type === 'input')[1].props.onChange({ target: { value: '  New Title  ' } })
+  tree = instance.rerender()
+  all(tree, (node) => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  await flush()
+  tree = instance.rerender()
+  assert.deepEqual(plain(calls[0]), { path: '/new', title: '  New Title  ' })
+  assert.match(textOf(tree), /已添加工作区「New Title」。/)
+  inputs = all(tree, (node) => node.type === 'input')
+  assert.equal(inputs[0].props.value, '', 'path clears after creation')
+  assert.equal(inputs[1].props.value, '', 'title clears after creation')
+  assert.equal(all(tree, (node) => node.props?.role === 'status').some((node) => textOf(node).includes('已添加工作区')), true)
+
+  // Whitespace-only input is rejected locally without calling the Host.
+  inputs[0].props.onChange({ target: { value: '   ' } })
+  tree = instance.rerender()
+  all(tree, (node) => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  tree = instance.rerender()
+  assert.equal(calls.length, 1)
+  assert.equal(all(tree, (node) => node.props?.role === 'alert').some((node) => textOf(node).includes('请输入已存在目录的绝对路径')), true)
+
+  // Existing directory reuses the controller's idempotent result.
+  outcome = async () => ({ created: false, titleApplied: false, workspace: { workspaceId: 'ws-a', title: 'Alpha', path: '/alpha' } })
+  all(tree, (node) => node.type === 'input')[0].props.onChange({ target: { value: '/alpha' } })
+  tree = instance.rerender()
+  all(tree, (node) => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  await flush()
+  tree = instance.rerender()
+  assert.match(textOf(tree), /该目录已注册为工作区「Alpha」。/)
+
+  // Host failures surface their readable message.
+  outcome = async () => { throw Object.assign(new Error('wrapper'), { rpcError: { message: 'folder does not exist' } }) }
+  all(tree, (node) => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  await flush()
+  tree = instance.rerender()
+  assert.match(textOf(tree), /操作失败：folder does not exist/)
+  assert.equal(all(tree, (node) => node.props?.['data-tone'] === 'error').some((node) => textOf(node).includes('folder does not exist')), true)
+  instance.unmount()
+})
+
+test('WorkspacesView renders loading, empty, error and permission states', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const actions = { createWorkspace: async () => ({ created: true }) }
+  let props = { t: undefined, snapshot: { items: [], archivedSessionIds: [], state: 'loading', error: null }, actions, canCreate: true }
+  let instance = mount(ui.WorkspacesView, props, reactRuntime)
+  assert.match(textOf(instance.tree), /正在加载工作区…/)
+  assert.equal(all(instance.tree, (node) => node.props?.['aria-busy'] === 'true').length, 1)
+  props = { ...props, snapshot: { items: [], archivedSessionIds: [], state: 'error', error: { message: 'controller offline' } } }
+  instance.rerender(props)
+  assert.match(textOf(instance.tree), /无法读取工作区列表：controller offline/)
+  props = { ...props, snapshot: { items: [], archivedSessionIds: [], state: 'ready', error: null } }
+  instance.rerender(props)
+  assert.match(textOf(instance.tree), /还没有注册的工作区。/)
+  props = { ...props, canCreate: false }
+  instance.rerender(props)
+  assert.match(textOf(instance.tree), /当前访问权限不允许添加工作区。/)
+  assert.equal(all(instance.tree, (node) => node.type === 'form').length, 0)
+  instance.unmount()
+})
+
+test('WorkspaceRow renames, reorders and deletes through the controller actions', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const calls = []
+  const notices = []
+  const items = [
+    { workspaceId: 'ws-a', title: 'Alpha', path: '/a' },
+    { workspaceId: 'ws-b', title: 'Beta', path: '/b' },
+    { workspaceId: 'ws-c', title: 'Gamma', path: '/c' }
+  ]
+  const actions = {
+    async renameWorkspace(id, title) { calls.push(['rename', id, title]); return { workspaceId: id, title } },
+    async moveWorkspace(id, before) { calls.push(['move', id, before]) },
+    async deleteWorkspace(id) { calls.push(['delete', id]) }
+  }
+  const props = {
+    t: undefined,
+    workspace: items[1],
+    items,
+    index: 1,
+    sessionCount: 4,
+    actions,
+    useWorkspaceAccess: () => true,
+    onNotice: (tone, text) => notices.push({ tone, text })
+  }
+  const instance = mount(ui.WorkspaceRow, props, reactRuntime)
+  let tree = instance.rerender()
+  assert.match(textOf(tree), /Beta/)
+  assert.match(textOf(tree), /4 个会话/)
+  assert.equal(button(tree, '上移').props.disabled, false)
+  assert.equal(button(tree, '下移').props.disabled, false)
+  button(tree, '上移').props.onClick()
+  await flush()
+  tree = instance.rerender()
+  assert.deepEqual(plain(calls[0]), ['move', 'ws-b', 'ws-a'])
+  button(tree, '下移').props.onClick()
+  await flush()
+  tree = instance.rerender()
+  assert.equal(calls[1][0], 'move')
+  assert.equal(calls[1][1], 'ws-b')
+  assert.equal(calls[1][2], undefined, 'moving down from the middle anchors after the next row (to the end)')
+
+  // Rename inline input and save.
+  button(tree, '重命名').props.onClick()
+  tree = instance.rerender()
+  let input = all(tree, (node) => node.type === 'input')[0]
+  assert.equal(input.props.value, 'Beta')
+  input.props.onChange({ target: { value: '  Beta Two  ' } })
+  tree = instance.rerender()
+  button(tree, '保存').props.onClick()
+  await flush()
+  tree = instance.rerender()
+  assert.deepEqual(plain(calls[2]), ['rename', 'ws-b', 'Beta Two'])
+  assert.ok(notices.some((notice) => notice.tone === 'ok' && notice.text.includes('Beta Two')))
+  assert.equal(all(tree, (node) => node.type === 'input').length, 0, 'editor closes after save')
+
+  // Empty rename stays inline with an alert and performs no command.
+  button(tree, '重命名').props.onClick()
+  tree = instance.rerender()
+  input = all(tree, (node) => node.type === 'input')[0]
+  input.props.onChange({ target: { value: '   ' } })
+  tree = instance.rerender()
+  button(tree, '保存').props.onClick()
+  await flush()
+  tree = instance.rerender()
+  assert.match(textOf(tree), /工作区标题不能为空。/)
+  assert.equal(calls.length, 3)
+  instance.unmount()
+
+  // Separate mount for delete confirmation, boundary buttons and denied actions.
+  const deleteCalls = []
+  const rowInstance = mount(ui.WorkspaceRow, {
+    ...props,
+    workspace: items[0],
+    index: 0,
+    actions: { ...actions, async deleteWorkspace(id) { deleteCalls.push(id) } },
+    onNotice: (tone, text) => notices.push({ tone, text })
+  }, reactRuntime)
+  let rowTree = rowInstance.rerender()
+  assert.equal(button(rowTree, '上移').props.disabled, true, 'first row cannot move up')
+  button(rowTree, '删除').props.onClick()
+  rowTree = rowInstance.rerender()
+  assert.match(textOf(rowTree), /目录和会话日志都会保留/)
+  button(rowTree, '取消').props.onClick()
+  rowTree = rowInstance.rerender()
+  assert.equal(all(rowTree, (node) => node.className?.includes?.('su-ui-confirm')).length, 0)
+  button(rowTree, '删除').props.onClick()
+  rowTree = rowInstance.rerender()
+  button(rowTree, '移除工作区').props.onClick()
+  await flush()
+  rowTree = rowInstance.rerender()
+  assert.deepEqual(deleteCalls, ['ws-a'])
+  assert.ok(notices.some((notice) => notice.text.includes('已移除工作区「Alpha」')))
+
+  const readOnly = mount(ui.WorkspaceRow, {
+    ...props,
+    actions: {},
+    useWorkspaceAccess: () => false
+  }, reactRuntime)
+  const readOnlyTree = readOnly.tree
+  assert.equal(all(readOnlyTree, (node) => node.type === 'button').filter((node) => ['上移', '下移', '重命名', '删除'].includes(textOf(node).trim()) || ['上移', '下移'].includes(node.props?.['aria-label'])).length, 0)
+  readOnly.unmount()
+  rowInstance.unmount()
+})
+
+test('WorkspaceRow starts a new session from the workspace and gates it with session/create', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const started = []
+  const notices = []
+  const workspace = { workspaceId: 'ws-a', title: 'Alpha', path: '/a' }
+  const actions = { newSessionInWorkspace(id) { started.push(id); return true } }
+  const instance = mount(ui.WorkspaceRow, {
+    t: undefined,
+    workspace,
+    items: [workspace],
+    index: 0,
+    sessionCount: 0,
+    actions,
+    useWorkspaceAccess: (_id, action) => action === 'session/create',
+    onNotice: (tone, text) => notices.push({ tone, text })
+  }, reactRuntime)
+  button(instance.tree, '新建会话').props.onClick()
+  assert.deepEqual(started, ['ws-a'])
+  assert.equal(notices.length, 0)
+  instance.rerender({
+    t: undefined, workspace, items: [workspace], index: 0, sessionCount: 0, actions,
+    useWorkspaceAccess: () => true,
+    onNotice: (tone, text) => notices.push({ tone, text })
+  })
+  // Missing bridge reports failure instead of throwing.
+  instance.rerender({
+    t: undefined, workspace, items: [workspace], index: 0, sessionCount: 0,
+    actions: { newSessionInWorkspace: () => false },
+    useWorkspaceAccess: () => true,
+    onNotice: (tone, text) => notices.push({ tone, text })
+  })
+  button(instance.tree, '新建会话').props.onClick()
+  assert.ok(notices.some((notice) => notice.tone === 'error' && notice.text.includes('无法为该工作区打开新建会话')))
+  instance.rerender({
+    t: undefined, workspace, items: [workspace], index: 0, sessionCount: 0, actions,
+    useWorkspaceAccess: () => false,
+    onNotice: (tone, text) => notices.push({ tone, text })
+  })
+  assert.equal(all(instance.tree, (node) => node.type === 'button').some((node) => textOf(node).trim() === '新建会话'), false)
+  instance.unmount()
+})
+
+test('SessionsView filters by title, workspace, archived and subagent origin and sorts pinned first', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const sessions = [
+    { id: 's-pinned', title: 'Pinned Alpha', displayTitle: 'Pinned Alpha', updatedAt: 100 },
+    { id: 's-new', title: 'Newest Beta', displayTitle: 'Newest Beta', updatedAt: 500 },
+    { id: 's-old', title: 'Older Gamma', displayTitle: 'Older Gamma', updatedAt: 200 },
+    { id: 's-arch', title: 'Archived Alpha', updatedAt: 900 },
+    { id: 's-sub', title: 'Subagent Alpha', updatedAt: 1000, origin: 'subagent' },
+    { id: 's-foreign', title: 'Foreign Alpha', updatedAt: 300 }
+  ]
+  const snapshot = {
+    items: [
+      { workspaceId: 'ws-a', title: 'Demo', path: '/demo', sessionIds: ['s-pinned', 's-new', 's-old', 's-arch', 's-sub'] },
+      { workspaceId: 'ws-b', title: 'Other', path: '/other', sessionIds: ['s-foreign'] }
+    ],
+    archivedSessionIds: ['s-arch'],
+    pinnedSessionIds: ['s-pinned'],
+    state: 'ready',
+    error: null
+  }
+  const statusMap = new Map([
+    ['s-new', { running: true, completionUnread: true, completionFailed: false }],
+    ['s-old', { running: false, completionUnread: false, completionFailed: false }]
+  ])
+  const sessionState = { ids: sessions.map((row) => row.id), byId: Object.fromEntries(sessions.map((row) => [row.id, row])), phase: 'ready' }
+  const actions = {}
+  const instance = mount(ui.SessionsView, {
+    t: undefined,
+    workspacesSnapshot: snapshot,
+    actions,
+    useWorkspaceAccess: () => true,
+    useSessionAccess: () => true,
+    useSessions: (selector) => selector(sessionState),
+    useSessionStatus: (selector) => selector(statusMap)
+  }, reactRuntime)
+  const rowElements = (tree) => all(tree, (node) => node.type === ui.SessionRow)
+  let rows = rowElements(instance.tree)
+  assert.deepEqual(plain(rows.map((row) => row.props.session.id)), ['s-pinned', 's-new', 's-foreign', 's-old'])
+  assert.equal(rows[0].props.pinned, true)
+  assert.equal(rows[0].props.archived, false)
+  assert.equal(rows[0].props.workspaceTitle, 'Demo')
+  assert.equal(rows[2].props.workspaceTitle, 'Other')
+  assert.equal(rows[1].props.status.running, true)
+  assert.equal(rows[1].props.status.completionUnread, true)
+  assert.match(textOf(instance.tree), /4 \/ 4 个会话/)
+  let selects = all(instance.tree, (node) => node.type === 'select')
+  assert.deepEqual(plain(all(selects[0], (node) => node.type === 'option').map((option) => option.props.value)), ['', '__ungrouped__', 'ws-a', 'ws-b'])
+
+  // Title/ID filter is case-insensitive and combines with workspace.
+  let queryInput = all(instance.tree, (node) => node.type === 'input' && node.props['aria-label'] === '筛选会话')[0]
+  queryInput.props.onChange({ target: { value: 'ALPHA' } })
+  let tree = instance.rerender()
+  rows = rowElements(tree)
+  assert.deepEqual(rows.map((row) => row.props.session.id), ['s-pinned', 's-foreign'])
+  assert.match(textOf(tree), /2 \/ 2 个会话/)
+  selects = all(tree, (node) => node.type === 'select')
+  selects[0].props.onChange({ target: { value: 'ws-b' } })
+  tree = instance.rerender()
+  rows = rowElements(tree)
+  assert.deepEqual(rows.map((row) => row.props.session.id), ['s-foreign'])
+  assert.match(textOf(tree), /1 \/ 1 个会话/)
+  selects = all(tree, (node) => node.type === 'select')
+  selects[0].props.onChange({ target: { value: '__ungrouped__' } })
+  tree = instance.rerender()
+  assert.equal(rowElements(tree).length, 0, 'every fixture belongs to a workspace')
+  assert.match(textOf(tree), /没有符合当前筛选条件的会话。/)
+  selects = all(tree, (node) => node.type === 'select')
+  selects[0].props.onChange({ target: { value: '' } })
+  tree = instance.rerender()
+  queryInput = all(tree, (node) => node.type === 'input' && node.props['aria-label'] === '筛选会话')[0]
+  queryInput.props.onChange({ target: { value: ' s-old ' } })
+  tree = instance.rerender()
+  assert.deepEqual(rowElements(tree).map((row) => row.props.session.id), ['s-old'], 'query matches session ids too')
+  queryInput = all(tree, (node) => node.type === 'input' && node.props['aria-label'] === '筛选会话')[0]
+  queryInput.props.onChange({ target: { value: '' } })
+  tree = instance.rerender()
+
+  let checks = all(tree, (node) => node.type === 'input' && node.props.type === 'checkbox')
+  assert.equal(checks.length, 2)
+  checks[0].props.onChange({ target: { checked: true } })
+  tree = instance.rerender()
+  assert.ok(rowElements(tree).some((row) => row.props.session.id === 's-arch'))
+  assert.equal(rowElements(tree).some((row) => row.props.session.id === 's-sub'), false)
+  checks = all(tree, (node) => node.type === 'input' && node.props.type === 'checkbox')
+  checks[1].props.onChange({ target: { checked: true } })
+  tree = instance.rerender()
+  rows = rowElements(tree)
+  assert.deepEqual(rows.map((row) => row.props.session.id), ['s-pinned', 's-sub', 's-arch', 's-new', 's-foreign', 's-old'])
+  assert.equal(rows.find((row) => row.props.session.id === 's-arch').props.archived, true)
+  assert.match(textOf(tree), /6 \/ 6 个会话/)
+  instance.unmount()
+})
+
+test('SessionsView paginates large catalogs and shows loading and empty states', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const many = Array.from({ length: 35 }, (_, index) => ({
+    id: 's-' + String(index).padStart(2, '0'),
+    title: 'Session ' + index,
+    updatedAt: 1000 - index
+  }))
+  const state = { ids: many.map((row) => row.id), byId: Object.fromEntries(many.map((row) => [row.id, row])), phase: 'ready' }
+  const props = {
+    t: undefined,
+    workspacesSnapshot: { items: [], archivedSessionIds: [], pinnedSessionIds: [] },
+    actions: {},
+    useSessions: (selector) => selector(state),
+    useSessionStatus: (selector) => selector(new Map()),
+    useSessionAccess: () => true
+  }
+  const instance = mount(ui.SessionsView, props, reactRuntime)
+  assert.equal(all(instance.tree, (node) => node.type === ui.SessionRow).length, ui.UI_SESSION_PAGE)
+  assert.match(textOf(instance.tree), new RegExp('30 / 35 个会话'))
+  button(instance.tree, '再显示 5 个').props.onClick()
+  const tree = instance.rerender()
+  assert.equal(all(tree, (node) => node.type === ui.SessionRow).length, 35)
+  assert.match(textOf(tree), /35 \/ 35 个会话/)
+  assert.equal(all(tree, (node) => node.type === 'button').some((node) => textOf(node).trim().startsWith('再显示')), false)
+  instance.unmount()
+
+  const loading = mount(ui.SessionsView, {
+    ...props,
+    useSessions: (selector) => selector({ ids: [], byId: {}, phase: 'pending' })
+  }, reactRuntime)
+  assert.match(textOf(loading.tree), /正在加载会话…/)
+  assert.equal(all(loading.tree, (node) => node.props?.['aria-busy'] === 'true').length, 1)
+  loading.rerender({ ...props, useSessions: (selector) => selector({ ids: [], byId: {}, phase: 'ready' }) })
+  assert.match(textOf(loading.tree), /没有符合当前筛选条件的会话。/)
+  loading.unmount()
+})
+
+test('SessionRow opens, pins, marks read/unread, renames and archives through actions', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const calls = []
+  const notices = []
+  const session = { id: 's-1', title: 'My Session', running: false }
+  const actions = {
+    openSession(id) { calls.push(['open', id]); return true },
+    async pinSession(id) { calls.push(['pin', id]) },
+    async unpinSession(id) { calls.push(['unpin', id]) },
+    async markSession(id, unread) { calls.push(['mark', id, unread]) },
+    async renameSession(id, title) { calls.push(['rename', id, title]) },
+    async archiveSession(...args) { calls.push(['archive', ...args]) },
+    async unarchiveSession(id) { calls.push(['unarchive', id]) }
+  }
+  const props = {
+    t: undefined,
+    session,
+    workspaceTitle: 'Demo',
+    archived: false,
+    pinned: false,
+    status: { running: false, completionUnread: false, completionFailed: false },
+    actions,
+    useSessionAccess: () => true,
+    onNotice: (tone, text) => notices.push({ tone, text })
+  }
+  const instance = mount(ui.SessionRow, props, reactRuntime)
+  let tree = instance.rerender()
+  assert.match(textOf(tree), /My Session/)
+  assert.match(textOf(tree), /Demo/)
+  assert.match(textOf(tree), /s-1/)
+  button(tree, '打开').props.onClick()
+  assert.deepEqual(plain(calls[0]), ['open', 's-1'])
+
+  button(tree, '置顶').props.onClick()
+  await flush()
+  tree = instance.rerender()
+  assert.deepEqual(plain(calls[1]), ['pin', 's-1'])
+  assert.ok(notices.some((notice) => notice.text.includes('已置顶「My Session」')))
+
+  button(tree, '标为未读').props.onClick()
+  await flush()
+  tree = instance.rerender()
+  assert.deepEqual(plain(calls[2]), ['mark', 's-1', true])
+  instance.rerender({ ...props, status: { running: true, completionUnread: true, completionFailed: true } })
+  tree = instance.rerender({ ...props, pinned: true, status: { running: true, completionUnread: true, completionFailed: true } })
+  assert.match(textOf(tree), /运行中/)
+  assert.match(textOf(tree), /未读 · 失败/)
+  assert.match(textOf(tree), /已置顶/)
+  button(tree, '标为已读').props.onClick()
+  await flush()
+  tree = instance.rerender()
+  assert.deepEqual(plain(calls[3]), ['mark', 's-1', false])
+  button(tree, '取消置顶').props.onClick()
+  await flush()
+  tree = instance.rerender()
+  assert.deepEqual(plain(calls[4]), ['unpin', 's-1'])
+
+  button(tree, '重命名').props.onClick()
+  tree = instance.rerender()
+  let input = all(tree, (node) => node.type === 'input')[0]
+  assert.equal(input.props.value, 'My Session')
+  input.props.onChange({ target: { value: '  Renamed Session  ' } })
+  tree = instance.rerender()
+  button(tree, '保存').props.onClick()
+  await flush()
+  tree = instance.rerender()
+  assert.deepEqual(plain(calls[5]), ['rename', 's-1', 'Renamed Session'])
+  assert.ok(notices.some((notice) => notice.text.includes('已将会话重命名为「Renamed Session」')))
+  assert.equal(all(tree, (node) => node.type === 'input').length, 0)
+
+  button(tree, '归档').props.onClick()
+  await flush()
+  tree = instance.rerender()
+  assert.deepEqual(plain(calls[6]), ['archive', 's-1'])
+  assert.equal(calls[6].length, 2, 'plain archive passes no stop options')
+  assert.ok(notices.some((notice) => notice.text.includes('已归档「My Session」')))
+  instance.unmount()
+
+  // Archived rows cannot be pinned/opened/marked, but can be renamed and unarchived.
+  const archivedInstance = mount(ui.SessionRow, {
+    ...props,
+    archived: true,
+    pinned: false,
+    actions: { ...actions, async unarchiveSession(id) { calls.push(['unarchive', id]) } }
+  }, reactRuntime)
+  let archivedTree = archivedInstance.rerender()
+  assert.match(textOf(archivedTree), /已归档/)
+  assert.equal(button(archivedTree, '打开').props.disabled, true)
+  assert.equal(all(archivedTree, (node) => node.type === 'button').some((node) => textOf(node).trim() === '置顶'), false)
+  assert.equal(all(archivedTree, (node) => node.type === 'button').some((node) => textOf(node).trim() === '标为未读'), false)
+  button(archivedTree, '取消归档').props.onClick()
+  await flush()
+  archivedTree = archivedInstance.rerender()
+  assert.deepEqual(plain(calls.at(-1)), ['unarchive', 's-1'])
+  assert.ok(notices.some((notice) => notice.text.includes('已取消归档「My Session」')))
+  archivedInstance.unmount()
+})
+
+test('SessionRow asks before stopping active work to archive and surfaces failures', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const calls = []
+  const notices = []
+  const actions = {
+    async archiveSession(...args) {
+      calls.push(args)
+      if (args.length === 1) throw Object.assign(new Error('busy'), { rpcError: { code: 'workspace/session-active', message: 'active work' } })
+    }
+  }
+  const noticesList = []
+  const instance = mount(ui.SessionRow, {
+    t: undefined,
+    session: { id: 's-active', title: 'Busy Session' },
+    archived: false,
+    pinned: false,
+    status: { running: true, completionUnread: false, completionFailed: false },
+    actions,
+    useSessionAccess: () => true,
+    onNotice: (tone, text) => noticesList.push({ tone, text })
+  }, reactRuntime)
+  button(instance.tree, '归档').props.onClick()
+  await flush()
+  let tree = instance.rerender()
+  assert.equal(calls.length, 1)
+  assert.match(textOf(tree), /该会话仍有运行中的工作/)
+  assert.ok(button(tree, '取消'))
+  button(tree, '停止并归档').props.onClick()
+  await flush()
+  tree = instance.rerender()
+  assert.equal(calls.length, 2)
+  assert.deepEqual(plain(calls[1]), ['s-active', { stopActivity: true }])
+  assert.equal(all(tree, (node) => node.textContent?.includes?.('该会话仍有运行中的工作')).length, 0)
+  assert.equal(textOf(tree).includes('该会话仍有运行中的工作'), false)
+  assert.ok(noticesList.some((notice) => notice.text.includes('已归档「Busy Session」')))
+  instance.unmount()
+
+  const readOnly = mount(ui.SessionRow, {
+    t: undefined,
+    session: { id: 's-denied', title: 'Denied' },
+    archived: false,
+    pinned: false,
+    actions,
+    useSessionAccess: () => false
+  }, reactRuntime)
+  const deniedButtons = all(readOnly.tree, (node) => node.type === 'button').map((node) => textOf(node).trim())
+  assert.deepEqual(deniedButtons, ['打开'], 'denied verbs are not offered; opening a visible session remains')
+  readOnly.unmount()
+})
+
+test('SessionRow reports action failures and validates blank renames', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const calls = []
+  const notices = []
+  const actions = {
+    async pinSession() { throw Object.assign(new Error('wrapper'), { rpcError: { message: 'pin denied' } }) },
+    async renameSession(id, title) { calls.push([id, title]) },
+    async markSession() { throw new Error('read service offline') }
+  }
+  const instance = mount(ui.SessionRow, {
+    t: undefined,
+    session: { id: 's-err', title: 'Error Row' },
+    archived: false,
+    pinned: false,
+    status: { running: false, completionUnread: false, completionFailed: false },
+    actions,
+    useSessionAccess: () => true,
+    onNotice: () => {}
+  }, reactRuntime)
+  let tree = instance.rerender()
+  button(tree, '置顶').props.onClick()
+  await flush()
+  tree = instance.rerender()
+  assert.match(textOf(tree), /操作失败：pin denied/)
+  button(tree, '标为未读').props.onClick()
+  await flush()
+  tree = instance.rerender()
+  assert.match(textOf(tree), /操作失败：read service offline/)
+  button(tree, '重命名').props.onClick()
+  tree = instance.rerender()
+  all(tree, (node) => node.type === 'input')[0].props.onChange({ target: { value: '   ' } })
+  tree = instance.rerender()
+  button(tree, '保存').props.onClick()
+  await flush()
+  tree = instance.rerender()
+  assert.match(textOf(tree), /会话标题不能为空。/)
+  assert.equal(calls.length, 0)
+  instance.unmount()
+})
+
+
+test('SessionSearchView exposes all eight scopes, sends chosen filters and renders grouped results', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const payloads = []
+  const opened = []
+  let resolveSearch
+  const actions = {
+    searchSessions(payload) {
+      payloads.push(plain(payload))
+      return new Promise((resolve) => { resolveSearch = resolve })
+    },
+    openSession(id) { opened.push(id); return true }
+  }
+  const workspaces = [
+    { workspaceId: 'ws-a', title: 'Alpha', path: '/alpha', sessionIds: [] },
+    { workspaceId: 'ws-b', title: 'Beta', path: '/beta', sessionIds: [] }
+  ]
+  const instance = mount(ui.SessionSearchView, { t: undefined, actions, workspaces }, reactRuntime)
+  let tree = instance.tree
+  assert.match(textOf(tree), /选择搜索范围，再输入正则表达式/)
+  let scopes = all(tree, (node) => node.type === 'select' && node.props['aria-label'] === '搜索范围')[0]
+  assert.equal(scopes.props.value, 'session_log')
+  assert.deepEqual(plain(all(scopes, (node) => node.type === 'option').map((option) => option.props.value)), plain(ui.UI_SEARCH_SCOPES))
+  assert.deepEqual(plain(ui.UI_SEARCH_SCOPES), ['title', 'context', 'thinking', 'tool_calls', 'user_input', 'context_inject', 'non_user_input', 'session_log'])
+  assert.equal(all(tree, (node) => node.type === 'option').filter((option) => ui.UI_SEARCH_SCOPES.includes(option.props.value)).length, 8)
+  assert.match(textOf(tree), /匹配所有事件类型及其原始数据/)
+
+  // Changing the search scope updates its hint and clears old results.
+  scopes.props.onChange({ target: { value: 'title' } })
+  tree = instance.rerender()
+  scopes = all(tree, (node) => node.type === 'select' && node.props['aria-label'] === '搜索范围')[0]
+  assert.equal(scopes.props.value, 'title')
+  assert.match(textOf(tree), /只匹配会话标题。/)
+  let workspaceSelect = all(tree, (node) => node.type === 'select' && node.props['aria-label'] === '工作区范围')[0]
+  assert.deepEqual(plain(all(workspaceSelect, (node) => node.type === 'option').map((option) => option.props.value)), ['', 'ws-a', 'ws-b'])
+  workspaceSelect.props.onChange({ target: { value: 'ws-b' } })
+  tree = instance.rerender()
+  let checks = all(tree, (node) => node.type === 'input' && node.props.type === 'checkbox')
+  assert.equal(checks.length, 3)
+  checks[0].props.onChange({ target: { checked: true } })
+  checks[1].props.onChange({ target: { checked: true } })
+  checks[2].props.onChange({ target: { checked: true } })
+  tree = instance.rerender()
+  let input = all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0]
+  input.props.onChange({ target: { value: 'TODO|FIXME' } })
+  tree = instance.rerender()
+  assert.equal(button(tree, '搜索').props.disabled, false)
+  all(tree, (node) => node.type === 'form' && node.props.role === 'search')[0].props.onSubmit({ preventDefault() {} })
+  tree = instance.rerender()
+  assert.deepEqual(payloads, [{
+    pattern: 'TODO|FIXME',
+    mode: 'title',
+    case_sensitive: true,
+    include_archived: true,
+    include_subagents: true,
+    limit: ui.UI_SEARCH_LIMIT,
+    workspace_id: 'ws-b'
+  }])
+  assert.equal(button(tree, '搜索中…').props.disabled, true)
+  assert.match(textOf(tree), /搜索中…/)
+
+  resolveSearch({
+    ok: true,
+    total: 3,
+    returned: 2,
+    truncated: true,
+    capped: true,
+    stoppedEarly: true,
+    unreadable: 1,
+    durationMs: 12,
+    sessions: [{
+      sessionId: 'session-x',
+      title: 'Session X',
+      workspace: 'Beta',
+      count: 2,
+      matches: [
+        { seq: 4, type: 'session/title', role: 'assistant', match: 'TODO', snippet: 'TODO fix me' },
+        { type: 'user/message', match: 'FIXME', snippet: 'do FIXME' }
+      ]
+    }]
+  })
+  await flush()
+  tree = instance.rerender()
+  const resultText = textOf(all(tree, (node) => node.props?.['data-su-search-results'] === 'true')[0])
+  assert.match(resultText, /3 条匹配 · 2 条已显示 · 1 个会话 · 12 ms/)
+  assert.match(resultText, /仅显示前 2 条匹配。/)
+  assert.match(resultText, /已达到扫描预算，结果可能不完整。/)
+  assert.match(resultText, /部分会话匹配过多，未收集全部匹配。/)
+  assert.match(resultText, /1 个会话无法读取。/)
+  assert.match(resultText, /Session X/)
+  assert.match(resultText, /Beta/)
+  assert.match(resultText, /session-x/)
+  assert.match(resultText, /2 条/)
+  assert.match(resultText, /#4/)
+  assert.match(resultText, /session\/title/)
+  assert.match(resultText, /assistant/)
+  assert.match(resultText, /TODO fix me/)
+  assert.match(resultText, /do FIXME/)
+  const resultHead = byClass(tree, 'su-ui-result-head')[0]
+  assert.ok(resultHead)
+  resultHead.props.onClick()
+  assert.deepEqual(opened, ['session-x'])
+
+  // Escape clears the query and the result panel.
+  input = all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0]
+  input.props.onKeyDown({ key: 'Escape', preventDefault() {} })
+  tree = instance.rerender()
+  assert.equal(all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0].props.value, '')
+  assert.equal(all(tree, (node) => node.props?.['data-su-search-results'] === 'true').length, 0)
+  assert.match(textOf(tree), /选择搜索范围，再输入正则表达式/)
+  instance.unmount()
+})
+
+test('SessionSearchView validates empty input, reports failures and clears removed workspace selections', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const payloads = []
+  let responses = []
+  const actions = {
+    searchSessions(payload) {
+      payloads.push(plain(payload))
+      return responses.shift()()
+    },
+    openSession() { return false }
+  }
+  const workspacesA = [{ workspaceId: 'ws-a', title: 'Alpha', path: '/alpha', sessionIds: [] }]
+  const workspacesAB = [
+    workspacesA[0],
+    { workspaceId: 'ws-b', title: 'Beta', path: '/beta', sessionIds: [] }
+  ]
+  const instance = mount(ui.SessionSearchView, { t: undefined, actions, workspaces: workspacesAB }, reactRuntime)
+  let tree = instance.tree
+  // Submitting an empty query never calls the Host and explains what is missing.
+  all(tree, (node) => node.type === 'form' && node.props.role === 'search')[0].props.onSubmit({ preventDefault() {} })
+  tree = instance.rerender()
+  assert.equal(payloads.length, 0)
+  assert.match(textOf(tree), /请输入要搜索的正则表达式。/)
+  assert.equal(button(tree, '搜索').props.disabled, true)
+
+  // Invalid regex errors come from the Host and surface verbatim in the alert.
+  let input = all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0]
+  input.props.onChange({ target: { value: '(' } })
+  tree = instance.rerender()
+  responses.push(() => Promise.reject(new Error('Invalid regular expression: Unterminated group')))
+  all(tree, (node) => node.type === 'form' && node.props.role === 'search')[0].props.onSubmit({ preventDefault() {} })
+  await flush()
+  tree = instance.rerender()
+  assert.match(textOf(tree), /搜索失败：Invalid regular expression: Unterminated group/)
+  assert.equal(all(tree, (node) => node.props?.['data-su-search-results'] === 'true').length, 0)
+
+  // Whitespace in the regex is preserved; an empty result shows its empty state and open failure.
+  input = all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0]
+  input.props.onChange({ target: { value: '  a  ' } })
+  tree = instance.rerender()
+  responses.push(() => Promise.resolve({
+    ok: true, total: 1, returned: 1, truncated: false, durationMs: 1,
+    sessions: [{ sessionId: 'session-y', title: 'Y', count: 1, matches: [{ type: 'session/title', match: 'a', snippet: 'a' }] }]
+  }))
+  all(tree, (node) => node.type === 'form' && node.props.role === 'search')[0].props.onSubmit({ preventDefault() {} })
+  await flush()
+  tree = instance.rerender()
+  assert.equal(payloads.at(-1).pattern, '  a  ')
+  byClass(tree, 'su-ui-result-head')[0].props.onClick()
+  tree = instance.rerender()
+  assert.match(textOf(tree), /当前 DSH 无法打开会话。/)
+
+  // Selecting a workspace and rerendering without it drops the stale filter and results.
+  let workspaceSelect = all(tree, (node) => node.type === 'select' && node.props['aria-label'] === '工作区范围')[0]
+  workspaceSelect.props.onChange({ target: { value: 'ws-b' } })
+  tree = instance.rerender()
+  assert.equal(all(tree, (node) => node.props?.['data-su-search-results'] === 'true').length, 0, 'scope edits clear results')
+  input = all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0]
+  input.props.onChange({ target: { value: 'a' } })
+  tree = instance.rerender()
+  responses.push(() => Promise.resolve({ ok: true, total: 0, returned: 0, truncated: false, durationMs: 1, sessions: [] }))
+  all(tree, (node) => node.type === 'form' && node.props.role === 'search')[0].props.onSubmit({ preventDefault() {} })
+  await flush()
+  tree = instance.rerender()
+  assert.match(textOf(tree), /所选搜索范围内没有匹配。/)
+  tree = instance.rerender({ t: undefined, actions, workspaces: workspacesA })
+  workspaceSelect = all(tree, (node) => node.type === 'select' && node.props['aria-label'] === '工作区范围')[0]
+  assert.equal(workspaceSelect.props.value, '')
+  assert.equal(all(tree, (node) => node.props?.['data-su-search-results'] === 'true').length, 0)
+  instance.unmount()
+})
+
+test('SessionSearchView ignores a stale response after the query or scope is edited', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  let resolveFirst
+  const actions = {
+    searchSessions() { return new Promise((resolve) => { resolveFirst = resolve }) },
+    openSession() { return true }
+  }
+  const instance = mount(ui.SessionSearchView, { t: undefined, actions, workspaces: [] }, reactRuntime)
+  let tree = instance.rerender()
+  let input = all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0]
+  input.props.onChange({ target: { value: 'first' } })
+  tree = instance.rerender()
+  all(tree, (node) => node.type === 'form' && node.props.role === 'search')[0].props.onSubmit({ preventDefault() {} })
+  tree = instance.rerender()
+  assert.match(textOf(tree), /搜索中…/)
+  const input2 = all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0]
+  input2.props.onChange({ target: { value: 'second' } })
+  tree = instance.rerender()
+  assert.equal(all(tree, (node) => node.type === 'button').some((node) => textOf(node).trim() === '搜索中…'), false)
+  resolveFirst({ ok: true, total: 1, returned: 1, truncated: false, durationMs: 1, sessions: [{ sessionId: 'stale', title: 'Stale', count: 1, matches: [] }] })
+  await flush()
+  tree = instance.rerender()
+  assert.equal(all(tree, (node) => node.props?.['data-su-search-results'] === 'true').length, 0)
+  assert.equal(textOf(tree).includes('Stale'), false)
+  instance.unmount()
+})
+
+test('panel dictionaries stay complete, placeholder-compatible and every direct ui key exists', async () => {
+  const { ui } = await loadClient()
+  const zhKeys = Object.keys(ui.UI_PANEL_ZH).sort()
+  const enKeys = Object.keys(ui.UI_PANEL_EN).sort()
+  assert.deepEqual(zhKeys, enKeys)
+  const placeholders = (text) => (text.match(/\{\w+\}/g) ?? []).sort()
+  for (const key of zhKeys) {
+    assert.equal(typeof ui.UI_PANEL_ZH[key], 'string')
+    assert.ok(ui.UI_PANEL_ZH[key].length > 0, key + ' has Chinese copy')
+    assert.ok(ui.UI_PANEL_EN[key].length > 0, key + ' has English copy')
+    assert.deepEqual(placeholders(ui.UI_PANEL_ZH[key]), placeholders(ui.UI_PANEL_EN[key]), key + ' placeholder mismatch')
+  }
+  for (const scope of ui.UI_SEARCH_SCOPES) {
+    assert.ok('ui.search.scope.' + scope in ui.UI_PANEL_ZH, 'missing scope label ' + scope)
+    assert.ok('ui.search.scopeHint.' + scope in ui.UI_PANEL_ZH, 'missing scope hint ' + scope)
+  }
+  const source = await readFile(CLIENT_PATH, 'utf8')
+  const referenced = new Set()
+  for (const match of source.matchAll(/t\('(ui\.[A-Za-z0-9.]+)'/g)) {
+    if (!match[1].endsWith('.')) referenced.add(match[1])
+  }
+  for (const key of referenced) {
+    assert.ok(key in ui.UI_PANEL_ZH, 'missing Chinese dictionary key ' + key)
+    assert.ok(key in ui.UI_PANEL_EN, 'missing English dictionary key ' + key)
+  }
+  assert.ok(referenced.has('ui.tab.sessions'))
+  assert.ok(referenced.has('ui.workspaces.newSession'))
+  assert.ok(referenced.has('ui.sessions.stopAndArchive'))
+  assert.ok(referenced.has('ui.search.scopeLabel'))
+  assert.match(ui.UI_PANEL_CSS, /--dsw-alias-state-business-tertiary/)
+  assert.match(ui.UI_PANEL_CSS, /--dsw-focus-ring-color/)
+  assert.match(ui.UI_PANEL_CSS, /--dsw-alias-label-primary/)
+})

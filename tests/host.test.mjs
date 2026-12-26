@@ -4219,3 +4219,111 @@ test('session_compact asks confined callers, enforces workspace scope, and dispa
   assert.equal(remoteCalls[0].args.sessionId, 'abc')
   assert.equal(remoteCalls[0].agent, h.exec.agent)
 })
+
+test('UI search endpoint reuses every session_search scope and enforces the same filters', async () => {
+  const h = harness({ webServer: true, archived: ['session-archived'] })
+  const token = JSON.parse((await callApi(h, '/session-utils/api/token')).payload).token
+  const post = (body, headers = {}) => ({
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-dsh-session-utils': token, ...headers },
+    body: typeof body === 'string' ? body : JSON.stringify(body)
+  })
+  const search = async (body) => {
+    const response = await callApi(h, '/session-utils/api/search', post(body))
+    return { status: response.status, body: JSON.parse(response.payload) }
+  }
+
+  const route = '/session-utils/api/search'
+  let response = await callApi(h, route)
+  assert.equal(response.status, 405)
+  response = await callApi(h, route, { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } })
+  assert.equal(response.status, 403, 'missing page token is rejected')
+  response = await callApi(h, route, post({ pattern: 'x' }, { origin: 'http://evil.example' }))
+  assert.equal(response.status, 403, 'foreign browser origin is rejected')
+  response = await callApi(h, route, post('{broken'))
+  assert.equal(response.status, 400)
+  assert.match(response.payload, /invalid JSON body/)
+  response = await callApi(h, route, post([]))
+  assert.equal(response.status, 400)
+  assert.match(response.payload, /must be a JSON object/)
+  response = await callApi(h, route, post({}))
+  assert.equal(response.status, 400)
+  assert.match(response.payload, /non-empty regular expression/)
+  response = await callApi(h, route, post({ pattern: 'x', mode: 'bogus' }))
+  assert.equal(response.status, 400)
+  assert.match(response.payload, /mode must be one of: title, context, thinking, tool_calls, user_input, context_inject, non_user_input, session_log/)
+  response = await callApi(h, route, post({ pattern: 'x', workspace_id: 42 }))
+  assert.equal(response.status, 400)
+  assert.match(response.payload, /workspace_id must be a string/)
+  response = await callApi(h, route, post({ pattern: '([' }))
+  assert.equal(response.status, 400)
+  assert.match(response.payload, /Invalid regular expression/)
+  response = await callApi(h, route, post({ pattern: 'x', workspace_id: 'ws-missing' }))
+  assert.equal(response.status, 400)
+  assert.match(JSON.parse(response.payload).error, /Workspace "ws-missing" not found/)
+
+  h.addSession('session-ui-scope', {
+    events: [
+      { type: 'session/title', seq: 1, data: { title: 'Endpoint title marker' } },
+      { type: 'user/message', seq: 2, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'endpoint user marker' }] } },
+      { type: 'user/message', seq: 3, data: { source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'endpoint injected marker' }] } },
+      { type: 'user/message', seq: 4, data: { source: { kind: 'agent-message' }, content: [{ type: 'text', text: 'endpoint peer marker' }] } },
+      { type: 'assistant/message', seq: 5, data: { message: { content: [{ type: 'text', text: 'endpoint context marker' }, { type: 'reasoning', text: 'endpoint thinking marker' }] } } },
+      { type: 'tool/call', seq: 6, data: { name: 'endpoint_tool', arguments: '"endpoint calls marker"' } },
+      { type: 'tool/result', seq: 7, data: { content: [{ type: 'text', text: 'endpoint tool result marker' }] } }
+    ]
+  })
+  h.addSession('session-archived', { events: [{ type: 'session/title', seq: 1, data: { title: 'archived endpoint marker' } }] })
+  h.addSession('session-sub-ui', { meta: { origin: 'subagent' }, events: [{ type: 'session/title', seq: 1, data: { title: 'subagent endpoint marker' } }] })
+
+  const scopes = [
+    ['title', 'Endpoint title'],
+    ['context', 'endpoint context marker'],
+    ['context', 'endpoint tool result marker'],
+    ['thinking', 'endpoint thinking marker'],
+    ['tool_calls', 'endpoint_tool'],
+    ['user_input', 'endpoint user marker'],
+    ['context_inject', 'endpoint injected marker'],
+    ['non_user_input', 'endpoint peer marker'],
+    ['session_log', 'endpoint peer marker']
+  ]
+  for (const [mode, pattern] of scopes) {
+    const found = await search({ pattern, mode })
+    assert.equal(found.status, 200, mode + ' returns 200')
+    assert.equal(found.body.ok, true)
+    assert.equal(found.body.mode, mode)
+    assert.ok(found.body.total >= 1, mode + ' finds its marker: ' + JSON.stringify(found.body))
+    assert.ok(found.body.sessions.some((node) => node.sessionId === 'session-ui-scope'), mode + ' attributes the match')
+  }
+  assert.equal((await search({ pattern: 'endpoint user marker', mode: 'context' })).body.total, 0, 'context excludes human messages')
+  assert.equal((await search({ pattern: 'turn/start' })).body.mode, 'session_log', 'omitted mode keeps the tool default')
+
+  const insensitive = await search({ pattern: 'ENDPOINT TITLE', mode: 'title' })
+  assert.equal(insensitive.body.total, 1)
+  const sensitive = await search({ pattern: 'ENDPOINT TITLE', mode: 'title', case_sensitive: true })
+  assert.equal(sensitive.body.total, 0)
+
+  assert.equal((await search({ pattern: 'archived endpoint', mode: 'title' })).body.total, 0)
+  assert.equal((await search({ pattern: 'archived endpoint', mode: 'title', include_archived: true })).body.total, 1)
+  assert.equal((await search({ pattern: 'subagent endpoint', mode: 'title' })).body.total, 0)
+  assert.equal((await search({ pattern: 'subagent endpoint', mode: 'title', include_subagents: true })).body.total, 1)
+
+  h.addSession('session-foreign', {
+    meta: { cwd: OTHER_CWD },
+    events: [{ type: 'session/title', seq: 1, data: { title: 'foreign workspace-filter-hit' } }]
+  })
+  h.workspaces[1].sessionIds.push('session-foreign')
+  assert.equal((await search({ pattern: 'workspace-filter-hit', mode: 'title' })).body.total, 1)
+  const otherOnly = await search({ pattern: 'workspace-filter-hit', mode: 'title', workspace_id: 'ws-other' })
+  assert.equal(otherOnly.body.total, 1)
+  assert.equal(otherOnly.body.sessions[0].sessionId, 'session-foreign')
+  assert.equal((await search({ pattern: 'workspace-filter-hit', mode: 'title', workspace_id: 'ws-demo' })).body.total, 0)
+
+  const bounded = await search({ pattern: 'endpoint', mode: 'session_log', limit: 1 })
+  assert.equal(bounded.status, 200)
+  assert.equal(bounded.body.returned, 1)
+  assert.equal(bounded.body.truncated, true)
+  assert.ok(bounded.body.total > 1)
+
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0, 'manual UI search is read-only and needs no agent approval')
+})

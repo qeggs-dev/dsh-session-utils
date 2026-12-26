@@ -406,6 +406,10 @@ test('SessionUtilsPanel renders three tabs, switches panels and keeps every view
   assert.equal(tabs.length, 3)
   assert.deepEqual(tabs.map(textOf), ['工作区', '会话', '搜索会话'])
   assert.equal(tabs[0].props['aria-selected'], true)
+  assert.equal(byClass(tree, 'su-console-brand').length, 1, 'branded header is rendered')
+  assert.equal(byClass(tree, 'su-console-mark').length, 1)
+  assert.equal(byClass(tree, 'su-console-badge').length, 1)
+  assert.equal(byClass(tree, 'su-console-tab-icon').length, 3, 'every tab carries an icon')
   let panels = all(tree, (node) => node.props?.role === 'tabpanel')
   assert.equal(panels.length, 3)
   assert.deepEqual(panels.map((panel) => panel.props.hidden), [false, true, true])
@@ -1224,4 +1228,7 @@ test('panel dictionaries stay complete, placeholder-compatible and every direct 
   assert.match(ui.UI_PANEL_CSS, /--dsw-alias-state-business-tertiary/)
   assert.match(ui.UI_PANEL_CSS, /--dsw-focus-ring-color/)
   assert.match(ui.UI_PANEL_CSS, /--dsw-alias-label-primary/)
+  for (const selector of ['.su-ui-ws-icon', '.su-ui-session-avatar', '.su-ui-result-leading', '.su-ui-loading', 'prefers-reduced-motion']) {
+    assert.ok(ui.UI_PANEL_CSS.includes(selector), 'modern visual selector present: ' + selector)
+  }
 })

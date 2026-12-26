@@ -2,7 +2,7 @@
 
 插件的 Client half 在左侧栏注册全局面板 **会话工具 / Session Utils**（`sidebar.panellist` id `session-utils`，主视图 `main` key `session-utils`），打开后有 **工作区 / 会话 / 搜索会话** 三个页签。刷新 DSH Web 页面后生效；Host 的 UI 搜索接口随 Host 插件加载。
 
-界面全部使用宿主主题 token、`ctx.locale` 中英文文案和自绘控件，不依赖宿主私有组件。三个页签保持挂载，切换页签不会丢失筛选或搜索结果。每个操作都按当前 Peer 的权限门控；即使按钮被隐藏，Host / DSH Controller 仍会再次校验。
+界面采用现代卡片式布局：品牌图标页头、带矢量图标的胶囊页签、柔和边框与层次阴影、圆角输入与图标块、行悬停与按钮反馈、加载转圈、分组结果卡与空态图标。全部颜色、边框、阴影与状态色来自宿主主题 token，不写死亮暗配色；支持 `prefers-reduced-motion`（关闭过渡与旋转动画）和键盘 `:focus-visible` 聚焦环。中英文文案经 `ctx.locale` 注册，不依赖宿主私有组件。三个页签保持挂载，切换页签不会丢失筛选或搜索结果。每个操作都按当前 Peer 的权限门控；即使按钮被隐藏，Host / DSH Controller 仍会再次校验。
 
 ## 工作区
 

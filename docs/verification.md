@@ -35,12 +35,11 @@
   （`sessionId` 不适用；结果带 `purpose`）。`sessionUtils.operations()` 含 `session_utils_docs`。
 - 提权：完全权限的会话直接写；把某个会话切到 workspace-write / read-only 后，四种写工具
   每次都会先弹一次审批（`approval=never` 时自动拒绝并报「未获批准」）。
-- ToolView：**刷新页面**后工具调用不再显示通用的「工具调用」行，而是各自的中英双语标题与上下文摘要
-  （如 `搜索会话 · /pattern/ · context`）；点击行可展开格式化输入/输出，执行中/失败时状态与颜色正确；
-  `session_search` 也使用本插件视图；控制台没有 `already has an entry` 等 slot 冲突错误。
+- ToolView：**刷新页面**后工具调用不再显示通用的「工具调用」行，而是各自的中英双语标题与本次调用的操作描述（`description`）。例如用目的「查找发布计划相关讨论」调用 `session_search({ pattern: "needle", mode: "context", description: "查找发布计划相关讨论" })`，折叠行应显示 `搜索会话 · 查找发布计划相关讨论`，不出现 `needle`、正则、模式或目标 id；调用 `session_model` / `session_compact` 后也只显示目的，不出现等级变化或压缩计数。
+  点击行可展开格式化输入/输出，原始参数值、消息正文、结果字段只在该处可见；执行中/失败时状态与颜色正确，失败行保留目的描述（错误色）而不是把首条错误当摘要，展开输出仍含完整错误；缺少描述的调用显示「未提供操作描述」。`session_search` 也使用本插件视图；控制台没有 `already has an entry` 等 slot 冲突错误。
 - Client：**刷新页面**后，`conversation.input.left` 的 occupants 里应出现 `session-utils-id-copy`；
   点击它应把当前 Session ID 写入剪贴板并显示「已复制」（悬停可见完整 id）。
 - 事件驱动工具栏：打开 DevTools 的 Network 后，当前会话只建立一条 `/session-utils/api/events?session=...` 长连接，**没有**每 1.2 秒重复的 `pause/state` / `wait/state` 请求；暂停/恢复、工具执行/结束与等待出现/取消都会在界面上随 SSE `state` 事件即时更新；切换或关闭会话后旧连接被关闭（无残留心跳）。
 - 模型设置：`session_reasoning_effort` 已不再出现在工具列表，改由 `session_model` 承担。`session_model({ session_id: "local:self" })` 只读返回当前 `provider` / `model`、`currentEffort`、来源及完整 `supported` 列表且不写日志、不审批；传模型枚举内的另一个 `reasoning_effort` 后返回 `changed: true`，再次读取为新值；传非法值或不可用模型报错且不改状态；传 `reasoning_effort: null` 可清除显式覆盖并回到模型默认。对一次性测试会话切换 provider/model 时，未显式给 effort 应回到新模型默认；其它会话/子代理/冷会话同样可设置，且不改变全局默认。展开后的输入/输出保持 JSON 内容。
-- 模型设置 ToolView：设置调用的行摘要在完成后显示实际变化，如 `high → max`、`deepseek-flash → deepseek-pro` 或 `other-provider/pro`；同值设置为 `high → high`，清除为「默认」；运行中按参数显示 `→ max`；只读调用显示「读取当前设置」。
-- 上下文压缩：在挂载 `compaction` 的 Host 上刷新后工具列表出现 `session_compact`。对一个有足够历史的一次性空闲测试会话调用 `session_compact({ session_id })`，应返回 `compacted: true` 与 `compactionId`、起止/summary 序号、`shadowedCount`/`shadowedTokenCount`，且目标日志新增 `compaction/*` 与摘要消息；历史不足时返回 `compacted: false`。运行中的非自己目标先等待空闲再开始，自己活跃 turn 中调用被拒绝；忙碌/取消等失败给出可读错误。在卸载 `compaction` 的部署里该工具不出现。ToolView 完成后显示 `压缩 N 条 · ~T tokens` 或「无需压缩」。
+- 模型设置 ToolView：无论读取还是设置、运行中还是已结算，折叠摘要都只显示本次调用的 `description`（目的描述）；不得把目标会话、provider/model、`high → max` 或「默认」等内容拼进摘要。展开输入/输出仍能查看这些值。
+- 上下文压缩：在挂载 `compaction` 的 Host 上刷新后工具列表出现 `session_compact`。对一个有足够历史的一次性空闲测试会话调用 `session_compact({ session_id })`，应返回 `compacted: true` 与 `compactionId`、起止/summary 序号、`shadowedCount`/`shadowedTokenCount`，且目标日志新增 `compaction/*` 与摘要消息；历史不足时返回 `compacted: false`。运行中的非自己目标先等待空闲再开始，自己活跃 turn 中调用被拒绝；忙碌/取消等失败给出可读错误。在卸载 `compaction` 的部署里该工具不出现。ToolView 折叠摘要只显示调用时的 `description`，不显示 `压缩 N 条 · ~T tokens`、「无需压缩」、序号或其他结果内容；这些内容只在展开输出中查看。

@@ -399,33 +399,7 @@ window.__ModuleLoader__.load({
       'tv.title.workspace_team_task_archive': '归档任务',
       'tv.title.session_approval_pass': '处理跨会话审批',
       'tv.title.session_utils_docs': 'Session Utils 概念',
-      'tv.allWorkspaces': '所有工作区',
-      'tv.movedToEnd': '末尾',
-      'tv.allSessions': '全部会话',
-      'tv.runningOnly': '仅运行中的会话',
-      'tv.withSubagents': '含子代理',
-      'tv.allWaits': '所有等待',
-      'tv.includeArchived': '含已归档',
-      'tv.newSession': '新会话',
-      'tv.under': '父级',
-      'tv.updateMetadata': '更新会话信息',
-      'tv.readModel': '读取当前设置',
-      'tv.defaultSetting': '默认',
-      'tv.compacted': '压缩 {count} 条 · ~{tokens} tokens',
-      'tv.nothingToCompact': '无需压缩',
-      'tv.stopActivity': '同时停止活动',
-      'tv.pin': '置顶',
-      'tv.unpin': '取消置顶',
-      'tv.currentSession': '当前会话',
-      'tv.taskBoard': '工作区任务板',
-      'tv.allow': '允许',
-      'tv.reject': '拒绝',
-      'tv.query': '仅查询',
-      'tv.conceptGuide': '概念说明与技能索引',
-      'tv.continue': '继续',
-      'tv.acquiesce': '接受当前状态',
-      'tv.interrupt': '立即插话',
-      'tv.overwrite': '覆盖',
+      'tv.noDescription': '未提供操作描述',
       'tv.inspect': '检查',
       'tv.input': '输入',
       'tv.output': '输出',
@@ -480,33 +454,7 @@ window.__ModuleLoader__.load({
       'tv.title.workspace_team_task_archive': 'Archive task',
       'tv.title.session_approval_pass': 'Answer cross-session approval',
       'tv.title.session_utils_docs': 'Session Utils concepts',
-      'tv.allWorkspaces': 'all workspaces',
-      'tv.movedToEnd': 'end',
-      'tv.allSessions': 'all sessions',
-      'tv.runningOnly': 'running sessions only',
-      'tv.withSubagents': 'with subagents',
-      'tv.allWaits': 'all waits',
-      'tv.includeArchived': 'including archived',
-      'tv.newSession': 'new session',
-      'tv.under': 'under',
-      'tv.updateMetadata': 'update session info',
-      'tv.readModel': 'read current settings',
-      'tv.defaultSetting': 'default',
-      'tv.compacted': 'compacted {count} items · ~{tokens} tokens',
-      'tv.nothingToCompact': 'nothing to compact',
-      'tv.stopActivity': 'stop activity',
-      'tv.pin': 'pin',
-      'tv.unpin': 'unpin',
-      'tv.currentSession': 'current session',
-      'tv.taskBoard': 'workspace task board',
-      'tv.allow': 'allow',
-      'tv.reject': 'reject',
-      'tv.query': 'query only',
-      'tv.conceptGuide': 'concept guide and skill index',
-      'tv.continue': 'continue',
-      'tv.acquiesce': 'acquiesce',
-      'tv.interrupt': 'interrupt',
-      'tv.overwrite': 'overwrite',
+      'tv.noDescription': 'no description provided',
       'tv.inspect': 'Inspect',
       'tv.input': 'Input',
       'tv.output': 'Output',
@@ -2179,6 +2127,7 @@ window.__ModuleLoader__.load({
     /* ------------------------------------------------------------------ */
 
     const TOOLVIEW_MAX_PREVIEW = 24000
+    const TOOLVIEW_PURPOSE_MAX = 500
 
     /** Read a string field from the streaming PartialArguments view without throwing. */
     function toolviewArgText(args, key) {
@@ -2193,353 +2142,67 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Read a JSON field from the streaming PartialArguments view without throwing. */
-    function toolviewArgValue(args, key) {
-      if (!args || typeof args.value !== 'function') return undefined
-      try {
-        return args.value(key)
-      } catch {
-        return undefined
-      }
-    }
-
     function toolviewShort(value, max) {
       const text = String(value ?? '').replace(/\s+/g, ' ').trim()
       const limit = max ?? 64
       return text.length > limit ? text.slice(0, limit - 1) + '…' : text
     }
 
-    function toolviewJoin() {
-      const parts = []
-      for (let index = 0; index < arguments.length; index += 1) {
-        const part = arguments[index]
-        if (part !== undefined && part !== null && part !== '') parts.push(String(part))
-      }
-      return parts.join(' · ')
-    }
-
-    function toolviewRef(args) {
-      return toolviewArgText(args, 'session_id') || 'local:self'
+    /** The folded row shows the caller's purpose, collapsed to one line. */
+    function toolviewPurpose(args) {
+      const purpose = toolviewArgText(args, 'description')
+      return purpose ? toolviewShort(purpose, TOOLVIEW_PURPOSE_MAX) : ''
     }
 
     /**
-     * One entry per registered model tool. Summaries favour the call's own
-     * concrete arguments over repeating the title.
+     * Icons and titles for every registered model tool. The one-line ToolView
+     * summary is the call's own purpose (required `description`), resolved in
+     * toolviewModel: argument values and result fields are operation content
+     * and belong only in the expandable input/output inspector.
      */
     const TOOLVIEW_SPECS = {
-      workspace_list: {
-        icon: 'IconWorkspaceTreeOutlineRegular',
-        summary(args, t) { return t('tv.allWorkspaces') }
-      },
-      workspace_create: {
-        icon: 'IconProjectAddOutlineRegular',
-        summary(args) {
-          return toolviewJoin(
-            toolviewShort(toolviewArgText(args, 'path'), 56),
-            toolviewShort(toolviewArgText(args, 'title'), 36)
-          )
-        }
-      },
-      workspace_rename: {
-        icon: 'IconEditOutlineRegular',
-        summary(args) {
-          return toolviewJoin(
-            toolviewShort(toolviewArgText(args, 'workspace_id'), 28),
-            toolviewArgText(args, 'title') ? '→ ' + toolviewShort(toolviewArgText(args, 'title'), 40) : undefined
-          )
-        }
-      },
-      workspace_delete: {
-        icon: 'IconTrashOutlineRegular',
-        summary(args) { return toolviewShort(toolviewArgText(args, 'workspace_id'), 48) }
-      },
-      workspace_move: {
-        icon: 'IconChevronsUpDownOutlineRegular',
-        summary(args, t) {
-          return toolviewJoin(
-            toolviewShort(toolviewArgText(args, 'workspace_id'), 28),
-            '→ ' + toolviewShort(toolviewArgText(args, 'before_workspace_id') || t('tv.movedToEnd'), 32)
-          )
-        }
-      },
-      session_mark: {
-        icon: 'IconMailReadOutlineRegular',
-        summary(args) {
-          return toolviewJoin(toolviewRef(args), toolviewArgText(args, 'action'))
-        }
-      },
-      session_info: {
-        icon: 'IconInfoOutlineRegular',
-        summary(args) { return toolviewShort(toolviewRef(args), 56) }
-      },
-      session_list: {
-        icon: 'IconFlatListOutlineRegular',
-        summary(args, t) {
-          const active = toolviewArgValue(args, 'active')
-          return toolviewJoin(
-            active === true ? t('tv.runningOnly') : t('tv.allSessions'),
-            toolviewArgValue(args, 'include_subagents') === true ? t('tv.withSubagents') : undefined
-          )
-        }
-      },
-      session_active: {
-        icon: 'IconGaugeOutlineRegular',
-        summary(args, t) { return t('tv.runningOnly') }
-      },
-      session_stop: {
-        icon: 'IconStopFillRegular',
-        summary(args) { return toolviewShort(toolviewRef(args), 56) }
-      },
-      session_cancel: {
-        icon: 'IconCloseOutlineRegular',
-        summary(args) { return toolviewShort(toolviewRef(args), 56) }
-      },
-      session_acquiesce_and_continue: {
-        icon: 'IconPlayOutlineRegular',
-        summary(args, t) {
-          const mode = toolviewArgText(args, 'mode')
-          const label = mode === 'continue' ? t('tv.continue') : mode === 'acquiesce' ? t('tv.acquiesce') : mode
-          return toolviewJoin(toolviewShort(toolviewRef(args), 32), label)
-        }
-      },
-      session_jump_wait: {
-        icon: 'IconChevronRightOutlineRegular',
-        summary(args, t) {
-          return toolviewJoin(toolviewShort(toolviewRef(args), 32), toolviewArgText(args, 'kind') || t('tv.allWaits'))
-        }
-      },
-      session_last_step: {
-        icon: 'IconClockOutlineRegular',
-        summary(args) { return toolviewShort(toolviewRef(args), 56) }
-      },
-      session_total_usage: {
-        icon: 'IconDataOutlineRegular',
-        summary(args) { return toolviewShort(toolviewRef(args), 56) }
-      },
-      session_subagent_list: {
-        icon: 'IconAgentsOutlineRegular',
-        summary(args, t) {
-          return toolviewJoin(
-            toolviewShort(toolviewRef(args), 32),
-            toolviewArgValue(args, 'include_archived') === true ? t('tv.includeArchived') : undefined
-          )
-        }
-      },
-      session_search: {
-        icon: 'IconSearchOutlineRegular',
-        summary(args) {
-          const pattern = toolviewArgText(args, 'pattern')
-          return toolviewJoin(
-            pattern ? '/' + toolviewShort(pattern, 48) + '/' : undefined,
-            toolviewArgText(args, 'mode'),
-            toolviewArgValue(args, 'case_sensitive') === true ? 'Aa' : undefined,
-            toolviewArgText(args, 'workspace_id') ? toolviewShort(toolviewArgText(args, 'workspace_id'), 32) : undefined
-          )
-        }
-      },
-      session_exists: {
-        icon: 'IconQuestionOutlineRegular',
-        summary(args) { return toolviewShort(toolviewRef(args), 56) }
-      },
-      session_create: {
-        icon: 'IconNewChatOutlineRegular',
-        summary(args, t) {
-          const parent = toolviewArgText(args, 'parent_session_id')
-          const title = toolviewArgText(args, 'title')
-          const text = toolviewArgText(args, 'text')
-          const label = title || (text ? toolviewShort(text, 44) : undefined) || toolviewArgText(args, 'model')
-          if (parent) return toolviewJoin(label, t('tv.under'), toolviewShort(parent, 28))
-          return label || t('tv.newSession')
-        }
-      },
-      session_set_info: {
-        icon: 'IconEditOutlineRegular',
-        summary(args, t) {
-          const fields = ['title', 'model', 'reasoning_effort', 'agent_preset']
-            .filter((key) => toolviewArgValue(args, key) !== undefined)
-          return toolviewJoin(
-            toolviewShort(toolviewRef(args), 32),
-            fields.length > 0 ? fields.join(', ') : t('tv.updateMetadata')
-          )
-        }
-      },
-      session_model: {
-        icon: 'IconSlidersTwoOutlineRegular',
-        summary(args, t, block) {
-          const target = toolviewShort(toolviewRef(args), 32)
-          const provider = toolviewArgText(args, 'provider')
-          const model = toolviewArgText(args, 'model')
-          const effortValue = toolviewArgValue(args, 'reasoning_effort')
-          const effort = toolviewArgText(args, 'reasoning_effort')
-          const hasEffort = effortValue !== undefined
-          if (!provider && !model && !hasEffort) return toolviewJoin(target, t('tv.readModel'))
-          const routeText = provider && model ? provider + '/' + model : provider ? 'provider=' + provider : model ? 'model=' + model : undefined
-          const effortText = hasEffort ? '→ ' + (effort ? toolviewShort(effort, 24) : t('tv.defaultSetting')) : undefined
-          const running = toolviewJoin(target, routeText ? toolviewShort(routeText, 52) : undefined, effortText)
-          const result = toolviewResultObject(block)
-          if (!result || result.ok !== true || result.action !== 'set') return running
-          const parts = []
-          const previousProvider = typeof result.previousProvider === 'string' ? result.previousProvider : ''
-          const previousModel = typeof result.previousModel === 'string' ? result.previousModel : ''
-          if (previousProvider && previousModel && typeof result.provider === 'string' && typeof result.model === 'string' &&
-              (previousProvider !== result.provider || previousModel !== result.model)) {
-            parts.push(toolviewShort(previousProvider + '/' + previousModel, 44) + ' → ' + toolviewShort(result.provider + '/' + result.model, 44))
-          }
-          if (hasEffort) {
-            const previousEffort = typeof result.previousEffort === 'string' && result.previousEffort.trim() !== ''
-              ? result.previousEffort.trim() : t('tv.defaultSetting')
-            const nextEffort = effort ? effort : t('tv.defaultSetting')
-            parts.push(toolviewShort(previousEffort, 24) + ' → ' + toolviewShort(nextEffort, 24))
-          }
-          return parts.length === 0 ? running : toolviewJoin(target, ...parts)
-        }
-      },
-      session_compact: {
-        icon: 'IconChevronsUpDownOutlineRegular',
-        summary(args, t, block) {
-          const target = toolviewShort(toolviewRef(args), 32)
-          const result = toolviewResultObject(block)
-          if (result && result.ok === true && result.compacted === false) return toolviewJoin(target, t('tv.nothingToCompact'))
-          if (result && result.ok === true && result.compacted === true &&
-              typeof result.shadowedCount === 'number' && typeof result.shadowedTokenCount === 'number') {
-            return toolviewJoin(target, t('tv.compacted', { count: result.shadowedCount, tokens: result.shadowedTokenCount }))
-          }
-          return target
-        }
-      },
-      session_send: {
-        icon: 'IconSendOutlineRegular',
-        summary(args, t) {
-          const text = toolviewArgText(args, 'text')
-          return toolviewJoin(
-            toolviewShort(toolviewRef(args), 32),
-            text ? '“' + toolviewShort(text, 44) + '”' : undefined,
-            toolviewArgValue(args, 'interrupt') === true ? t('tv.interrupt') : toolviewArgText(args, 'delivery')
-          )
-        }
-      },
-      session_wait: {
-        icon: 'IconAlarmClockOutlineRegular',
-        summary(args) {
-          const timeout = toolviewArgValue(args, 'timeout_ms')
-          return toolviewJoin(
-            toolviewShort(toolviewRef(args), 36),
-            timeout !== undefined ? String(timeout) + ' ms' : undefined
-          )
-        }
-      },
-      session_cancel_sleep: {
-        icon: 'IconAlarmClockOutlineRegular',
-        summary(args) { return toolviewShort(toolviewRef(args), 56) }
-      },
-      session_cancel_wait: {
-        icon: 'IconStopFillRegular',
-        summary(args) {
-          return toolviewJoin(toolviewShort(toolviewRef(args), 36), toolviewArgText(args, 'kind'))
-        }
-      },
-      session_archive: {
-        icon: 'IconArchiveOutlineRegular',
-        summary(args, t) {
-          return toolviewJoin(
-            toolviewShort(toolviewRef(args), 36),
-            toolviewArgValue(args, 'stop_activity') === true ? t('tv.stopActivity') : undefined
-          )
-        }
-      },
-      session_unarchive: {
-        icon: 'IconUnarchiveOutlineRegular',
-        summary(args) { return toolviewShort(toolviewRef(args), 56) }
-      },
-      session_pin: {
-        icon: 'IconPinOutlineRegular',
-        summary(args, t) {
-          const action = toolviewArgText(args, 'action')
-          const label = action === 'pin' ? t('tv.pin') : action === 'unpin' ? t('tv.unpin') : action
-          return toolviewJoin(toolviewShort(toolviewRef(args), 36), label)
-        }
-      },
-      workspace_archive_sessions: {
-        icon: 'IconArchiveOutlineRegular',
-        summary(args) { return toolviewShort(toolviewArgText(args, 'workspace_id'), 56) }
-      },
-      session_fork: {
-        icon: 'IconBranchOutlineRegular',
-        summary(args, t) {
-          const source = toolviewArgText(args, 'session_id') ? toolviewShort(toolviewArgText(args, 'session_id'), 36) : t('tv.currentSession')
-          const at = toolviewArgValue(args, 'at_seq')
-          return toolviewJoin(source, at !== undefined ? '#' + String(at) : undefined)
-        }
-      },
-      session_move: {
-        icon: 'IconWorkspaceTreeOutlineRegular',
-        summary(args) {
-          return toolviewJoin(
-            toolviewShort(toolviewRef(args), 28),
-            '→ ' + toolviewShort(toolviewArgText(args, 'workspace_id') || toolviewArgText(args, 'workspace'), 36)
-          )
-        }
-      },
-      session_access: {
-        icon: 'IconShieldOutlineRegular',
-        summary(args) {
-          return toolviewJoin(toolviewShort(toolviewRef(args), 32), toolviewArgText(args, 'permission'))
-        }
-      },
-      session_export: {
-        icon: 'IconDownloadOutlineRegular',
-        summary(args, t) {
-          return toolviewJoin(
-            toolviewShort(toolviewRef(args), 28),
-            toolviewArgText(args, 'path') ? '→ ' + toolviewShort(toolviewArgText(args, 'path'), 44) : undefined,
-            toolviewArgValue(args, 'overwrite') === true ? t('tv.overwrite') : undefined
-          )
-        }
-      },
-      session_import: {
-        icon: 'IconUploadOutlineRegular',
-        summary(args) {
-          const target = toolviewArgText(args, 'workspace') || toolviewArgText(args, 'workspace_id')
-          return toolviewJoin(
-            toolviewShort(toolviewArgText(args, 'path'), 52),
-            target ? '→ ' + toolviewShort(target, 32) : undefined
-          )
-        }
-      },
-      workspace_team_task_create: {
-        icon: 'IconListPenOutlineRegular',
-        summary(args) { return toolviewShort(toolviewArgText(args, 'subject'), 56) }
-      },
-      workspace_team_task_get: {
-        icon: 'IconInfoOutlineRegular',
-        summary(args) { return toolviewShort(toolviewArgText(args, 'task_id'), 56) }
-      },
-      workspace_team_task_list: {
-        icon: 'IconChecklistOutlineRegular',
-        summary(args, t) { return t('tv.taskBoard') }
-      },
-      workspace_team_task_update: {
-        icon: 'IconListPenOutlineRegular',
-        summary(args) {
-          return toolviewJoin(toolviewShort(toolviewArgText(args, 'task_id'), 32), toolviewArgText(args, 'action'))
-        }
-      },
-      workspace_team_task_archive: {
-        icon: 'IconArchiveOutlineRegular',
-        summary(args) { return toolviewShort(toolviewArgText(args, 'task_id'), 56) }
-      },
-      session_approval_pass: {
-        icon: 'IconShieldOutlineRegular',
-        summary(args, t) {
-          const allow = toolviewArgValue(args, 'allow')
-          const label = allow === true ? t('tv.allow') : allow === false ? t('tv.reject') : t('tv.query')
-          return toolviewJoin(toolviewShort(toolviewRef(args), 36), label)
-        }
-      },
-      session_utils_docs: {
-        icon: 'IconSkillOutlineRegular',
-        summary(args, t) { return t('tv.conceptGuide') }
-      }
+      workspace_list: { icon: 'IconWorkspaceTreeOutlineRegular' },
+      workspace_create: { icon: 'IconProjectAddOutlineRegular' },
+      workspace_rename: { icon: 'IconEditOutlineRegular' },
+      workspace_delete: { icon: 'IconTrashOutlineRegular' },
+      workspace_move: { icon: 'IconChevronsUpDownOutlineRegular' },
+      session_mark: { icon: 'IconMailReadOutlineRegular' },
+      session_info: { icon: 'IconInfoOutlineRegular' },
+      session_list: { icon: 'IconFlatListOutlineRegular' },
+      session_active: { icon: 'IconGaugeOutlineRegular' },
+      session_stop: { icon: 'IconStopFillRegular' },
+      session_cancel: { icon: 'IconCloseOutlineRegular' },
+      session_acquiesce_and_continue: { icon: 'IconPlayOutlineRegular' },
+      session_jump_wait: { icon: 'IconChevronRightOutlineRegular' },
+      session_last_step: { icon: 'IconClockOutlineRegular' },
+      session_total_usage: { icon: 'IconDataOutlineRegular' },
+      session_subagent_list: { icon: 'IconAgentsOutlineRegular' },
+      session_search: { icon: 'IconSearchOutlineRegular' },
+      session_exists: { icon: 'IconQuestionOutlineRegular' },
+      session_create: { icon: 'IconNewChatOutlineRegular' },
+      session_set_info: { icon: 'IconEditOutlineRegular' },
+      session_model: { icon: 'IconSlidersTwoOutlineRegular' },
+      session_compact: { icon: 'IconChevronsUpDownOutlineRegular' },
+      session_send: { icon: 'IconSendOutlineRegular' },
+      session_wait: { icon: 'IconAlarmClockOutlineRegular' },
+      session_cancel_sleep: { icon: 'IconAlarmClockOutlineRegular' },
+      session_cancel_wait: { icon: 'IconStopFillRegular' },
+      session_archive: { icon: 'IconArchiveOutlineRegular' },
+      session_unarchive: { icon: 'IconUnarchiveOutlineRegular' },
+      session_pin: { icon: 'IconPinOutlineRegular' },
+      workspace_archive_sessions: { icon: 'IconArchiveOutlineRegular' },
+      session_fork: { icon: 'IconBranchOutlineRegular' },
+      session_move: { icon: 'IconWorkspaceTreeOutlineRegular' },
+      session_access: { icon: 'IconShieldOutlineRegular' },
+      session_export: { icon: 'IconDownloadOutlineRegular' },
+      session_import: { icon: 'IconUploadOutlineRegular' },
+      workspace_team_task_create: { icon: 'IconListPenOutlineRegular' },
+      workspace_team_task_get: { icon: 'IconInfoOutlineRegular' },
+      workspace_team_task_list: { icon: 'IconChecklistOutlineRegular' },
+      workspace_team_task_update: { icon: 'IconListPenOutlineRegular' },
+      workspace_team_task_archive: { icon: 'IconArchiveOutlineRegular' },
+      session_approval_pass: { icon: 'IconShieldOutlineRegular' },
+      session_utils_docs: { icon: 'IconSkillOutlineRegular' }
     }
 
     const TOOLVIEW_NAMES = Object.keys(TOOLVIEW_SPECS)
@@ -2606,19 +2269,6 @@ window.__ModuleLoader__.load({
       return text.length > 0 ? text : null
     }
 
-    /** Parse a settled result as a plain object so summaries can use its fields. */
-    function toolviewResultObject(block) {
-      if (!toolviewIsResult(block)) return null
-      const raw = toolviewRawOutput(block)
-      if (typeof raw !== 'string') return null
-      try {
-        const parsed = JSON.parse(raw)
-        return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
-      } catch {
-        return null
-      }
-    }
-
     function toolviewPretty(raw) {
       if (typeof raw !== 'string') return ''
       try {
@@ -2628,12 +2278,6 @@ window.__ModuleLoader__.load({
       } catch {
         return raw
       }
-    }
-
-    function toolviewFirstLine(text) {
-      if (typeof text !== 'string') return null
-      const line = text.split(/\r?\n/).map((part) => part.trim()).find((part) => part !== '')
-      return line ? toolviewShort(line, 120) : null
     }
 
     function toolviewCap(text, t) {
@@ -2646,18 +2290,13 @@ window.__ModuleLoader__.load({
     function toolviewModel(block, spec, t) {
       const tr = typeof t === 'function' ? t : fallbackTranslate
       const state = toolviewState(block)
-      let summary = ''
-      try {
-        summary = spec && typeof spec.summary === 'function' ? spec.summary(block && block.args, tr, block) || '' : ''
-      } catch {
-        summary = ''
-      }
       const rawArgs = toolviewRawArgs(block)
       const rawOutput = toolviewRawOutput(block)
-      const firstError = state === 'error' ? toolviewFirstLine(rawOutput) : null
       const toolName = (spec && spec.name) || (block && block.name) || ''
-      let summaryText = firstError || String(summary).trim()
-      if (summaryText === '') summaryText = state === 'preparing' ? tr('tv.preparing') : tr('tv.title.' + toolName)
+      const purpose = toolviewPurpose(block && block.args)
+      const summaryText = purpose !== ''
+        ? purpose
+        : state === 'preparing' ? tr('tv.preparing') : tr('tv.noDescription')
       const statusKey = state === 'preparing' ? 'tv.statusPreparing'
         : state === 'running' ? 'tv.statusRunning'
           : state === 'error' ? 'tv.statusError'
@@ -2929,6 +2568,7 @@ window.__ModuleLoader__.load({
         TOOLVIEW_ZH,
         TOOLVIEW_EN,
         TOOLVIEW_MAX_PREVIEW,
+        TOOLVIEW_PURPOSE_MAX,
         primitiveComponent,
         toolviewModel,
         toolviewState,
@@ -2936,10 +2576,9 @@ window.__ModuleLoader__.load({
         toolviewRawArgs,
         toolviewRawOutput,
         toolviewPretty,
-        toolviewFirstLine,
         toolviewCap,
-        toolviewArgText,
-        toolviewArgValue
+        toolviewPurpose,
+        toolviewArgText
       }
     })
     Object.defineProperty(plugin, '__sessionUtilsLiveTest', {

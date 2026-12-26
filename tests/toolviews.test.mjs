@@ -153,126 +153,105 @@ test('every tool has zh/en titles, an icon name, and a renderable model in every
   }
 })
 
-test('summaries use each call\'s concrete arguments', async () => {
+test('every tool summary is the call description, never argument or result content', async () => {
   const plugin = await loadClientPlugin()
   const api = plugin.__sessionUtilsToolviewTest
   const tZh = (key) => api.TOOLVIEW_ZH[key] ?? key
-  const summarize = (name, fields) => api.toolviewModel(startBlock(name, fields), api.TOOLVIEW_SPECS[name], tZh).summaryText
-
-  const cases = [
-    ['session_info', { session_id: 'session-alpha' }, ['session-alpha']],
-    ['session_search', { pattern: 'needle', mode: 'context', case_sensitive: true }, ['/needle/', 'context', 'Aa']],
-    ['session_move', { session_id: 'session-src', workspace: 'repo-beta' }, ['session-src', '→', 'repo-beta']],
-    ['workspace_move', { workspace_id: 'workspace-a', before_workspace_id: 'workspace-b' }, ['workspace-a', '→', 'workspace-b']],
-    ['session_pin', { session_id: 'session-pin', action: 'unpin' }, ['session-pin', api.TOOLVIEW_ZH['tv.unpin']]],
-    ['session_acquiesce_and_continue', { session_id: 'session-task', mode: 'acquiesce' }, ['session-task', api.TOOLVIEW_ZH['tv.acquiesce']]],
-    ['session_send', { session_id: 'session-chat', text: 'hello\nworld', interrupt: true }, ['session-chat', 'hello world', api.TOOLVIEW_ZH['tv.interrupt']]],
-    ['session_model', { session_id: 'session-target', reasoning_effort: 'max' }, ['session-target', '→', 'max']],
-    ['session_model', { session_id: 'session-target' }, ['session-target', api.TOOLVIEW_ZH['tv.readModel']]],
-    ['session_model', { session_id: 'session-target', provider: 'other-provider', model: 'pro', reasoning_effort: null }, ['session-target', 'other-provider/pro', '→', api.TOOLVIEW_ZH['tv.defaultSetting']]],
-    ['session_compact', { session_id: 'session-target' }, ['session-target']],
-    ['session_approval_pass', { session_id: 'session-approval', allow: false }, ['session-approval', api.TOOLVIEW_ZH['tv.reject']]],
-    ['session_create', { parent_session_id: 'session-parent', title: 'Explore' }, ['Explore', api.TOOLVIEW_ZH['tv.under'], 'session-parent']],
-    ['session_export', { session_id: 'session-export', path: 'archive.zip', overwrite: true }, ['session-export', 'archive.zip', api.TOOLVIEW_ZH['tv.overwrite']]],
-    ['workspace_team_task_update', { task_id: 'task-7', action: 'complete' }, ['task-7', 'complete']],
-    ['session_list', { active: true, include_subagents: true }, [api.TOOLVIEW_ZH['tv.runningOnly'], api.TOOLVIEW_ZH['tv.withSubagents']]]
-  ]
-  for (const [name, fields, fragments] of cases) {
-    const summary = summarize(name, fields)
-    for (const fragment of fragments) assert.ok(summary.includes(fragment), name + ' summary lacks ' + fragment + ': ' + summary)
-    assert.equal(summary.includes('undefined'), false, name + ' summary must not print undefined')
-    assert.equal(summary.includes('\n'), false, name + ' collapsed summary stays on one line')
+  const fields = {
+    description: '  Inspect the target   without exposing its contents\n',
+    session_id: 'private-session-id',
+    workspace_id: 'private-workspace-id',
+    title: 'private title',
+    path: 'private/path',
+    text: 'private message body',
+    pattern: 'private-regex',
+    provider: 'private-provider',
+    model: 'private-model',
+    reasoning_effort: 'max',
+    action: 'private-action',
+    permission: 'private-permission'
   }
-  assert.match(summarize('session_search', { pattern: 'x'.repeat(80) }), /…/)
+  const expected = 'Inspect the target without exposing its contents'
+  const leaks = ['private-session-id', 'private-workspace-id', 'private title', 'private/path', 'private message body', 'private-regex', 'private-provider', 'private-model', 'private-action', 'private-permission']
+
+  for (const name of api.TOOLVIEW_NAMES) {
+    const spec = api.TOOLVIEW_SPECS[name]
+    const started = api.toolviewModel(startBlock(name, fields), spec, tZh)
+    assert.equal(started.summaryText, expected, name + ' running summary')
+    assert.equal(started.summaryText.includes('\n'), false, name + ' stays on one line')
+    for (const leak of leaks) assert.equal(started.summaryText.includes(leak), false, name + ' leaked argument content: ' + leak)
+
+    const settled = api.toolviewModel(resultBlock(name, fields, { ok: true, changed: true, content: 'private-result-body', shadowedCount: 7, shadowedTokenCount: 321 }), spec, tZh)
+    assert.equal(settled.summaryText, expected, name + ' settled summary')
+    assert.equal(settled.summaryText.includes('private-result-body'), false, name + ' leaked result content')
+    assert.equal(settled.summaryText.includes('321'), false, name + ' leaked a result number')
+    assert.ok(settled.inputText.includes('private message body'), name + ' still offers raw input in the expandable inspector')
+    assert.ok(settled.outputText.includes('private-result-body'), name + ' still offers raw output in the expandable inspector')
+  }
 })
 
-test('session_model summarizes effort and route changes before and after settlement', async () => {
+test('session_model and session_compact keep their purpose after settled values arrive', async () => {
   const plugin = await loadClientPlugin()
   const api = plugin.__sessionUtilsToolviewTest
-  const tZh = (key, params) => {
-    const value = api.TOOLVIEW_ZH[key] ?? key
-    return params === undefined ? value : value.replace(/\{(\w+)\}/g, (match, name) => String(params[name] ?? match))
+  const tZh = (key) => api.TOOLVIEW_ZH[key] ?? key
+  const modelFields = { session_id: 'session-target', provider: 'other-provider', model: 'pro', reasoning_effort: 'max', description: 'Tune the target conversation for deeper reasoning' }
+  const modelOutput = {
+    ok: true, action: 'set', sessionId: 'session-target', provider: 'other-provider', model: 'pro',
+    previousProvider: 'deepseek-official', previousModel: 'deepseek-flash', currentEffort: 'max', previousEffort: 'low', changed: true
   }
-  const spec = api.TOOLVIEW_SPECS.session_model
-  const fields = { session_id: 'session-target', reasoning_effort: 'max' }
-  const output = {
-    ok: true, action: 'set', sessionId: 'session-target',
-    provider: 'deepseek-official', model: 'deepseek-flash',
-    previousProvider: 'deepseek-official', previousModel: 'deepseek-flash',
-    currentEffort: 'max', previousEffort: 'high', changed: true
-  }
-  const running = api.toolviewModel(startBlock('session_model', fields), spec, tZh)
-  assert.equal(running.summaryText, 'session-target · → max')
-  const settled = api.toolviewModel(resultBlock('session_model', fields, output), spec, tZh)
-  assert.equal(settled.summaryText, 'session-target · high → max')
-  const liveShape = api.toolviewModel({
-    kind: 'tool-result', seq: 1, time: 1, callId: 'c', name: 'session_model',
-    content: [{ type: 'text', text: JSON.stringify(output) }],
-    args: argsOf(fields), call: { name: 'session_model', argsRaw: JSON.stringify(fields) },
-    isError: false, subCalls: []
-  }, spec, tZh)
-  assert.equal(liveShape.summaryText, 'session-target · high → max')
-  const unchanged = api.toolviewModel(resultBlock('session_model', { session_id: 'session-target', reasoning_effort: 'high' }, {
-    ...output, currentEffort: 'high', previousEffort: 'high', changed: false
-  }), spec, tZh)
-  assert.equal(unchanged.summaryText, 'session-target · high → high')
-  const cleared = api.toolviewModel(resultBlock('session_model', { session_id: 'session-target', reasoning_effort: null }, {
-    ...output, currentEffort: 'high', previousEffort: 'high', changed: true
-  }), spec, tZh)
-  assert.equal(cleared.summaryText, 'session-target · high → 默认')
-  const routeFields = { session_id: 'session-target', provider: 'other-provider', model: 'pro', reasoning_effort: 'max' }
-  const routeOutput = {
-    ...output, provider: 'other-provider', model: 'pro', currentEffort: 'max',
-    previousProvider: 'deepseek-official', previousModel: 'deepseek-flash', previousEffort: 'low'
-  }
-  const routeRunning = api.toolviewModel(startBlock('session_model', routeFields), spec, tZh)
-  assert.equal(routeRunning.summaryText, 'session-target · other-provider/pro · → max')
-  const routeSettled = api.toolviewModel(resultBlock('session_model', routeFields, routeOutput), spec, tZh)
-  assert.match(routeSettled.summaryText, /deepseek-official\/deepseek-flash → other-provider\/pro/)
-  assert.match(routeSettled.summaryText, /low → max/)
-  const routeOnly = api.toolviewModel(resultBlock('session_model', { session_id: 'session-target', provider: 'other-provider', model: 'pro' }, {
-    ...routeOutput, previousEffort: 'low', currentEffort: 'high'
-  }), spec, tZh)
-  assert.equal(routeOnly.summaryText, 'session-target · deepseek-official/deepseek-flash → other-provider/pro')
-  for (const fallback of [
-    resultBlock('session_model', fields, 'not json'),
-    resultBlock('session_model', fields, { ...output, ok: false }),
-    resultBlock('session_model', fields, { ...output, action: 'get' })
-  ]) {
-    assert.equal(api.toolviewModel(fallback, spec, tZh).summaryText, 'session-target · → max', 'running-style fallback')
-  }
-  for (const fallback of [
-    resultBlock('session_model', fields, { ...output, previousEffort: null }),
-    resultBlock('session_model', fields, { ...output, previousEffort: '   ' })
-  ]) {
-    assert.equal(api.toolviewModel(fallback, spec, tZh).summaryText, 'session-target · 默认 → max', 'unknown previous effort uses the default label')
-  }
-  const read = api.toolviewModel(resultBlock('session_model', { session_id: 'session-target' }, {
-    ...output, action: 'get', currentEffort: 'high', previousEffort: 'high', changed: false
-  }), spec, tZh)
-  assert.equal(read.summaryText, 'session-target · ' + api.TOOLVIEW_ZH['tv.readModel'])
+  assert.equal(api.toolviewModel(startBlock('session_model', modelFields), api.TOOLVIEW_SPECS.session_model, tZh).summaryText, modelFields.description)
+  const modelSettled = api.toolviewModel(resultBlock('session_model', modelFields, modelOutput), api.TOOLVIEW_SPECS.session_model, tZh)
+  assert.equal(modelSettled.summaryText, modelFields.description)
+  assert.equal(modelSettled.summaryText.includes('max'), false)
+  assert.equal(modelSettled.summaryText.includes('other-provider'), false)
+
+  const compactFields = { session_id: 'session-target', description: 'Make room for the next phase of work' }
+  const compactOutput = { ok: true, compacted: true, shadowedCount: 7, shadowedTokenCount: 321, compactionId: 'cmp-1' }
+  assert.equal(api.toolviewModel(startBlock('session_compact', compactFields), api.TOOLVIEW_SPECS.session_compact, tZh).summaryText, compactFields.description)
+  const compactSettled = api.toolviewModel(resultBlock('session_compact', compactFields, compactOutput), api.TOOLVIEW_SPECS.session_compact, tZh)
+  assert.equal(compactSettled.summaryText, compactFields.description)
+  assert.equal(compactSettled.summaryText.includes('7'), false)
+  assert.equal(compactSettled.summaryText.includes('321'), false)
 })
 
-test('session_compact summarizes completion counts and no-op fallback after settlement', async () => {
+test('purpose remains the summary on failure; missing purpose has a safe localized fallback', async () => {
   const plugin = await loadClientPlugin()
   const api = plugin.__sessionUtilsToolviewTest
-  const tZh = (key, params) => {
-    const value = api.TOOLVIEW_ZH[key] ?? key
-    return params === undefined ? value : value.replace(/\{(\w+)\}/g, (match, name) => String(params[name] ?? match))
-  }
-  const spec = api.TOOLVIEW_SPECS.session_compact
-  const fields = { session_id: 'session-target' }
-  assert.equal(api.toolviewModel(startBlock('session_compact', fields), spec, tZh).summaryText, 'session-target')
-  const settled = api.toolviewModel(resultBlock('session_compact', fields, { ok: true, compacted: true, shadowedCount: 7, shadowedTokenCount: 321 }), spec, tZh)
-  assert.equal(settled.summaryText, 'session-target · 压缩 7 条 · ~321 tokens')
-  const noop = api.toolviewModel(resultBlock('session_compact', fields, { ok: true, compacted: false }), spec, tZh)
-  assert.equal(noop.summaryText, 'session-target · 无需压缩')
-  const invalid = api.toolviewModel(resultBlock('session_compact', fields, 'not json'), spec, tZh)
-  assert.equal(invalid.summaryText, 'session-target')
+  const tZh = (key) => api.TOOLVIEW_ZH[key] ?? key
+  const tEn = (key) => api.TOOLVIEW_EN[key] ?? key
+  const spec = api.TOOLVIEW_SPECS.session_search
+  const purpose = 'Find all decisions about the upcoming release'
+  const failed = api.toolviewModel(
+    resultBlock('session_search', { session_id: 'private-id', pattern: 'private-pattern', description: purpose }, 'Error: backend exploded\n  at lookup', { isError: true }),
+    spec, tZh
+  )
+  assert.equal(failed.state, 'error')
+  assert.equal(failed.summaryText, purpose, 'failure styling must not replace the operation description with raw output')
+  assert.equal(failed.summaryText.includes('backend exploded'), false)
+  assert.equal(failed.outputText, 'Error: backend exploded\n  at lookup')
+  assert.equal(failed.statusKey, 'tv.statusError')
+
+  const missing = { session_id: 'private-id', pattern: 'private-pattern', mode: 'context' }
+  const noDescription = api.toolviewModel(startBlock('session_search', missing), spec, tZh)
+  assert.equal(noDescription.state, 'running')
+  assert.equal(noDescription.summaryText, '未提供操作描述')
+  assert.equal(noDescription.summaryText.includes('private-pattern'), false)
+  assert.equal(api.toolviewModel(startBlock('session_search', missing), spec, tEn).summaryText, 'no description provided')
+  const blank = { ...missing, description: '   \n\t  ' }
+  assert.equal(api.toolviewModel(startBlock('session_search', blank), spec, tZh).summaryText, '未提供操作描述')
+  const missingError = api.toolviewModel(resultBlock('session_search', missing, 'Error: private backend detail', { isError: true }), spec, tZh)
+  assert.equal(missingError.state, 'error')
+  assert.equal(missingError.summaryText, '未提供操作描述')
+  assert.equal(missingError.summaryText.includes('private backend detail'), false)
+
+  const preparing = api.toolviewModel({ phase: 'preparing', name: 'session_search', args: argsOf({}) }, spec, tZh)
+  assert.equal(preparing.summaryText, '准备中…')
+  const long = api.toolviewModel(startBlock('session_search', { description: '界'.repeat(api.TOOLVIEW_PURPOSE_MAX + 5) }), spec, tZh)
+  assert.equal(long.summaryText.length, api.TOOLVIEW_PURPOSE_MAX)
+  assert.ok(long.summaryText.endsWith('…'))
 })
 
-
-test('lifecycle state, error summary, and pretty I/O stay in the pure model', async () => {
+test('lifecycle state and pretty I/O stay in the pure model while the summary stays the purpose', async () => {
   const plugin = await loadClientPlugin()
   const api = plugin.__sessionUtilsToolviewTest
   const tZh = (key, params) => {
@@ -280,59 +259,69 @@ test('lifecycle state, error summary, and pretty I/O stay in the pure model', as
     return params === undefined ? value : value.replace(/\{(\w+)\}/g, (match, name) => String(params[name] ?? match))
   }
   const spec = api.TOOLVIEW_SPECS.session_info
+  const purpose = 'Inspect the target session details'
+  const fields = { session_id: 'abc', description: purpose }
 
   const preparing = api.toolviewModel({ phase: 'preparing', name: 'session_info', args: argsOf({}) }, spec, tZh)
   assert.equal(preparing.expandable, false)
   assert.equal(preparing.inputText, null)
+  assert.equal(preparing.summaryText, '准备中…')
 
-  const started = api.toolviewModel(startBlock('session_info', { session_id: 'abc' }), spec, tZh)
+  const started = api.toolviewModel(startBlock('session_info', fields), spec, tZh)
   assert.equal(started.state, 'running')
   assert.equal(started.expandable, true)
-  assert.equal(started.inputText, '{\n  "session_id": "abc"\n}')
-  assert.equal(started.summaryText, 'abc')
+  assert.equal(started.summaryText, purpose)
+  assert.match(started.inputText, /"session_id": "abc"/)
+  assert.match(started.inputText, /"description": "Inspect the target session details"/)
 
-  const settled = api.toolviewModel(resultBlock('session_info', { session_id: 'abc' }, { ok: true, title: 'Alpha' }), spec, tZh)
+  const settled = api.toolviewModel(resultBlock('session_info', fields, { ok: true, title: 'Alpha' }), spec, tZh)
   assert.equal(settled.state, 'ok')
   assert.equal(settled.running, false)
   assert.equal(settled.expandable, true)
+  assert.equal(settled.summaryText, purpose)
   assert.match(settled.outputText, /\n  "ok": true/)
   assert.equal(settled.statusKey, null)
 
   const liveShape = api.toolviewModel({
     kind: 'tool-result', seq: 1, time: 1, callId: 'c', name: 'session_info', content: [{ type: 'text', text: '{"ok":true}' }],
-    args: argsOf({ session_id: 'abc' }), call: { name: 'session_info', argsRaw: '{"session_id":"abc"}' }, isError: false, subCalls: []
+    args: argsOf(fields), call: { name: 'session_info', argsRaw: JSON.stringify(fields) }, isError: false, subCalls: []
   }, spec, tZh)
   assert.equal(liveShape.state, 'ok')
   assert.equal(liveShape.expandable, true)
-  assert.equal(liveShape.summaryText, 'abc')
-  assert.match(liveShape.inputText, /"session_id": "abc"/)
+  assert.equal(liveShape.summaryText, purpose)
+  assert.match(liveShape.inputText, /"description": "Inspect the target session details"/)
   assert.match(liveShape.outputText, /"ok": true/)
 
-  const failed = api.toolviewModel(resultBlock('session_info', { session_id: 'abc' }, 'Error: not found\n  at lookup', { isError: true }), spec, tZh)
+  const failed = api.toolviewModel(resultBlock('session_info', fields, 'Error: not found\n  at lookup', { isError: true }), spec, tZh)
   assert.equal(failed.state, 'error')
-  assert.equal(failed.summaryText, 'Error: not found')
+  assert.equal(failed.summaryText, purpose, 'errors keep the operation description rather than echoing output')
   assert.equal(failed.outputText, 'Error: not found\n  at lookup')
   assert.equal(failed.statusKey, 'tv.statusError')
 
-  const stopped = api.toolviewModel(resultBlock('session_info', { session_id: 'abc' }, '', { error: { code: 'interrupted' } }), spec, tZh)
+  const stopped = api.toolviewModel(resultBlock('session_info', fields, '', { error: { code: 'interrupted' } }), spec, tZh)
   assert.equal(stopped.state, 'stopped')
+  assert.equal(stopped.summaryText, purpose)
   assert.equal(stopped.statusKey, 'tv.statusStopped')
 
-  const metaStopped = api.toolviewModel(resultBlock('session_info', {}, '', { meta: { stopped: true } }), spec, tZh)
+  const metaStopped = api.toolviewModel(resultBlock('session_info', fields, '', { meta: { stopped: true } }), spec, tZh)
   assert.equal(metaStopped.state, 'error')
+  assert.equal(metaStopped.summaryText, purpose)
 
+  const reconstructedFields = { session_id: 'from-view', description: 'Reconstruct the session view' }
   const reconstructed = api.toolviewModel({
-    phase: 'result', name: 'session_info', args: argsOf({ session_id: 'from-view' }), call: null,
+    phase: 'result', name: 'session_info', args: argsOf(reconstructedFields), call: null,
     content: [{ type: 'text', text: '{"ok":true}' }], isError: false
   }, spec, tZh)
   assert.equal(reconstructed.expandable, true)
+  assert.equal(reconstructed.summaryText, 'Reconstruct the session view')
   assert.match(reconstructed.inputText, /from-view/)
 
   assert.equal(api.toolviewPretty('{"a":1}'), '{\n  "a": 1\n}')
   assert.equal(api.toolviewPretty('not json'), 'not json')
-  assert.equal(api.toolviewFirstLine('\n first \nsecond'), 'first')
+  assert.equal(api.toolviewPurpose(argsOf({ description: '  first\nsecond  ' })), 'first second')
+  assert.equal(api.toolviewPurpose(argsOf({ description: '   ' })), '')
 
-  const capped = api.toolviewModel(resultBlock('session_info', {}, 'x'.repeat(api.TOOLVIEW_MAX_PREVIEW + 1)), spec, tZh)
+  const capped = api.toolviewModel(resultBlock('session_info', fields, 'x'.repeat(api.TOOLVIEW_MAX_PREVIEW + 1)), spec, tZh)
   assert.ok(capped.outputText.includes('… 另有 1 个字符'))
 })
 

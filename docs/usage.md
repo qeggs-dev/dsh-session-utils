@@ -153,7 +153,7 @@ Host `sessionStatus` 的内存状态：`action: "read" | "unread"` 必填，`thr
 - 同路由把 `reasoning_effort` 设为当前已经生效的值（包括模型默认值）——沿用旧工具语义，`changed: false` 不写日志；同一显式值再传来也是 no-op。切换路由会清除未指定的显式等级，但显式给出的新等级会按新模型枚举校验并记录。显式 `null` 清除一个已记录的覆盖时即使新旧生效值相同也算变更。
 - 远程命名空间通过 provider 操作 `model(args, exec)` 派发，参数里的 `provider`、`model`、`reasoning_effort` 保持原样并附带解析后的 `sessionId`。
 
-ToolView：设置完成后从结果读取 `previousProvider`/`previousModel` 与 `previousEffort`，显示修改前后的路由与等级（如 `high → max`、`deepseek-flash → deepseek-pro`、`other-provider/pro`）；传 `reasoning_effort: null` 时右侧显示「默认」。运行中按本次参数显示目标路由和 `→ max`；无设置字段的读取显示「读取当前设置」。
+ToolView：折叠行只显示本次调用的 `description`（例如「调整模型以处理更深推理」），不显示 provider/model、目标会话或修改前后的等级；这些参数和返回值在展开后的输入/输出卡片中查看。
 
 ## session_compact
 
@@ -165,7 +165,7 @@ ToolView：设置完成后从结果读取 `previousProvider`/`previousModel` 与
 - 进入引擎前再次确认目标空闲；引擎要求没有正在运行或可唤醒的排队工作，否则返回忙碌错误。压缩失败会保留错误原因，不假装成功。
 - 成功返回 `{ ok: true, sessionId, compacted: true, compactionId?, startSeq?, summarySeq?, endSeq?, shadowedCount, shadowedTokenCount, shadowedStartSeq?, shadowedEndSeq?, waitedMs, purpose }`，不把完整摘要正文塞进工具结果（它已写入目标会话日志）。没有可安全压缩的区间时返回 `{ ok: true, sessionId, compacted: false, shadowedCount: 0, shadowedTokenCount: 0, waitedMs, purpose }`。
 - 可读错误覆盖 DSH `ManualCompactionError` 的 `busy` / `cancelled` / `changed` / `summary` / `commit` / `persistence`；未知错误保留原始消息。压缩只改目标会话日志，调用方的上下文不会在本轮立即变短。
-- 远程命名空间通过 provider 操作 `compact(args, exec)` 派发。ToolView 完成后显示 `压缩 N 条 · ~T tokens`，无可用区间显示「无需压缩」。
+- 远程命名空间通过 provider 操作 `compact(args, exec)` 派发。ToolView 折叠行只显示调用时填写的 `description`（操作目的），不把压缩条数、token 数或是否实际压缩回显到摘要。
 
 ## session_exists
 
@@ -588,13 +588,12 @@ zip 内只有一个 `session.json`：`format: "dsh-session-utils/session-export"
 42 个工具都在 `tool.call.toolview` keyed slot 注册了自定义行（priority `-10`，覆盖内置的 `session_search` 行）。
 标题与摘要跟随宿主语言（zh / zh-CN / en / en-US），图标使用 DSH 官方 primitives；不依赖 Host 的 `presentCall`。
 
-- 折叠时是「官方图标 + 工具标题 · 本次摘要」，例如 `搜索会话 · /needle/i · context`、`移动会话 · session-src → repo-beta`、`模型设置 · session-src · high → max`；
-  摘要取本次调用参数，并在结果结算后为模型/压缩等工具补充实际变化或计数；缺少可选参数时给出简短默认说明。
-- 展开后是格式化 JSON 的 **输入 / 输出** 卡片（超长输出预览保留前 24,000 字符并注明省略数量），
-  同时显示官方 Inspect 按钮（宿主提供时）。错误结果折叠摘要显示首条错误行，输出保留完整错误文本并标红；
-  停止/中断的调用保留业务图标，状态可供读屏识别。
+- 折叠行是「官方图标 + 工具标题 · 操作描述」：摘要是本次调用时模型填写的必填 `description`（工具 schema 中写明为这次调用的目的/意图），而不是执行的参数值或结果内容。例如 `搜索会话 · 查找发布版本相关讨论`、`移动会话 · 把会话移到发布工作区继续整理`、`模型设置 · 调整模型以处理更深入的推理`；不会显示搜索正则、消息正文、目标 id、模型等级变化或压缩计数。
+- 所有 42 个工具统一采用这一规则，运行前/运行中/成功/失败/停止都只显示该目的描述；连续空白折叠为单行，超长保护为 500 字符。缺少 `description` 的旧记录或异常输入显示本地化回退「未提供操作描述 / no description provided」；尚未准备参数时显示「准备中…」。这只会影响折叠摘要，不会修改会话、调用参数或日志。
+- 展开后仍是格式化 JSON 的 **输入 / 输出** 卡片（超长输出预览保留前 24,000 字符并注明省略数量），
+  同时显示官方 Inspect 按钮（宿主提供时）。失败时操作描述用错误色显示，展开区保留完整错误输出；停止/中断的调用保留业务图标，状态可供读屏识别。
 - 运行前 / 运行中沿用宿主 `DisclosureRow` 的 shimmer、悬停与键盘展开交互；ToolView 的样式与主题 token 随宿主亮暗主题变化。
-- 纯视图逻辑（ToolView 模型、摘要、注册键）由 `tests/toolviews.test.mjs` 同步测试；实际浏览器渲染在安装后刷新页面验证。
+- 纯视图逻辑（ToolView 模型、目的摘要、注册键）由 `tests/toolviews.test.mjs` 同步测试；实际浏览器渲染在安装后刷新页面验证。
 
 ## 客户端：复制会话 ID
 

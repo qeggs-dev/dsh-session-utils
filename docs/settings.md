@@ -24,7 +24,22 @@
 这些值同时也是插件行 `config` 的默认值；`config` 只在没有保存过设置文件时生效。
 ## 权限
 
-列表包含**全部工具**，每行两个开关：左侧「启用」决定该工具是否注册给模型（关闭后模型完全看不到它，Host 立即注销、本地 provider 也拒绝执行；再次打开后恢复），右侧「审批」决定非完全权限时是否每次操作先弹审批。默认：读工具启用且不审批，写工具启用且每次审批；**例外：两个永久删除高危工具 `session_remove` 与 `session_remove_archived` 默认关闭（未注册），必须由用户在设置页显式启用；它们的审批默认仍为每次审批**。其余工具是否启用、是否开启审批由用户自行决定。
+列表包含**全部工具**并按下表用途分组（会话查询 / 会话管理 / 工作区 / 工作区任务板 / 永久删除（高危）/ 审批与帮助）；未在映射内的新工具会回落到「其他」。每组标题行两个开关与单行含义一致但作用于整组，可**批量管理**：
+
+- **分组启用开关**：整组全部启用时显示开；任意成员关闭（含部分启用）时显示关。点击后若组内有成员关闭则一次性启用整组，否则一次性停用整组；启用类变更立即调用一次 `/session-utils/api/tools` 保存并对组内每个工具生效，对默认关闭的高危组可一键显式启用/停用。
+- **分组审批开关**：整组全部需审批时显示开；任意成员免审批时显示关。点击后若组内有成员免审批则整组设为需审批，否则整组设为免审批；与单行审批开关一样先更新页面，点击「保存」后一次 `/session-utils/api/approval` 持久化。
+- 组标题右侧显示 `启用 x/y · 审批 x/y` 计数；点击组标题展开/收起单个工具行，顶部提供「全部展开 / 全部收起」。
+
+每行两个开关：左侧「启用」决定该工具是否注册给模型（关闭后模型完全看不到它，Host 立即注销、本地 provider 也拒绝执行；再次打开后恢复），右侧「审批」决定非完全权限时是否每次操作先弹审批。默认：读工具启用且不审批，写工具启用且每次审批；**例外：两个永久删除高危工具 `session_remove` 与 `session_remove_archived` 默认关闭（未注册），必须由用户在设置页显式启用；它们的审批默认仍为每次审批**。其余工具是否启用、是否开启审批由用户自行决定。
+
+| 页面分组 | 包含工具 |
+|---|---|
+| 会话查询 | `session_list`、`session_exists`、`session_info`、`session_active`、`session_subagent_list`、`session_last_step`、`session_search`、`session_history`、`session_state`、`session_queue`、`session_projections`、`session_command_list`、`session_total_usage` |
+| 会话管理 | `session_create`、`session_set_info`、`session_model`、`session_compact`、`session_send`、`session_wait`、`session_cancel_sleep`、`session_cancel_wait`、`session_cancel`、`session_stop`、`session_jump_wait`、`session_acquiesce_and_continue`、`session_pin`、`session_mark`、`session_reorder`、`session_ungroup`、`session_fork`、`session_move`、`session_archive`、`session_unarchive`、`session_export`、`session_import`、`session_access`、`session_queue_update`、`session_command_run`、`session_attachment` |
+| 工作区 | `workspace_list`、`workspace_resolve`、`workspace_info`、`workspace_check_resources`、`workspace_create`、`workspace_rename`、`workspace_delete`、`workspace_move`、`workspace_update_environment`、`workspace_initialize_default`、`workspace_archive_sessions` |
+| 工作区任务板 | `workspace_team_task_list`、`workspace_team_task_get`、`workspace_team_task_create`、`workspace_team_task_update`、`workspace_team_task_archive` |
+| 永久删除（高危） | `session_remove`、`session_remove_archived` |
+| 审批与帮助 | `session_approval_pass`、`session_utils_docs` |
 
 | 分组 | 工具 | 默认 |
 |---|---|---|

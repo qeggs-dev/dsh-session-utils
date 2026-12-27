@@ -173,7 +173,18 @@ window.__ModuleLoader__.load({
       maxTasksPerBoard: '工作区任务板上限（maxTasksPerBoard）',
       maxSearchScan: '搜索扫描预算默认值（maxSearchScan）',
       maxUsageSessions: '用量统计会话上限（maxUsageSessions）',
-      permissionsHint: '左列开关决定工具是否注册（关闭后模型看不到它）；右列是原来的审批开关。高危的永久删除工具（session_remove / session_remove_archived）默认关闭，需手动启用。悬停名称可看描述，点击名称展开参数与返回 schema。',
+      permissionsHint: '工具按用途分组：每组标题行的两个开关可批量启用/停用整组或批量设置整组审批；点击组标题展开查看单个工具。左列开关决定工具是否注册（关闭后模型看不到它，立即生效），右列是审批开关（点击保存后生效）。高危的永久删除工具（session_remove / session_remove_archived）默认关闭，需手动启用。悬停名称可看描述，点击名称展开参数与返回 schema。',
+      expandAll: '全部展开',
+      collapseAll: '全部收起',
+      groupEnabled: '批量启用/停用本组',
+      groupApproval: '批量设置本组审批',
+      groupSessionRead: '会话查询',
+      groupSessionManage: '会话管理',
+      groupWorkspace: '工作区',
+      groupBoard: '工作区任务板',
+      groupDanger: '永久删除（高危）',
+      groupSystem: '审批与帮助',
+      groupOther: '其他',
       save: '保存',
       saving: '保存中…',
       saved: '已保存，配置正在应用',
@@ -223,7 +234,18 @@ window.__ModuleLoader__.load({
       maxTasksPerBoard: 'Workspace task board cap (maxTasksPerBoard)',
       maxSearchScan: 'Default search scan budget (maxSearchScan)',
       maxUsageSessions: 'Usage total session cap (maxUsageSessions)',
-      permissionsHint: 'Every tool is listed: write tools ask for approval by default, read tools do not. High-risk permanent removal tools (session_remove / session_remove_archived) are off by default and must be enabled manually. Toggle and save; full-access sessions never ask.',
+      permissionsHint: 'Tools are grouped by purpose: the two switches in each group header enable/disable or set approval for the whole group; click a group title to expand its tools. The left switch controls registration (off means the model cannot see it; applied immediately), the right switch controls approval (applied after Save). High-risk permanent removal tools (session_remove / session_remove_archived) are off by default and must be enabled manually. Toggle and save; full-access sessions never ask.',
+      expandAll: 'Expand all',
+      collapseAll: 'Collapse all',
+      groupEnabled: 'Enable/disable this group',
+      groupApproval: 'Set approval for this group',
+      groupSessionRead: 'Session queries',
+      groupSessionManage: 'Session management',
+      groupWorkspace: 'Workspaces',
+      groupBoard: 'Workspace task board',
+      groupDanger: 'Permanent removal (high risk)',
+      groupSystem: 'Approvals & help',
+      groupOther: 'Other',
       save: 'Save',
       saving: 'Saving…',
       saved: 'Saved, applying',
@@ -239,6 +261,102 @@ window.__ModuleLoader__.load({
       version: 'Version',
       localNote: 'local is built in and cannot be removed.',
       tools: 'tools'
+    }
+
+    /**
+     * Tool-list groups shown on the settings page. Tools not listed in any
+     * group fall into the trailing "Other" group, so future tools stay visible.
+     * The master switches in each group header batch-update every member.
+     */
+    const TOOL_GROUPS = Object.freeze([
+      {
+        id: 'session-read',
+        labelKey: 'groupSessionRead',
+        tools: Object.freeze([
+          'session_list', 'session_exists', 'session_info', 'session_active', 'session_subagent_list',
+          'session_last_step', 'session_search', 'session_history', 'session_state', 'session_queue',
+          'session_projections', 'session_command_list', 'session_total_usage'
+        ])
+      },
+      {
+        id: 'session-manage',
+        labelKey: 'groupSessionManage',
+        tools: Object.freeze([
+          'session_create', 'session_set_info', 'session_model', 'session_compact', 'session_send',
+          'session_wait', 'session_cancel_sleep', 'session_cancel_wait', 'session_cancel',
+          'session_stop', 'session_jump_wait', 'session_acquiesce_and_continue', 'session_pin',
+          'session_mark', 'session_reorder', 'session_ungroup', 'session_fork', 'session_move',
+          'session_archive', 'session_unarchive', 'session_export', 'session_import',
+          'session_access', 'session_queue_update', 'session_command_run', 'session_attachment'
+        ])
+      },
+      {
+        id: 'workspace',
+        labelKey: 'groupWorkspace',
+        tools: Object.freeze([
+          'workspace_list', 'workspace_resolve', 'workspace_info', 'workspace_check_resources',
+          'workspace_create', 'workspace_rename', 'workspace_delete', 'workspace_move',
+          'workspace_update_environment', 'workspace_initialize_default', 'workspace_archive_sessions'
+        ])
+      },
+      {
+        id: 'board',
+        labelKey: 'groupBoard',
+        tools: Object.freeze([
+          'workspace_team_task_list', 'workspace_team_task_get', 'workspace_team_task_create',
+          'workspace_team_task_update', 'workspace_team_task_archive'
+        ])
+      },
+      {
+        id: 'danger',
+        labelKey: 'groupDanger',
+        tools: Object.freeze(['session_remove', 'session_remove_archived'])
+      },
+      {
+        id: 'system',
+        labelKey: 'groupSystem',
+        tools: Object.freeze(['session_approval_pass', 'session_utils_docs'])
+      }
+    ])
+
+    /** Group id for one tool name; unknown tools go to "other". */
+    function toolGroupOf(name) {
+      for (const group of TOOL_GROUPS) {
+        if (group.tools.includes(name)) return group.id
+      }
+      return 'other'
+    }
+
+    /** Partition the settings tool rows into ordered non-empty groups. */
+    function groupTools(tools) {
+      const buckets = new Map(TOOL_GROUPS.map((group) => [group.id, []]))
+      const other = []
+      for (const tool of Array.isArray(tools) ? tools : []) {
+        if (tool === null || typeof tool !== 'object' || typeof tool.name !== 'string') continue
+        const owner = toolGroupOf(tool.name)
+        if (owner === 'other') other.push(tool)
+        else buckets.get(owner).push(tool)
+      }
+      const groups = TOOL_GROUPS
+        .map((group) => ({ id: group.id, labelKey: group.labelKey, tools: buckets.get(group.id) }))
+        .filter((group) => group.tools.length > 0)
+      if (other.length > 0) groups.push({ id: 'other', labelKey: 'groupOther', tools: other })
+      return groups
+    }
+
+    /** Full tool-enable map for the tools endpoint with one group's members overridden. */
+    function groupToolsPayload(approval, group, enabled) {
+      const tools = Object.fromEntries((Array.isArray(approval) ? approval : [])
+        .filter((tool) => tool !== null && typeof tool === 'object' && typeof tool.name === 'string')
+        .map((tool) => [tool.name, tool.enabled !== false]))
+      const names = new Set(group.tools.map((tool) => tool.name))
+      for (const name of names) tools[name] = enabled === true
+      return tools
+    }
+
+    /** True when a batch switch should turn members on (any member is off). */
+    function groupTurningOn(tools, field) {
+      return (Array.isArray(tools) ? tools : []).some((tool) => tool[field] === false)
     }
 
     /* ------------------------------------------------------------------ */
@@ -1003,6 +1121,17 @@ window.__ModuleLoader__.load({
       '.su-tool-row{padding:8px 12px;border:1px solid transparent;border-radius:10px;transition:background .12s,border-color .12s}',
       '.su-tool-row:hover{background:rgba(127,127,127,.07);border-color:var(--dsw-alias-border-l1,rgba(127,127,127,.18))}',
       '.su-tool-line{display:flex;align-items:center;gap:10px}',
+      '.su-tools-toolbar{display:flex;justify-content:flex-end;gap:12px;padding:2px 12px 6px}',
+      '.su-tool-group{margin-top:10px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:12px;overflow:hidden}',
+      '.su-tool-group-head{display:grid;grid-template-columns:56px 56px 1fr;gap:10px;align-items:center;padding:8px 12px;background:rgba(127,127,127,.05)}',
+      '.su-tool-group-head:hover{background:rgba(127,127,127,.09)}',
+      '.su-tool-group[data-danger="true"]{border-color:rgba(242,99,123,.45)}',
+      '.su-tool-group[data-danger="true"] .su-tool-group-head{background:rgba(242,99,123,.08)}',
+      '.su-tool-group[data-danger="true"] .su-tool-group-name{color:var(--dsw-alias-state-error-primary,#f2637b)}',
+      '.su-tool-group-toggle{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0;padding:0;border:0;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;font-weight:600;text-align:left;cursor:pointer}',
+      '.su-tool-group-name{font-weight:600}',
+      '.su-tool-group-count{font-size:11px;font-weight:400;color:var(--dsw-alias-label-secondary)}',
+      '.su-tool-group-body{padding:2px 4px 6px}',
       '.su-switch-slot{width:44px;display:flex;flex-shrink:0}',
       '.su-tool-name{flex:1;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;cursor:pointer;user-select:none}',
       '.su-caret{color:var(--dsw-alias-label-secondary);font-size:11px;margin-left:6px}',
@@ -1032,6 +1161,7 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState(false)
       const [saved, setSaved] = React.useState('')
       const [expanded, setExpanded] = React.useState('')
+      const [expandedGroups, setExpandedGroups] = React.useState({})
       const tokenRef = React.useRef('')
 
       const load = React.useCallback(() => {
@@ -1069,6 +1199,41 @@ window.__ModuleLoader__.load({
         }, (err) => {
           setError(t('saveFailed') + ': ' + String(err?.message ?? err))
         }).finally(() => setBusy(false))
+      }
+
+      const toggleGroupEnabled = (group) => {
+        if (state === null || busy) return
+        const turnOn = groupTurningOn(group.tools, 'enabled')
+        const tools = groupToolsPayload(state.approval, group, turnOn)
+        setBusy(true)
+        setError('')
+        setSaved('')
+        settingsFetch(tokenRef, TOOLS_URL, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ tools })
+        }).then((body) => {
+          setState((current) => current === null ? current : { ...current, approval: body.approval })
+          setSaved(t('saved'))
+        }, (err) => {
+          setError(t('saveFailed') + ': ' + String(err?.message ?? err))
+        }).finally(() => setBusy(false))
+      }
+
+      const toggleGroupApproval = (group) => {
+        if (state === null) return
+        const turnOn = groupTurningOn(group.tools, 'approval')
+        const names = new Set(group.tools.map((tool) => tool.name))
+        setSaved('')
+        setState((current) => current === null ? current : {
+          ...current,
+          approval: current.approval.map((tool) => names.has(tool.name) ? { ...tool, approval: turnOn } : tool)
+        })
+      }
+
+      const setAllGroups = (open) => {
+        if (state === null) return
+        setExpandedGroups(Object.fromEntries(groupTools(state.approval).map((group) => [group.id, open])))
       }
 
       const save = async () => {
@@ -1269,34 +1434,78 @@ window.__ModuleLoader__.load({
               h('div', { className: 'su-kv' }, t('tools') + ': ' + state.approval.length),
               h('div', { className: 'su-card-desc', style: { marginTop: 8, marginBottom: 0 } }, t('aboutHint'))))
         }
+        const groups = groupTools(state.approval)
+        const renderToolRow = (tool) => {
+          const enabled = tool.enabled !== false
+          const open = expanded === tool.name
+          return h('div', { key: tool.name, className: 'su-tool-row', 'data-tool-row': tool.name },
+            h('div', { className: 'su-tool-line' },
+              h('span', { className: 'su-switch-slot' }, rowSwitch(enabled, () => toggleEnabled(tool.name))),
+              h('span', { className: 'su-switch-slot' }, rowSwitch(tool.approval !== false, () => toggle(tool.name))),
+              h('span', {
+                title: tool.description || '',
+                onClick: () => setExpanded(open ? '' : tool.name),
+                className: 'su-tool-name'
+              },
+                tool.name,
+                h('span', { className: 'su-caret' }, open ? '▾' : '▸'),
+                enabled ? null : h('span', { className: 'su-tag' }, t('toolOff')))),
+            open ? h('div', { className: 'su-tool-details' },
+              h('div', { className: 'su-kv' }, h('b', null, t('toolDescription') + ': '), tool.description || '—'),
+              h('div', { className: 'su-kv' }, h('b', null, t('toolParameters') + ':')),
+              h('pre', { className: 'su-schema' }, JSON.stringify(tool.parameters ?? {}, null, 2)),
+              h('div', { className: 'su-kv' }, h('b', null, t('toolReturns') + ':')),
+              h('pre', { className: 'su-schema' }, JSON.stringify(tool.outputSchema ?? {}, null, 2))) : null)
+        }
         return h('div', { className: 'su-panel' },
           h('div', { className: 'su-card' },
             h('div', { className: 'su-card-desc' }, t('permissionsHint')),
+            h('div', { className: 'su-tools-toolbar' },
+              h('button', {
+                type: 'button',
+                className: 'su-link',
+                onClick: () => setAllGroups(true)
+              }, t('expandAll')),
+              h('button', {
+                type: 'button',
+                className: 'su-link',
+                onClick: () => setAllGroups(false)
+              }, t('collapseAll'))),
             h('div', { className: 'su-tool-head' },
               h('span', null, t('toolEnabled')),
               h('span', null, t('toolApproval')),
               h('span', null, t('permissions'))),
-            state.approval.map((tool) => {
-              const enabled = tool.enabled !== false
-              const open = expanded === tool.name
-              return h('div', { key: tool.name, className: 'su-tool-row' },
-                h('div', { className: 'su-tool-line' },
-                  h('span', { className: 'su-switch-slot' }, rowSwitch(enabled, () => toggleEnabled(tool.name))),
-                  h('span', { className: 'su-switch-slot' }, rowSwitch(tool.approval !== false, () => toggle(tool.name))),
-                  h('span', {
-                    title: tool.description || '',
-                    onClick: () => setExpanded(open ? '' : tool.name),
-                    className: 'su-tool-name'
+            groups.map((group) => {
+              const open = expandedGroups[group.id] === true
+              const enabledCount = group.tools.filter((tool) => tool.enabled !== false).length
+              const approvalCount = group.tools.filter((tool) => tool.approval !== false).length
+              const allEnabled = enabledCount === group.tools.length
+              const allApproved = approvalCount === group.tools.length
+              return h('div', {
+                key: group.id,
+                className: 'su-tool-group',
+                'data-tool-group': group.id,
+                'data-danger': group.id === 'danger' ? 'true' : 'false'
+              },
+                h('div', { className: 'su-tool-group-head' },
+                  h('span', { className: 'su-switch-slot', title: t('groupEnabled') },
+                    rowSwitch(allEnabled, () => toggleGroupEnabled(group))),
+                  h('span', { className: 'su-switch-slot', title: t('groupApproval') },
+                    rowSwitch(allApproved, () => toggleGroupApproval(group))),
+                  h('button', {
+                    type: 'button',
+                    className: 'su-tool-group-toggle',
+                    'aria-expanded': open,
+                    'aria-label': t(group.labelKey) + ' (' + group.tools.length + ')',
+                    'data-group-toggle': group.id,
+                    onClick: () => setExpandedGroups((current) => ({ ...current, [group.id]: !open }))
                   },
-                    tool.name,
-                    h('span', { className: 'su-caret' }, open ? '▾' : '▸'),
-                    enabled ? null : h('span', { className: 'su-tag' }, t('toolOff')))),
-                open ? h('div', { className: 'su-tool-details' },
-                  h('div', { className: 'su-kv' }, h('b', null, t('toolDescription') + ': '), tool.description || '—'),
-                  h('div', { className: 'su-kv' }, h('b', null, t('toolParameters') + ':')),
-                  h('pre', { className: 'su-schema' }, JSON.stringify(tool.parameters ?? {}, null, 2)),
-                  h('div', { className: 'su-kv' }, h('b', null, t('toolReturns') + ':')),
-                  h('pre', { className: 'su-schema' }, JSON.stringify(tool.outputSchema ?? {}, null, 2))) : null)
+                    h('span', null, t(group.labelKey)),
+                    h('span', { className: 'su-tool-group-count' },
+                      t('toolEnabled') + ' ' + enabledCount + '/' + group.tools.length + ' · ' +
+                      t('toolApproval') + ' ' + approvalCount + '/' + group.tools.length),
+                    h('span', { className: 'su-caret' }, open ? '▾' : '▸'))),
+                open ? h('div', { className: 'su-tool-group-body' }, group.tools.map(renderToolRow)) : null)
             })),
           saveBar(save))
       })()
@@ -3928,6 +4137,14 @@ window.__ModuleLoader__.load({
         UI_PANEL_ZH: PANEL_ZH,
         UI_PANEL_EN: PANEL_EN,
         UI_PANEL_CSS,
+        SettingsPage,
+        SETTINGS_ZH: SETTINGS,
+        SETTINGS_EN,
+        TOOL_GROUPS,
+        toolGroupOf,
+        groupTools,
+        groupToolsPayload,
+        groupTurningOn,
         PanelGlyph: SessionUtilsPanelGlyph,
         SearchGlyph: SessionUtilsSearchGlyph,
         WorkspaceRow,

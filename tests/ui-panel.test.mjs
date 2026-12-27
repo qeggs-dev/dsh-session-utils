@@ -112,8 +112,8 @@ async function loadClient(options = {}) {
     console,
     document: options.document,
     navigator: undefined,
-    fetch: async () => { throw new Error('unexpected fetch in unit test') },
-    setTimeout,
+    fetch: options.fetch ?? (async () => { throw new Error('unexpected fetch in unit test') }),
+    setTimeout: options.setTimeout ?? setTimeout,
     clearTimeout
   }, { filename: 'client.js' })
   const plugin = registration.factory((id) => {
@@ -1445,4 +1445,143 @@ test('apply registers the merged Total usage dock entry and follows performanceU
   performanceUsage = 'compact'
   listener()
   assert.equal(injected.hooks.performanceUsage.getSnapshot(), 'compact')
+})
+
+test('tool management groups cover the whole catalog exactly once with zh/en labels', async () => {
+  const { ui, plugin } = await loadClient()
+  const listed = ui.TOOL_GROUPS.flatMap((group) => group.tools)
+  assert.equal(new Set(listed).size, listed.length, 'no tool appears in two groups')
+  const viewNames = plugin.__sessionUtilsToolviewTest.TOOLVIEW_NAMES
+  assert.deepEqual([...listed].sort(), [...viewNames].sort(), 'group definitions cover every catalog tool without omissions')
+  for (const group of ui.TOOL_GROUPS) {
+    assert.ok(ui.SETTINGS_ZH[group.labelKey], 'Chinese label exists: ' + group.labelKey)
+    assert.ok(ui.SETTINGS_EN[group.labelKey], 'English label exists: ' + group.labelKey)
+    assert.equal(ui.toolGroupOf(group.tools[0]), group.id)
+  }
+  assert.equal(ui.toolGroupOf('unknown_future_tool'), 'other')
+  const groups = ui.groupTools([
+    { name: 'session_list' },
+    { name: 'session_info' },
+    { name: 'unknown_future_tool' },
+    { name: 'session_remove' }
+  ])
+  assert.deepEqual(plain(groups.map((group) => group.id)), ['session-read', 'danger', 'other'])
+  assert.deepEqual(plain(groups[0].tools.map((tool) => tool.name)), ['session_list', 'session_info'])
+  assert.deepEqual(plain(groups[2].tools.map((tool) => tool.name)), ['unknown_future_tool'])
+
+  const approval = [
+    { name: 'session_list', enabled: true, approval: false },
+    { name: 'session_info', enabled: false, approval: true },
+    { name: 'session_remove', enabled: false, approval: true }
+  ]
+  assert.deepEqual(plain(ui.groupToolsPayload(approval, { tools: approval.slice(0, 2) }, true)), {
+    session_list: true,
+    session_info: true,
+    session_remove: false
+  })
+  assert.deepEqual(plain(ui.groupToolsPayload(approval, { tools: approval.slice(0, 2) }, false)), {
+    session_list: false,
+    session_info: false,
+    session_remove: false
+  })
+  assert.equal(ui.groupTurningOn([{ enabled: true }, { enabled: false }], 'enabled'), true)
+  assert.equal(ui.groupTurningOn([{ enabled: true }, { enabled: true }], 'enabled'), false)
+  assert.equal(ui.groupTurningOn([{ approval: false }, { approval: false }], 'approval'), true)
+})
+
+test('tool management group switches batch enable, batch approval and collapse rows', async () => {
+  const rows = [
+    { name: 'session_list', write: false, enabled: true, approval: false },
+    { name: 'session_info', write: false, enabled: true, approval: false },
+    { name: 'session_remove', write: true, enabled: false, approval: true },
+    { name: 'session_remove_archived', write: true, enabled: false, approval: true },
+    { name: 'workspace_list', write: false, enabled: true, approval: false }
+  ]
+  const requests = []
+  const jsonResponse = (body) => ({ ok: true, status: 200, json: async () => body })
+  const fetch = async (url, init = {}) => {
+    requests.push({ url, method: init.method ?? 'GET', body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined })
+    if (url === '/session-utils/api/token') return jsonResponse({ token: 'test-token' })
+    if (url === '/session-utils/api/state') {
+      return jsonResponse({
+        ok: true,
+        version: 'test',
+        general: {},
+        approval: rows.map((row) => ({ ...row, description: row.name + ' desc', parameters: {}, outputSchema: {} })),
+        providers: []
+      })
+    }
+    if (url === '/session-utils/api/tools') {
+      const tools = JSON.parse(init.body).tools
+      for (const row of rows) if (typeof tools[row.name] === 'boolean') row.enabled = tools[row.name]
+      return jsonResponse({ ok: true, approval: rows.map((row) => ({ ...row })) })
+    }
+    if (url === '/session-utils/api/approval') {
+      const approval = JSON.parse(init.body).approval
+      for (const row of rows) if (typeof approval[row.name] === 'boolean') row.approval = approval[row.name]
+      return jsonResponse({ ok: true, approval: rows.map((row) => ({ ...row })) })
+    }
+    throw new Error('unexpected fetch ' + url)
+  }
+  const { ui, reactRuntime } = await loadClient({ fetch, setTimeout: () => 0 })
+  const inst = mount(ui.SettingsPage, {}, reactRuntime)
+  await flush()
+  inst.rerender()
+  await flush()
+  inst.rerender()
+  button(inst.tree, '工具列表').props.onClick()
+  inst.rerender()
+  const groupNode = (id) => all(inst.tree, (node) => node.props?.['data-tool-group'] === id)[0]
+  assert.deepEqual(
+    all(inst.tree, (node) => node.props?.['data-tool-group'] !== undefined).map((node) => node.props['data-tool-group']),
+    ['session-read', 'workspace', 'danger'],
+    'only non-empty groups render, in configured order'
+  )
+  assert.equal(groupNode('danger').props['data-danger'], 'true')
+  assert.match(textOf(groupNode('danger')), /永久删除（高危）/)
+  assert.match(textOf(groupNode('danger')), /启用 0\/2 · 审批 2\/2/)
+  assert.equal(all(groupNode('danger'), (node) => node.props?.['data-tool-row'] !== undefined).length, 0, 'groups start collapsed')
+
+  all(groupNode('danger'), (node) => node.props?.['data-group-toggle'] === 'danger')[0].props.onClick()
+  inst.rerender()
+  assert.deepEqual(
+    all(groupNode('danger'), (node) => node.props?.['data-tool-row'] !== undefined).map((node) => node.props['data-tool-row']),
+    ['session_remove', 'session_remove_archived']
+  )
+
+  const headInputs = () => all(byClass(groupNode('danger'), 'su-tool-group-head')[0], (node) => node.type === 'input' && node.props?.type === 'checkbox')
+  const switches = headInputs()
+  assert.equal(switches.length, 2)
+  assert.equal(switches[0].props.checked, false)
+  assert.equal(switches[1].props.checked, true)
+  switches[0].props.onChange()
+  await flush()
+  await flush()
+  inst.rerender()
+  const toolsRequest = requests.find((request) => request.url === '/session-utils/api/tools')
+  assert.ok(toolsRequest, 'group enable sends one tools request')
+  assert.equal(toolsRequest.body.tools.session_remove, true)
+  assert.equal(toolsRequest.body.tools.session_remove_archived, true)
+  assert.equal(toolsRequest.body.tools.session_list, true)
+  assert.match(textOf(groupNode('danger')), /启用 2\/2 · 审批 2\/2/)
+
+  const approvalSwitches = headInputs()
+  approvalSwitches[1].props.onChange()
+  inst.rerender()
+  assert.match(textOf(groupNode('danger')), /启用 2\/2 · 审批 0\/2/)
+  await button(inst.tree, '保存').props.onClick()
+  await flush()
+  const approvalRequest = requests.find((request) => request.url === '/session-utils/api/approval')
+  assert.ok(approvalRequest, 'Save persists the group approval batch')
+  assert.equal(approvalRequest.body.approval.session_remove, false)
+  assert.equal(approvalRequest.body.approval.session_remove_archived, false)
+  assert.equal(approvalRequest.body.approval.session_list, false)
+
+  button(inst.tree, '全部展开').props.onClick()
+  inst.rerender()
+  assert.equal(all(inst.tree, (node) => node.props?.['data-tool-row'] !== undefined).length, 5, 'expand all reveals every tool row')
+  button(inst.tree, '全部收起').props.onClick()
+  inst.rerender()
+  assert.equal(all(inst.tree, (node) => node.props?.['data-tool-row'] !== undefined).length, 0, 'collapse all hides every row')
+  inst.unmount()
 })

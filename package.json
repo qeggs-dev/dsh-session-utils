@@ -1,6 +1,6 @@
 {
   "name": "@qeggs-dev/dsh-session-utils",
-  "version": "0.25.1",
+  "version": "0.26.0",
   "type": "module",
   "description": "Git-like Session operations for Agents: list, inspect, create, send to, wait for, fork, archive/unarchive, permanently remove, pin, move, reorder, ungroup, read or change per-Session model settings and explicitly compact context; page full history, inspect passive state/projections, manage pending queues, run slash commands, export image attachments, manage workspace environments and directory checks; search Session history, configure per-tool enable/approval switches, and copy the current Session ID from the composer.",
   "license": "MIT",

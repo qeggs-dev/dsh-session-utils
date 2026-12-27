@@ -9,7 +9,7 @@
 <p>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2f5fc4?style=flat-square"></a>
   <a href="https://github.com/qeggs-dev/dsh-session-utils"><img alt="DSH plugin" src="https://img.shields.io/badge/DSH-plugin-2f5fc4?style=flat-square"></a>
-  <img alt="Version" src="https://img.shields.io/badge/version-0.25.1-informational?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.26.0-informational?style=flat-square">
   <img alt="Tools" src="https://img.shields.io/badge/tools-59-2f5fc4?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/qeggs-dev/dsh-session-utils?style=flat-square">
   <img alt="Issues" src="https://img.shields.io/github/issues/qeggs-dev/dsh-session-utils?style=flat-square">
@@ -43,7 +43,7 @@
 - **ToolView**：59 个工具视图全部注册自定义会话行视图（Host 实际注册数随可选服务/接口略有增减，完整清单见设置页）：官方图标 + 中英双语标题，折叠行只显示本次调用的 `description`（操作目的），不回显参数值、消息正文或结果字段；展开后是格式化输入/输出卡片，失败时保留目的摘要并标成错误色、原始错误输出在展开区可见，复用宿主 `DisclosureRow` 与主题 token，并覆盖内置 `session_search` 行
 - **事件驱动工具栏**：暂停开关、等待/转后台按钮通过每会话共享的 SSE 事件流接收 Host 推送（暂停闸门、等待中心、工具外壳只在状态变化时通知）；首帧快照、事件去重、25 秒心跳与断线退避重连，替代原先两个 1.2 秒轮询
 - **专属管理面板**：侧栏「会话工具」进入三页签管理面板——**工作区**（列表/添加/行内重命名/上下移动/确认删除/新建会话）、**会话**（实时列表，按标题或 ID、工作区、归档/子代理筛选，打开/置顶/已读未读/重命名/归档/取消归档，活跃会话先确认停止再归档）、**搜索会话**（专用搜索框，自选 8 种搜索范围与工作区范围，区分大小写/归档/子代理开关，分组结果点击打开）。工作区与会话操作走 DSH 官方授权 Controller，搜索复用 `session_search` 的只读核心与页面令牌接口，详见 [docs/panel.md](docs/panel.md)
-- **设置页**：设置 → 会话工具，横向四个标签页（常规 / 权限 / 提供方 / 关于）
+- **设置页**：设置 → 会话工具，横向四个标签页（常规 / 权限 / 提供方 / 关于）；工具列表按用途分组（会话查询 / 会话管理 / 工作区 / 工作区任务板 / 永久删除（高危）/ 审批与帮助），每组标题行提供批量「启用」与批量「审批」开关，可折叠或全部展开/收起
 - 写操作在非完全权限下逐次审批（默认开启）；**每个工具都能在设置页单独启用/停用并开关审批**（读工具默认无需审批，写工具默认需审批，具体开关由用户自行调整）；结果统一为 JSON，错误统一为英文短句
 
 ## 快速开始

@@ -5274,3 +5274,36 @@ test('settings expose every new tool with independent enable and approval switch
   const disabledWrite = await readState()
   assert.equal(disabledWrite.approval.length, state.approval.length, 'tool count remains stable across toggles')
 })
+
+test('tools and approval settings endpoints accept one batch update for a whole group', async () => {
+  const h = harness({ webServer: true, mode: 'workspace-write' })
+  const token = JSON.parse((await callApi(h, '/session-utils/api/token')).payload).token
+  const headers = { 'x-dsh-session-utils': token, 'content-type': 'application/json', origin: 'dsh-app://app' }
+  const post = (body) => ({ method: 'POST', headers, body: JSON.stringify(body) })
+  const readState = async () => JSON.parse((await callApi(h, '/session-utils/api/state', { headers })).payload)
+  const before = await readState()
+  const danger = before.approval.filter((entry) => entry.name === 'session_remove' || entry.name === 'session_remove_archived')
+  assert.deepEqual(danger.map((entry) => entry.enabled), [false, false])
+  assert.deepEqual(danger.map((entry) => entry.approval), [true, true])
+  const tools = Object.fromEntries(before.approval.map((entry) => [entry.name, entry.enabled !== false]))
+  tools.session_remove = true
+  tools.session_remove_archived = true
+  let response = await callApi(h, '/session-utils/api/tools', post({ tools }))
+  assert.equal(response.status, 200)
+  assert.equal(h.tools.has('session_remove'), true)
+  assert.equal(h.tools.has('session_remove_archived'), true)
+  assert.equal(h.state.services.sessionProviders.get('local').capabilities.includes('remove'), true)
+  let current = await readState()
+  assert.deepEqual(current.approval.filter((entry) => entry.name.startsWith('session_remove')).map((entry) => entry.enabled), [true, true])
+  response = await callApi(h, '/session-utils/api/approval', post({ approval: { session_remove: false, session_remove_archived: false } }))
+  assert.equal(response.status, 200)
+  current = await readState()
+  assert.deepEqual(current.approval.filter((entry) => entry.name.startsWith('session_remove')).map((entry) => entry.approval), [false, false])
+  tools.session_remove = false
+  tools.session_remove_archived = false
+  response = await callApi(h, '/session-utils/api/tools', post({ tools }))
+  assert.equal(response.status, 200)
+  assert.equal(h.tools.has('session_remove'), false)
+  assert.equal(h.tools.has('session_remove_archived'), false)
+  assert.equal(h.state.services.sessionProviders.get('local').capabilities.includes('remove'), false)
+})

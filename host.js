@@ -185,8 +185,72 @@ const READ_TOOLS = Object.freeze([
   'session_command_list',
   'workspace_resolve',
   'workspace_info',
-  'workspace_check_resources'
+  'workspace_check_resources',
+  'session_utils_tools'
 ])
+
+
+/** Purpose-based groups used by the settings page and session_utils_tools. */
+const TOOL_GROUP_DEFS = Object.freeze([
+  { id: 'session-read', zh: '会话查询', en: 'Session queries', tools: Object.freeze([
+    'session_list', 'session_exists', 'session_info', 'session_active', 'session_subagent_list',
+    'session_last_step', 'session_search', 'session_history', 'session_state', 'session_queue',
+    'session_projections', 'session_command_list', 'session_total_usage'
+  ]) },
+  { id: 'session-manage', zh: '会话管理', en: 'Session management', tools: Object.freeze([
+    'session_create', 'session_set_info', 'session_model', 'session_compact', 'session_send',
+    'session_wait', 'session_cancel_sleep', 'session_cancel_wait', 'session_cancel',
+    'session_stop', 'session_jump_wait', 'session_acquiesce_and_continue', 'session_pin',
+    'session_mark', 'session_reorder', 'session_ungroup', 'session_fork', 'session_move',
+    'session_archive', 'session_unarchive', 'session_export', 'session_import',
+    'session_access', 'session_queue_update', 'session_command_run', 'session_attachment'
+  ]) },
+  { id: 'workspace', zh: '工作区', en: 'Workspaces', tools: Object.freeze([
+    'workspace_list', 'workspace_resolve', 'workspace_info', 'workspace_check_resources',
+    'workspace_create', 'workspace_rename', 'workspace_delete', 'workspace_move',
+    'workspace_update_environment', 'workspace_initialize_default', 'workspace_archive_sessions'
+  ]) },
+  { id: 'board', zh: '工作区任务板', en: 'Workspace task board', tools: Object.freeze([
+    'workspace_team_task_list', 'workspace_team_task_get', 'workspace_team_task_create',
+    'workspace_team_task_update', 'workspace_team_task_archive'
+  ]) },
+  { id: 'docs', zh: '文档', en: 'Documentation', tools: Object.freeze([
+    'session_utils_docs', 'session_utils_tools'
+  ]) },
+  { id: 'approvals', zh: '审批', en: 'Approvals', tools: Object.freeze(['session_approval_pass']) },
+  { id: 'danger', zh: '永久删除（高危）', en: 'Permanent removal (high risk)', tools: Object.freeze([
+    'session_remove', 'session_remove_archived'
+  ]) }
+])
+
+/** Metadata for optional tools that are absent when their Host seam is missing. */
+const UNAVAILABLE_TOOL_FALLBACKS = Object.freeze({
+  session_compact: {
+    description: 'Ask an existing Session to compact older context into a durable summary. Optional compaction service is not mounted on this Host.',
+    parameters: { type: 'object', additionalProperties: false, required: ['session_id'], properties: { session_id: { type: 'string' }, workspace_id: { type: 'string' } } },
+    reason: 'Optional service "compaction" is not mounted on this Host.'
+  },
+  session_cancel_sleep: {
+    description: 'End a target Session\'s running sleep without aborting its turn. Optional sleepControl service is not mounted on this Host.',
+    parameters: { type: 'object', additionalProperties: false, required: ['session_id'], properties: { session_id: { type: 'string' }, reason: { type: 'string' } } },
+    reason: 'Optional service "sleepControl" is not mounted on this Host.'
+  },
+  session_cancel_wait: {
+    description: 'End a blocking wait in a target Session through waitControl. Optional waitControl service is not mounted on this Host.',
+    parameters: { type: 'object', additionalProperties: false, required: ['session_id'], properties: { session_id: { type: 'string' }, kind: { type: 'string' }, reason: { type: 'string' } } },
+    reason: 'Optional service "waitControl" is not mounted on this Host.'
+  },
+  session_remove: {
+    description: 'Permanently remove one Session and its stored history. Optional workspaceRegistry.deleteSession is not available on this Host.',
+    parameters: { type: 'object', additionalProperties: false, required: ['session_id'], properties: { session_id: { type: 'string' }, workspace_id: { type: 'string' } } },
+    reason: 'This Host does not expose workspaceRegistry.deleteSession, so permanent removal is unavailable.'
+  },
+  session_remove_archived: {
+    description: 'Permanently remove archived Sessions as a batch. Optional workspaceRegistry.deleteSession is not available on this Host.',
+    parameters: { type: 'object', additionalProperties: false, properties: { workspace_id: { type: 'string' }, all_workspaces: { type: 'boolean' }, dry_run: { type: 'boolean' } } },
+    reason: 'This Host does not expose workspaceRegistry.deleteSession, so permanent removal is unavailable.'
+  }
+})
 
 /** Every tool the settings page can toggle. */
 const APPROVAL_TOOLS = Object.freeze([...READ_TOOLS, ...WRITE_TOOLS])
@@ -7673,6 +7737,195 @@ export function apply(ctx, config = {}) {
     isConcurrencySafe: () => true,
     async execute() {
       return { ok: true, initialPrompt: INITIAL_PROMPT, skills: conceptSkillIndex() }
+    }
+  })
+
+
+  // ── session_utils_tools ─────────────────────────────────────────────────
+
+  /** Category descriptor for one tool name (unknown names fall back to "other"). */
+  function toolGroupInfo(name) {
+    for (const group of TOOL_GROUP_DEFS) {
+      if (group.tools.includes(name)) return group
+    }
+    return { id: 'other', zh: '其他', en: 'Other' }
+  }
+
+  /** Build the complete plugin tool catalog, including currently unregistered tools. */
+  function buildToolCatalog() {
+    const entries = []
+    const seen = new Set()
+    const push = (name) => {
+      if (seen.has(name)) return
+      seen.add(name)
+      const entry = toolEntries.get(name)
+      const fallback = UNAVAILABLE_TOOL_FALLBACKS[name]
+      if (entry === undefined && fallback === undefined) return
+      const group = toolGroupInfo(name)
+      const available = entry !== undefined
+      const registered = available && entry.unregister !== undefined
+      const enabled = available ? !disabledTools.has(name) : false
+      const approval = requiresApproval(name)
+      const write = WRITE_TOOLS.includes(name)
+      const defaultEnabled = !DEFAULT_DISABLED_TOOLS.includes(name)
+      const status = registered ? 'active' : available ? 'inactive' : 'unavailable'
+      let reason
+      if (!available) reason = fallback.reason
+      else if (!registered) {
+        reason = DEFAULT_DISABLED_TOOLS.includes(name)
+          ? 'Disabled by default (high-risk) in Session Utils settings; enable it in Settings -> 会话工具 -> 工具列表.'
+          : 'Disabled in Session Utils settings; enable it in Settings -> 会话工具 -> 工具列表.'
+      }
+      const definition = available ? entry.registered : undefined
+      const base = {
+        name,
+        group: group.id,
+        groupZh: group.zh,
+        groupEn: group.en,
+        active: registered,
+        registered,
+        enabled,
+        available,
+        status,
+        approval,
+        write,
+        readOnly: !write,
+        defaultEnabled,
+        timeoutMs: definition !== undefined && typeof definition.timeoutMs === 'number' ? definition.timeoutMs : null,
+        description: available ? (definition.description ?? '') : fallback.description,
+        ...(reason === undefined ? {} : { reason })
+      }
+      entries.push({ base, definition, fallback })
+    }
+    for (const group of TOOL_GROUP_DEFS) for (const name of group.tools) push(name)
+    for (const name of [...toolEntries.keys()].sort()) push(name)
+    return entries
+  }
+
+  registerTool(ctx.tools, {
+    name: 'session_utils_tools',
+    description:
+      'List this Session Utils plugin\'s tools, including tools that are currently unregistered (inactive because they are disabled in settings, or unavailable because an optional Host service is missing). ' +
+      'Each entry shows its group, active/registered state, enabled setting, status (active / inactive / unavailable), whether approval is required (false = 无需审批), read/write class, defaultEnabled, timeout, description and an optional reason for being inactive. ' +
+      'Read-only, no approval. Optional filters: group (session-read, session-manage, workspace, board, docs, approvals, danger), status, include_schemas=true to include parameters and outputSchema.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        group: {
+          type: 'string',
+          description: 'Only return tools of this group: session-read, session-manage, workspace, board, docs, approvals, danger.'
+        },
+        status: {
+          type: 'string',
+          enum: ['active', 'inactive', 'unavailable'],
+          description: 'Only return tools with this status: active (registered), inactive (disabled in settings) or unavailable (optional Host seam missing).'
+        },
+        include_schemas: {
+          type: 'boolean',
+          description: 'When true, include each tool\'s parameters and outputSchema (default false).'
+        }
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'version', 'total', 'counts', 'tools'],
+        properties: {
+          ok: { type: 'boolean' },
+          version: { type: 'string' },
+          total: { type: 'integer' },
+          counts: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['total', 'active', 'inactive', 'unavailable', 'enabled', 'disabled', 'approvalRequired', 'noApproval'],
+            properties: {
+              total: { type: 'integer' },
+              active: { type: 'integer' },
+              inactive: { type: 'integer' },
+              unavailable: { type: 'integer' },
+              enabled: { type: 'integer' },
+              disabled: { type: 'integer' },
+              approvalRequired: { type: 'integer' },
+              noApproval: { type: 'integer' }
+            }
+          },
+          tools: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['name', 'group', 'groupZh', 'groupEn', 'active', 'registered', 'enabled', 'available', 'status', 'approval', 'write', 'readOnly', 'defaultEnabled', 'timeoutMs', 'description'],
+              properties: {
+                name: { type: 'string' },
+                group: { type: 'string' },
+                groupZh: { type: 'string' },
+                groupEn: { type: 'string' },
+                active: { type: 'boolean' },
+                registered: { type: 'boolean' },
+                enabled: { type: 'boolean' },
+                available: { type: 'boolean' },
+                status: { type: 'string', enum: ['active', 'inactive', 'unavailable'] },
+                approval: { type: 'boolean' },
+                write: { type: 'boolean' },
+                readOnly: { type: 'boolean' },
+                defaultEnabled: { type: 'boolean' },
+                timeoutMs: { oneOf: [{ type: 'number' }, { type: 'null' }] },
+                description: { type: 'string' },
+                reason: { type: 'string' },
+                parameters: { type: 'object' },
+                outputSchema: { oneOf: [{ type: 'object' }, { type: 'null' }] }
+              }
+            }
+          }
+        }
+      },
+      render: (_args, value) => jsonBlock(value)
+    },
+    timeoutMs: 5000,
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const groupIds = TOOL_GROUP_DEFS.map((group) => group.id)
+      if (input.group !== undefined && typeof input.group !== 'string') throw new Error('group must be a string.')
+      const group = typeof input.group === 'string' ? input.group.trim() : ''
+      if (group.length > 0 && !groupIds.includes(group)) {
+        throw new Error(`Unknown group "${group}". Known groups: ${groupIds.join(', ')}.`)
+      }
+      const statuses = ['active', 'inactive', 'unavailable']
+      if (input.status !== undefined && typeof input.status !== 'string') throw new Error('status must be a string.')
+      const status = typeof input.status === 'string' ? input.status.trim() : ''
+      if (status.length > 0 && !statuses.includes(status)) {
+        throw new Error(`Unknown status "${status}". Known statuses: ${statuses.join(', ')}.`)
+      }
+      if (input.include_schemas !== undefined && typeof input.include_schemas !== 'boolean') {
+        throw new Error('include_schemas must be a boolean.')
+      }
+      const includeSchemas = input.include_schemas === true
+      const tools = buildToolCatalog()
+        .filter(({ base }) => group.length === 0 || base.group === group)
+        .filter(({ base }) => status.length === 0 || base.status === status)
+        .map(({ base, definition, fallback }) => ({
+          ...base,
+          ...(includeSchemas
+            ? {
+                parameters: definition !== undefined ? (definition.parameters ?? { type: 'object', properties: {} }) : fallback.parameters,
+                outputSchema: definition?.output?.schema ?? null
+              }
+            : {})
+        }))
+      const counts = {
+        total: tools.length,
+        active: tools.filter((tool) => tool.status === 'active').length,
+        inactive: tools.filter((tool) => tool.status === 'inactive').length,
+        unavailable: tools.filter((tool) => tool.status === 'unavailable').length,
+        enabled: tools.filter((tool) => tool.enabled).length,
+        disabled: tools.filter((tool) => !tool.enabled).length,
+        approvalRequired: tools.filter((tool) => tool.approval).length,
+        noApproval: tools.filter((tool) => !tool.approval).length
+      }
+      return { ok: true, version: PLUGIN_VERSION, total: tools.length, counts, tools }
     }
   })
 

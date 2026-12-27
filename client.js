@@ -183,7 +183,8 @@ window.__ModuleLoader__.load({
       groupWorkspace: '工作区',
       groupBoard: '工作区任务板',
       groupDanger: '永久删除（高危）',
-      groupSystem: '审批与帮助',
+      groupDocs: '文档',
+      groupApprovals: '审批',
       groupOther: '其他',
       save: '保存',
       saving: '保存中…',
@@ -244,7 +245,8 @@ window.__ModuleLoader__.load({
       groupWorkspace: 'Workspaces',
       groupBoard: 'Workspace task board',
       groupDanger: 'Permanent removal (high risk)',
-      groupSystem: 'Approvals & help',
+      groupDocs: 'Documentation',
+      groupApprovals: 'Approvals',
       groupOther: 'Other',
       save: 'Save',
       saving: 'Saving…',
@@ -313,9 +315,14 @@ window.__ModuleLoader__.load({
         tools: Object.freeze(['session_remove', 'session_remove_archived'])
       },
       {
-        id: 'system',
-        labelKey: 'groupSystem',
-        tools: Object.freeze(['session_approval_pass', 'session_utils_docs'])
+        id: 'docs',
+        labelKey: 'groupDocs',
+        tools: Object.freeze(['session_utils_docs', 'session_utils_tools'])
+      },
+      {
+        id: 'approvals',
+        labelKey: 'groupApprovals',
+        tools: Object.freeze(['session_approval_pass'])
       }
     ])
 
@@ -534,6 +541,7 @@ window.__ModuleLoader__.load({
       'tv.title.workspace_team_task_archive': '归档任务',
       'tv.title.session_approval_pass': '处理跨会话审批',
       'tv.title.session_utils_docs': 'Session Utils 概念',
+      'tv.title.session_utils_tools': '插件工具列表',
       'tv.noDescription': '未提供操作描述',
       'tv.inspect': '检查',
       'tv.input': '输入',
@@ -606,6 +614,7 @@ window.__ModuleLoader__.load({
       'tv.title.workspace_team_task_archive': 'Archive task',
       'tv.title.session_approval_pass': 'Answer cross-session approval',
       'tv.title.session_utils_docs': 'Session Utils concepts',
+      'tv.title.session_utils_tools': 'Plugin tool list',
       'tv.noDescription': 'no description provided',
       'tv.inspect': 'Inspect',
       'tv.input': 'Input',
@@ -2705,7 +2714,8 @@ window.__ModuleLoader__.load({
       workspace_team_task_update: { icon: 'IconListPenOutlineRegular' },
       workspace_team_task_archive: { icon: 'IconArchiveOutlineRegular' },
       session_approval_pass: { icon: 'IconShieldOutlineRegular' },
-      session_utils_docs: { icon: 'IconSkillOutlineRegular' }
+      session_utils_docs: { icon: 'IconSkillOutlineRegular' },
+      session_utils_tools: { icon: 'IconChecklistOutlineRegular' }
     }
 
     const TOOLVIEW_NAMES = Object.keys(TOOLVIEW_SPECS)

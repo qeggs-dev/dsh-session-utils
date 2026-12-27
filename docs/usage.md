@@ -307,6 +307,11 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 `initialPrompt` 是初始提示词，`skills` 是路由索引（不含正文），`purpose` 由统一包装器附带；该工具也通过
 `sessionUtils.execute` 可用。即使 skill 服务未加载，docs 工具仍可返回静态提示词与索引。
 
+**`session_utils_tools`（工具目录，只读、无需审批）**：通过设置页同一套工具状态返回完整插件目录，包含未注册工具。可选参数：`group`（`session-read` / `session-manage` / `workspace` / `board` / `docs` / `approvals` / `danger`）、`status`（`active` / `inactive` / `unavailable`）、`include_schemas: true`（附带 `parameters` 与 `outputSchema`，默认不附加以控制返回体积）。返回 `{ ok, version, total, counts: { total, active, inactive, unavailable, enabled, disabled, approvalRequired, noApproval }, tools }`；每个工具含 `name`、`group`/`groupZh`/`groupEn`、`active`、`registered`、`enabled`、`available`、`status`、`approval`（`false` 即无需审批）、`write`、`readOnly`、`defaultEnabled`、`timeoutMs`、`description`，未激活时带 `reason`。
+
+- `active` / `registered`：当前确实注册给模型；`enabled`：设置页「启用」开关状态；`status`: `active`（已注册）、`inactive`（被设置关闭，如默认关闭的高危永久删除工具）、`unavailable`（可选 Host 服务/接口缺失，如无 `compaction` 时的 `session_compact`、无 `deleteSession` 时的 `session_remove*`）。
+- `docs` 组包含 `session_utils_docs` 与 `session_utils_tools`；`session_utils_tools` 自身在列表中为 `active: true`、`approval: false`（无需审批）。
+
 ## session_search
 
 用正则表达式搜索会话内容，返回**所有**匹配（不是只返回第一处）。参数：
@@ -590,11 +595,11 @@ zip 内只有一个 `session.json`：`format: "dsh-session-utils/session-export"
 
 ## 会话中的 ToolView
 
-59 个工具都在 `tool.call.toolview` keyed slot 注册了自定义行（priority `-10`，覆盖内置的 `session_search` 行）。
+60 个工具都在 `tool.call.toolview` keyed slot 注册了自定义行（priority `-10`，覆盖内置的 `session_search` 行）。
 标题与摘要跟随宿主语言（zh / zh-CN / en / en-US），图标使用 DSH 官方 primitives；不依赖 Host 的 `presentCall`。
 
 - 折叠行是「官方图标 + 工具标题 · 操作描述」：摘要是本次调用时模型填写的必填 `description`（工具 schema 中写明为这次调用的目的/意图），而不是执行的参数值或结果内容。例如 `搜索会话 · 查找发布版本相关讨论`、`移动会话 · 把会话移到发布工作区继续整理`、`模型设置 · 调整模型以处理更深入的推理`；不会显示搜索正则、消息正文、目标 id、模型等级变化或压缩计数。
-- 所有 59 个工具统一采用这一规则，运行前/运行中/成功/失败/停止都只显示该目的描述；连续空白折叠为单行，超长保护为 500 字符。缺少 `description` 的旧记录或异常输入显示本地化回退「未提供操作描述 / no description provided」；尚未准备参数时显示「准备中…」。这只会影响折叠摘要，不会修改会话、调用参数或日志。
+- 所有 60 个工具统一采用这一规则，运行前/运行中/成功/失败/停止都只显示该目的描述；连续空白折叠为单行，超长保护为 500 字符。缺少 `description` 的旧记录或异常输入显示本地化回退「未提供操作描述 / no description provided」；尚未准备参数时显示「准备中…」。这只会影响折叠摘要，不会修改会话、调用参数或日志。
 - 展开后仍是格式化 JSON 的 **输入 / 输出** 卡片（超长输出预览保留前 24,000 字符并注明省略数量），
   同时显示官方 Inspect 按钮（宿主提供时）。失败时操作描述用错误色显示，展开区保留完整错误输出；停止/中断的调用保留业务图标，状态可供读屏识别。
 - 运行前 / 运行中沿用宿主 `DisclosureRow` 的 shimmer、悬停与键盘展开交互；ToolView 的样式与主题 token 随宿主亮暗主题变化。

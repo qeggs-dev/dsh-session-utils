@@ -57,6 +57,8 @@ api.describe('session_send')
 `skill` 工具读取；服务缺失时 docs 工具仍可返回初始提示词与索引。工具本身不读取会话上下文（无需 `callerSession`），
 但通过 `api.execute('session_utils_docs', …)` 调用仍按统一约定需要 `options.agent`，并需要 `description`。
 
+工具目录入口 `session_utils_tools` 同样出现在 `api.operations()` 中：只读、无需审批，返回全部插件工具（含未注册/不可用项）、状态与属性，详见 [usage.md](usage.md)。
+
 ## 注册提供方
 
 `providers` 与 [providers.md](providers.md) 里的 `sessionProviders` 是同一注册表：

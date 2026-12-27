@@ -24,7 +24,7 @@
 这些值同时也是插件行 `config` 的默认值；`config` 只在没有保存过设置文件时生效。
 ## 权限
 
-列表包含**全部工具**并按下表用途分组（会话查询 / 会话管理 / 工作区 / 工作区任务板 / 永久删除（高危）/ 审批与帮助）；未在映射内的新工具会回落到「其他」。每组标题行两个开关与单行含义一致但作用于整组，可**批量管理**：
+列表包含**全部工具**并按下表用途分组（会话查询 / 会话管理 / 工作区 / 工作区任务板 / 文档 / 审批 / 永久删除（高危））；未在映射内的新工具会回落到「其他」。每组标题行两个开关与单行含义一致但作用于整组，可**批量管理**：
 
 - **分组启用开关**：整组全部启用时显示开；任意成员关闭（含部分启用）时显示关。点击后若组内有成员关闭则一次性启用整组，否则一次性停用整组；启用类变更立即调用一次 `/session-utils/api/tools` 保存并对组内每个工具生效，对默认关闭的高危组可一键显式启用/停用。
 - **分组审批开关**：整组全部需审批时显示开；任意成员免审批时显示关。点击后若组内有成员免审批则整组设为需审批，否则整组设为免审批；与单行审批开关一样先更新页面，点击「保存」后一次 `/session-utils/api/approval` 持久化。
@@ -38,8 +38,9 @@
 | 会话管理 | `session_create`、`session_set_info`、`session_model`、`session_compact`、`session_send`、`session_wait`、`session_cancel_sleep`、`session_cancel_wait`、`session_cancel`、`session_stop`、`session_jump_wait`、`session_acquiesce_and_continue`、`session_pin`、`session_mark`、`session_reorder`、`session_ungroup`、`session_fork`、`session_move`、`session_archive`、`session_unarchive`、`session_export`、`session_import`、`session_access`、`session_queue_update`、`session_command_run`、`session_attachment` |
 | 工作区 | `workspace_list`、`workspace_resolve`、`workspace_info`、`workspace_check_resources`、`workspace_create`、`workspace_rename`、`workspace_delete`、`workspace_move`、`workspace_update_environment`、`workspace_initialize_default`、`workspace_archive_sessions` |
 | 工作区任务板 | `workspace_team_task_list`、`workspace_team_task_get`、`workspace_team_task_create`、`workspace_team_task_update`、`workspace_team_task_archive` |
+| 文档 | `session_utils_docs`、`session_utils_tools` |
+| 审批 | `session_approval_pass` |
 | 永久删除（高危） | `session_remove`、`session_remove_archived` |
-| 审批与帮助 | `session_approval_pass`、`session_utils_docs` |
 
 | 分组 | 工具 | 默认 |
 |---|---|---|
@@ -59,6 +60,7 @@
 | 读 | `session_projections` | 不审批 |
 | 读 | `session_queue` | 不审批 |
 | 读 | `session_command_list` | 不审批 |
+| 读 | `session_utils_tools`（文档 / 工具目录） | 不审批（只读、默认启用） |
 | 读 | `workspace_resolve` | 不审批 |
 | 读 | `workspace_info` | 不审批 |
 | 读 | `workspace_check_resources` | 不审批 |

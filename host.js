@@ -150,6 +150,17 @@ const WRITE_TOOLS = Object.freeze([
   'workspace_initialize_default'
 ])
 
+/**
+ * Tools that are not offered until the user explicitly enables them.
+ *
+ * Permanent deletion is irreversible, so both deletion tools default to off
+ * in Settings (and stay disabled unless the user opts in).
+ */
+const DEFAULT_DISABLED_TOOLS = Object.freeze([
+  'session_remove',
+  'session_remove_archived'
+])
+
 /** Read-only tools; their approval prompt defaults to off. */
 const READ_TOOLS = Object.freeze([
   'workspace_list',
@@ -692,8 +703,8 @@ export function apply(ctx, config = {}) {
 
   /** Live registration per tool, so the settings page can unregister one. */
   const toolEntries = new Map()
-  /** Tool names the settings page switched off; they are not registered at all. */
-  const disabledTools = new Set()
+  /** Tool names that are not registered; high-risk tools start here. */
+  const disabledTools = new Set(DEFAULT_DISABLED_TOOLS)
 
   /**
    * Purpose of the currently executing call, keyed by its run context.
@@ -779,6 +790,16 @@ export function apply(ctx, config = {}) {
         entry.unregister = undefined
       }
     }
+    // Keep the built-in local provider's advertised capabilities in step with
+    // the only provider operation that maps to a default-off high-risk tool.
+    if (name === 'session_remove') {
+      const localEntry = providerRegistry.get(LOCAL_NAMESPACE)
+      if (localEntry !== undefined && typeof localEntry.provider.remove === 'function') {
+        const index = localEntry.capabilities.indexOf('remove')
+        if (enabled && index < 0) localEntry.capabilities.push('remove')
+        else if (!enabled && index >= 0) localEntry.capabilities.splice(index, 1)
+      }
+    }
     return true
   }
 
@@ -829,6 +850,9 @@ export function apply(ctx, config = {}) {
       const definition = definitions.get(name)
       if (definition === undefined) {
         throw new Error(`Unknown session-utils operation "${name}". Known operations: ${[...definitions.keys()].sort().join(', ')}.`)
+      }
+      if (disabledTools.has(name)) {
+        throw new Error(`Tool "${name}" is disabled in Session Utils settings. Enable it in Settings -> 会话工具 -> 工具列表 before calling it.`)
       }
       if (args === null || typeof args !== 'object' || Array.isArray(args)) {
         throw new Error(`sessionUtils.execute("${name}") requires an argument object.`)
@@ -1525,6 +1549,9 @@ export function apply(ctx, config = {}) {
     const definition = definitions.get(toolName)
     if (definition === undefined) {
       throw new Error(`The built-in local provider does not implement "${toolName}".`)
+    }
+    if (disabledTools.has(toolName)) {
+      throw new Error(`Tool "${toolName}" is disabled in Session Utils settings. Enable it in Settings -> 会话工具 -> 工具列表 before calling it.`)
     }
     return definition.execute(args, exec)
   }
@@ -6216,7 +6243,8 @@ export function apply(ctx, config = {}) {
         'Deleting a root Session also removes its subagent and side-conversation descendants (ordinary forks stay); a subagent whose parent still exists cannot be removed on its own. Active work in the removed Sessions is stopped first, and if it cannot be released in time the call fails without deleting stored data. ' +
         'Requires an explicit session_id. The caller itself, or an ancestor root whose deletion would include the caller, is refused. Returns deletedSessionIds with the root first. ' +
         'An unknown Session fails; deletion is not idempotent. A write operation: confined callers are asked once with the permanent-deletion warning; the default workspace boundary applies. ' +
-        'Only registered when the Host session manager exposes workspaceRegistry.deleteSession; the active persistence backend must also support deletion.',
+        'Only available when the Host session manager exposes workspaceRegistry.deleteSession; the active persistence backend must also support deletion. ' +
+        'High-risk operation: disabled by default in Session Utils settings and only registered after the user explicitly enables it.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -8177,6 +8205,11 @@ export function apply(ctx, config = {}) {
     cancelWait: (args, exec) => runLocalTool('session_cancel_wait', args, exec)
   }
   providerRegistry.register(LOCAL_NAMESPACE, localProvider, { title: 'This machine' })
+  if (disabledTools.has('session_remove')) {
+    const localEntry = providerRegistry.get(LOCAL_NAMESPACE)
+    const index = localEntry === undefined ? -1 : localEntry.capabilities.indexOf('remove')
+    if (index >= 0) localEntry.capabilities.splice(index, 1)
+  }
 
   /**
    * Resolve the exact Host Agent that owns one Session for the optional
@@ -9258,7 +9291,8 @@ export function apply(ctx, config = {}) {
         'Permanently remove archived Sessions as a batch. Scope must be explicit: pass workspace_id to remove archived Sessions accounted to that workspace, or all_workspaces=true to consider every archived Session. ' +
         'dry_run defaults to true and only previews candidates (candidate ids in candidates, no approval, nothing deleted); pass dry_run=false to actually remove them one root at a time with one approval. ' +
         'Each root deletion also removes its subagent and side-conversation descendants and clears registry references; ordinary forks stay. Deletion is irreversible; failures are returned per Session with the ids already removed. ' +
-        'Requires the Host to expose workspaceRegistry.deleteSession and the persistence backend to support deletion.',
+        'Requires the Host to expose workspaceRegistry.deleteSession and the persistence backend to support deletion. ' +
+        'High-risk operation: disabled by default in Session Utils settings and only registered after the user explicitly enables it.',
       parameters: {
         type: 'object',
         additionalProperties: false,

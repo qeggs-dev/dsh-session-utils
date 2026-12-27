@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { Readable } from 'node:stream'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -44,6 +44,9 @@ function sampleEvents(id = 'session-source') {
  * @param {object} [options] - scenario overrides.
  */
 function harness(options = {}) {
+  // Isolate the persisted settings file per harness so tests never inherit a
+  // previous test's tool enable/approval toggles.
+  rmSync(join(process.env.DSH_PROFILE_DIR, 'session-utils.json'), { force: true })
   const config = { wakeGraceMs: 0, ...(options.config ?? {}) }
   const webRoutes = new Map()
   const waitProviders = new Map()
@@ -3690,6 +3693,23 @@ async function callApi(h, path, options = {}) {
   return response
 }
 
+/** Enable tools through the real settings API (requires a webServer harness). */
+async function enableTools(h, names) {
+  const token = JSON.parse((await callApi(h, '/session-utils/api/token')).payload).token
+  const headers = { 'x-dsh-session-utils': token, 'content-type': 'application/json', origin: 'dsh-app://app' }
+  const response = await callApi(h, '/session-utils/api/tools', {
+    method: 'POST', headers, body: JSON.stringify({ tools: Object.fromEntries(names.map((name) => [name, true])) })
+  })
+  assert.equal(response.status, 200)
+}
+
+/** Build a harness with the high-risk permanent-removal tools explicitly enabled. */
+async function harnessWithDeleteTools(options = {}) {
+  const h = harness({ webServer: true, ...options })
+  await enableTools(h, ['session_remove', 'session_remove_archived'])
+  return h
+}
+
 /** Read every state event already written to a fake SSE response. */
 function sseStates(response) {
   return response.chunks
@@ -4442,7 +4462,7 @@ test('UI search endpoint reuses every session_search scope and enforces the same
 })
 
 test('session_remove permanently removes through deleteSession and reports cascaded ids', async () => {
-  const h = harness({
+  const h = await harnessWithDeleteTools({
     mode: 'workspace-write',
     deleteResult: ['session-source', 'session-sub', 'session-side']
   })
@@ -4467,7 +4487,7 @@ test('session_remove permanently removes through deleteSession and reports casca
 })
 
 test('session_remove fails closed on rejection and protects self and calling ancestors', async () => {
-  const rejected = harness({ mode: 'workspace-write' })
+  const rejected = await harnessWithDeleteTools({ mode: 'workspace-write' })
   rejected.state.approvalOutcome = 'rejected'
   await assert.rejects(
     () => rejected.tools.get('session_remove').execute({ description: 'remove', session_id: 'session-source' }, rejected.exec),
@@ -4475,13 +4495,13 @@ test('session_remove fails closed on rejection and protects self and calling anc
   )
   assert.equal(rejected.state.calls.filter((call) => call.kind === 'deleteSession').length, 0)
 
-  const self = harness()
+  const self = await harnessWithDeleteTools()
   await assert.rejects(
     () => self.tools.get('session_remove').execute({ description: 'remove self', session_id: 'local:self' }, self.exec),
     /Cannot permanently remove the caller itself/
   )
 
-  const ancestor = harness()
+  const ancestor = await harnessWithDeleteTools()
   ancestor.exec.agent.session.header = { origin: 'subagent', parentSession: 'session-source', cwd: CALLER_CWD }
   await assert.rejects(
     () => ancestor.tools.get('session_remove').execute({ description: 'remove root', session_id: 'session-source' }, ancestor.exec),
@@ -4500,13 +4520,13 @@ test('session_remove maps official deletion failures and rejects unsupported bac
     [{ name: 'WorkspaceSessionDeleteFailedError', remainingSessionIds: ['session-source'], cause: new Error('disk full') }, /Session\(s\) still existing: session-source.*disk full/]
   ]
   for (const [error, pattern] of errorCases) {
-    const h = harness({ deleteSession: () => { throw Object.assign(new Error(error.name), error) } })
+    const h = await harnessWithDeleteTools({ deleteSession: () => { throw Object.assign(new Error(error.name), error) } })
     await assert.rejects(
       () => h.tools.get('session_remove').execute({ description: 'remove', session_id: 'session-source' }, h.exec),
       pattern
     )
   }
-  const backend = harness({ mode: 'workspace-write', deleteSupported: false })
+  const backend = await harnessWithDeleteTools({ mode: 'workspace-write', deleteSupported: false })
   await assert.rejects(
     () => backend.tools.get('session_remove').execute({ description: 'remove', session_id: 'session-source' }, backend.exec),
     /session persistence backend does not support deletion/
@@ -4516,7 +4536,7 @@ test('session_remove maps official deletion failures and rejects unsupported bac
 })
 
 test('session_remove explains live write-holder failures separately from another process', async () => {
-  const h = harness({ deleteSession: () => { throw Object.assign(new Error('owned'), { name: 'SessionAlreadyOwnedError', sessionId: 'session-source' }) } })
+  const h = await harnessWithDeleteTools({ deleteSession: () => { throw Object.assign(new Error('owned'), { name: 'SessionAlreadyOwnedError', sessionId: 'session-source' }) } })
   h.state.agents.set('session-source', h.agentFor('session-source'))
   await assert.rejects(
     () => h.tools.get('session_remove').execute({ description: 'remove live', session_id: 'session-source' }, h.exec),
@@ -4533,7 +4553,7 @@ test('session_remove and session_remove_archived are not registered without dele
 })
 
 test('session_remove_archived previews by default and removes with one approval when dry_run=false', async () => {
-  const h = harness({
+  const h = await harnessWithDeleteTools({
     mode: 'workspace-write',
     archived: ['session-arch-a', 'session-arch-b'],
     deleteSession(id) {
@@ -4573,7 +4593,7 @@ test('session_remove_archived previews by default and removes with one approval 
 })
 
 test('session_remove_archived rejects ambiguous scopes and reports per-session failures', async () => {
-  const h = harness({
+  const h = await harnessWithDeleteTools({
     mode: 'workspace-write',
     archived: ['session-arch-a', 'session-arch-b'],
     deleteSession(id) {
@@ -4599,6 +4619,35 @@ test('session_remove_archived rejects ambiguous scopes and reports per-session f
   assert.equal(result.failed.length, 1)
   assert.equal(result.failed[0].sessionId, 'session-arch-b')
   assert.match(result.failed[0].error, /still held by another DSH process/)
+})
+
+test('permanent removal tools are disabled by default and the local provider refuses them until enabled', async () => {
+  const h = harness({ webServer: true })
+  assert.equal(h.tools.has('session_remove'), false, 'session_remove is not registered by default')
+  assert.equal(h.tools.has('session_remove_archived'), false, 'session_remove_archived is not registered by default')
+  const local = h.state.services.sessionProviders.get('local')
+  assert.equal(local.capabilities.includes('remove'), false, 'local provider does not advertise remove while disabled')
+  await assert.rejects(
+    async () => local.provider.remove({ description: 'try disabled removal', session_id: 'session-source' }, h.exec),
+    /disabled in Session Utils settings/
+  )
+  assert.equal(h.state.calls.filter((call) => call.kind === 'deleteSession').length, 0)
+  const token = JSON.parse((await callApi(h, '/session-utils/api/token')).payload).token
+  const headers = { 'x-dsh-session-utils': token }
+  const state = JSON.parse((await callApi(h, '/session-utils/api/state', { headers })).payload)
+  const byName = new Map(state.approval.map((entry) => [entry.name, entry]))
+  for (const name of ['session_remove', 'session_remove_archived']) {
+    assert.equal(byName.get(name).enabled, false, name + ' is listed as disabled by default')
+    assert.equal(byName.get(name).approval, true, name + ' keeps its write approval default')
+  }
+  await enableTools(h, ['session_remove', 'session_remove_archived'])
+  assert.equal(h.tools.has('session_remove'), true)
+  assert.equal(h.tools.has('session_remove_archived'), true)
+  assert.equal(h.state.services.sessionProviders.get('local').capabilities.includes('remove'), true)
+  const enabledState = JSON.parse((await callApi(h, '/session-utils/api/state', { headers })).payload)
+  const enabledByName = new Map(enabledState.approval.map((entry) => [entry.name, entry]))
+  assert.equal(enabledByName.get('session_remove').enabled, true)
+  assert.equal(enabledByName.get('session_remove_archived').enabled, true)
 })
 
 test('session_history pages the official events API for ordinary and subagent sessions', async () => {
@@ -5151,7 +5200,7 @@ test('session_ungroup detaches membership without touching the Session', async (
 })
 
 test('new Session tools dispatch to remote providers and expose local capabilities', async () => {
-  const h = harness()
+  const h = await harnessWithDeleteTools()
   const local = h.state.services.sessionProviders.get('local')
   for (const operation of ['remove', 'reorder', 'ungroup', 'history', 'state', 'projections', 'queue', 'queueUpdate', 'commandList', 'commandRun', 'attachment']) {
     assert.ok(local.capabilities.includes(operation), 'local provider capability: ' + operation)
@@ -5200,19 +5249,22 @@ test('settings expose every new tool with independent enable and approval switch
   const byName = new Map(state.approval.map((entry) => [entry.name, entry]))
   const readTools = ['session_history', 'session_state', 'session_projections', 'session_queue', 'session_command_list', 'workspace_resolve', 'workspace_info', 'workspace_check_resources']
   const writeTools = ['session_remove', 'session_remove_archived', 'session_queue_update', 'session_command_run', 'session_attachment', 'session_reorder', 'session_ungroup', 'workspace_update_environment', 'workspace_initialize_default']
+  const highRiskTools = ['session_remove', 'session_remove_archived']
   for (const name of [...readTools, ...writeTools]) {
     const entry = byName.get(name)
     assert.ok(entry, 'settings list includes ' + name)
-    assert.equal(entry.enabled, true, name + ' is enabled by default')
+    assert.equal(entry.enabled, !highRiskTools.includes(name), name + (highRiskTools.includes(name) ? ' is disabled by default' : ' is enabled by default'))
     assert.equal(entry.approval, writeTools.includes(name), name + ' uses its category approval default')
   }
+  assert.equal(h.tools.has('session_remove'), false, 'high-risk removal tool is not registered by default')
+  assert.equal(h.tools.has('session_remove_archived'), false, 'high-risk batch removal tool is not registered by default')
   const post = (body) => ({ method: 'POST', headers, body: JSON.stringify(body) })
-  let response = await callApi(h, '/session-utils/api/tools', post({ tools: { session_remove: false } }))
-  assert.equal(response.status, 200)
-  assert.equal(h.tools.has('session_remove'), false, 'disabling a tool unregisters it immediately')
-  response = await callApi(h, '/session-utils/api/tools', post({ tools: { session_remove: true } }))
+  let response = await callApi(h, '/session-utils/api/tools', post({ tools: { session_remove: true } }))
   assert.equal(response.status, 200)
   assert.equal(h.tools.has('session_remove'), true, 'enabling a tool registers it again')
+  response = await callApi(h, '/session-utils/api/tools', post({ tools: { session_remove: false } }))
+  assert.equal(response.status, 200)
+  assert.equal(h.tools.has('session_remove'), false, 'disabling a tool unregisters it immediately')
   response = await callApi(h, '/session-utils/api/approval', post({ approval: { session_remove: false, session_history: true } }))
   assert.equal(response.status, 200)
   const toggled = await readState()

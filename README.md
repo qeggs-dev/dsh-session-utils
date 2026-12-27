@@ -9,7 +9,7 @@
 <p>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2f5fc4?style=flat-square"></a>
   <a href="https://github.com/qeggs-dev/dsh-session-utils"><img alt="DSH plugin" src="https://img.shields.io/badge/DSH-plugin-2f5fc4?style=flat-square"></a>
-  <img alt="Version" src="https://img.shields.io/badge/version-0.25.0-informational?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.25.1-informational?style=flat-square">
   <img alt="Tools" src="https://img.shields.io/badge/tools-59-2f5fc4?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/qeggs-dev/dsh-session-utils?style=flat-square">
   <img alt="Issues" src="https://img.shields.io/github/issues/qeggs-dev/dsh-session-utils?style=flat-square">
@@ -24,7 +24,7 @@
 ## 能力
 
 - **工作区与会话**：`workspace_list`、`workspace_create` / `workspace_rename` / `workspace_delete` / `workspace_move`（新版管理器的工作区生命周期与排序）、`session_list`（支持 offset；对齐置顶优先排序与默认可见性，并带 unread / failed / pendingInteraction / schedules 行状态）、`session_active`、`session_exists`、`session_info`、`session_mark`（已读/未读提醒，与侧栏共享）
-- **新建与整理**：`session_create`（可 `reuse_blank: true` 复用可用的空白会话，也可按父会话派生子代理）、`session_set_info`（改标题/模型/推理强度/preset）、`session_fork`、`session_archive`（可选 `stop_activity` 停止并归档）、`session_unarchive`、`session_remove`（通过官方 `deleteSession` 永久移除，保留普通 fork，级联子代理/side 后代）、`session_remove_archived`（按工作区或全局 `dry_run` 预览并批量清理已归档会话）、`session_pin`（置顶/取消置顶）、`workspace_archive_sessions`（按工作区归档全部未归档会话）、`session_move`（DSH 0.4 只改工作区归属、保留会话 id 与日志）、`session_reorder`（工作区内手动排序）、`session_ungroup`（detach 为未分组）
+- **新建与整理**：`session_create`（可 `reuse_blank: true` 复用可用的空白会话，也可按父会话派生子代理）、`session_set_info`（改标题/模型/推理强度/preset）、`session_fork`、`session_archive`（可选 `stop_activity` 停止并归档）、`session_unarchive`、`session_remove`（**高危、默认关闭**，需在设置页手动启用；通过官方 `deleteSession` 永久移除，保留普通 fork，级联子代理/side 后代）、`session_remove_archived`（**高危、默认关闭**，需在设置页手动启用；按工作区或全局 `dry_run` 预览并批量清理已归档会话）、`session_pin`（置顶/取消置顶）、`workspace_archive_sessions`（按工作区归档全部未归档会话）、`session_move`（DSH 0.4 只改工作区归属、保留会话 id 与日志）、`session_reorder`（工作区内手动排序）、`session_ungroup`（detach 为未分组）
 - **会话数据与队列**：`session_history`（完整分页历史）、`session_state`（被动状态）、`session_projections`（按 key 读投影）、`session_queue`（待处理队列）与 `session_queue_update`（编辑/移除/steer/恢复排队消息）、`session_command_list` / `session_command_run`（可选 `commands` 服务的斜杠命令）、`session_attachment`（按事件导出图片附件）
 - **工作区环境**：`workspace_resolve`（目录/会话解析，返回共享目录的全部工作区）、`workspace_info`（环境资源、会话记账与计数）、`workspace_check_resources`（目录可用性）、`workspace_update_environment`（替换默认环境目录，只影响后续回合）、`workspace_initialize_default`（首次使用默认工作区）
 - **DSH 0.4 工作区环境适配**：同时支持 0.4 的 `defaultEnvironmentId` + `workspaceRegistry.environments.mainDirectory()` 与旧 0.3 的 `Workspace.path` / `Workspace.status()`；`workspace_list.path` 表示默认环境主目录、`pathOk` 实时检查目录，工作区匹配与会话归属优先按 `sessionIds` 记账，多个工作区可同名或共享主目录；`workspace_rename` 不再人为限制同名

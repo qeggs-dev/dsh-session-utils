@@ -640,7 +640,7 @@ zip 内只有一个 `session.json`：`format: "dsh-session-utils/session-export"
 
 ## session_remove
 
-永久移除一个会话及其存储历史（不可撤销）。**仅当 Host 会话管理器暴露官方 `workspaceRegistry.deleteSession` 时才会注册**；当前 DSH 0.4.0-rc.1 已提供。参数：`session_id`（必填；显式 id、可读 agent 名/路径或命名空间）、`workspace_id`（可选授权）。
+永久移除一个会话及其存储历史（不可撤销）。**高危操作，默认关闭**：必须在 设置 → 会话工具 → 工具列表 中手动启用后才会注册给模型；未启用时本地 provider 不提供 `remove` 能力，`sessionUtils.execute` 与 provider 调用也会拒绝执行。**仅当 Host 会话管理器暴露官方 `workspaceRegistry.deleteSession` 时才会可用**；当前 DSH 0.4.0-rc.1 已提供。参数：`session_id`（必填；显式 id、可读 agent 名/路径或命名空间）、`workspace_id`（可选授权）。
 
 - 调用官方 `deleteSession(id)`：先停止删除集合里的活跃工作，再取得删除预留并永久移除存储历史，最后清理工作区记账、归档和置顶引用，并派发 `workspace/session-deleted`。
 - 删除根同时删除它的 `subagent` / `side` 后代；**普通 fork 不在删除集合**。父会话仍然存在的子代理不能单独删除（官方会要求从根删除）。
@@ -653,7 +653,7 @@ zip 内只有一个 `session.json`：`format: "dsh-session-utils/session-export"
 
 ## session_remove_archived
 
-批量清理已归档会话（写操作，仅当 Host 提供 `deleteSession` 时注册）。参数：
+批量清理已归档会话（写操作，**高危操作，默认关闭**，需在设置页手动启用；未启用时本地 provider 不执行任何删除；仅当 Host 提供 `deleteSession` 时可用）。参数：
 
 - `workspace_id`（可选）：只清理该工作区记账中的已归档会话；
 - `all_workspaces`（可选 boolean）：`true` 时考虑全局归档集合（含未分组/孤儿）；与 `workspace_id` 互斥，必须二选一显式指定；

@@ -53,7 +53,7 @@
 - `workspace_resolve` 的目录查询按 Host `findByMainDirectory` 返回全部匹配（DSH 0.4 允许多个工作区共享同名/共享目录），不创建、不改名；会话查询遵守默认工作区边界，跨工作区需显式 `workspace_id`。`workspace_info` 的资源可用性是本次调用时实时检查的结果。`workspace_check_resources` 只描述调用瞬间，Host 不监视目录。
 - `workspace_update_environment` 只替换默认环境的目录资源，不改写任何会话日志或归属；跟随该环境的会话从下一回合开始使用新目录。列表为空、重复目录或新条目不是现有目录时拒绝；已存储但暂时缺失的旧目录可以保留。`workspace_initialize_default` 依赖可选 `workspaceController.initializeDefault`，目录策略由 Host 配置和资格决定；不创建会话或消息。
 - `session_reorder` 只改工作区手动 `sessionIds` 顺序（`Workspace.insertSessionBefore`），不会改变浏览器本地拖拽状态、全局“最近更新”视图排序、归档/置顶或工作区归属；不在任何工作区记账中的会话需先用 `session_move` 挂靠。`session_ungroup` 只 detach 归属，保留会话/日志/归档/置顶，不能操作调用者自身或子代理。
-- 设置页按工具的两个开关（启用 / 审批）对全部 59 个注册入口生效（`session_remove` 系列在旧 Host 不注册；`session_compact` / `session_cancel_*` 在对应可选服务缺失时不注册；命令工具运行时要求 `commands` 服务）。新增工具默认同样注册，读/写审批默认按分类设置；是否关闭启用或调整审批由用户自行决定。
+- 设置页按工具的两个开关（启用 / 审批）对全部 59 个注册入口生效（`session_remove` 系列在旧 Host 不注册；`session_compact` / `session_cancel_*` 在对应可选服务缺失时不注册；命令工具运行时要求 `commands` 服务）。除 `session_remove` / `session_remove_archived` 外，新增工具默认同样注册；两个永久删除高危工具默认不注册（设置页「启用」为关），本地 provider 在禁用时不广告也不执行 `remove`，必须由用户在设置页显式启用；读/写审批默认按分类设置，是否调整审批由用户自行决定。
 - 输入框 Token 总用量仅统计客户端已经收到的投影/会话列表行：刚开始尚无用量记录的子代理以「尚无用量记录」标注；`mode: external` 的外部子代理不计入；`subagentCatalog` 仍在发现时读数可能短暂偏小，目录到达后自动补齐。该功能纯客户端计算，无 Host 请求/轮询/模型调用；必须保持 设置 → 性能与用量 为「详细」，简洁模式有意隐藏；如果旧的独立 `dsh-usage-total` 仍在 profile 启用会重复显示，应仅保留 Session Utils。
 
 - **永久删除与 live 会话（DSH 0.4.0-rc.1 实测）**：官方 `deleteSession` 可成功删除冷会话（存储日志目录删除、`session_exists=false`、搜索不再命中）；但对当前 Host 进程里仍有 live Agent 写句柄的普通会话，会因为 rc.1 只安装了取消回合/任务/定时/子代理的 `workspace/session-stop` 监听器、没有释放普通 Agent 写句柄的提供方而抛 `SessionAlreadyOwnedError`。工具对同进程 live 占用给出「重启 DSH 使其变冷后重试」的可读错误；批量清理会把它记入 `failed` 且不把它当作已删除。归档/置顶等注册表操作本身不受此影响。

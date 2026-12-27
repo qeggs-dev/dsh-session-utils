@@ -24,7 +24,7 @@
 这些值同时也是插件行 `config` 的默认值；`config` 只在没有保存过设置文件时生效。
 ## 权限
 
-列表包含**全部工具**，每行一个开关：
+列表包含**全部工具**，每行两个开关：左侧「启用」决定该工具是否注册给模型（关闭后模型完全看不到它，Host 立即注销；再次打开后恢复），右侧「审批」决定非完全权限时是否每次操作先弹审批。默认：读工具启用且不审批，写工具启用且每次审批；**是否启用某个工具、是否为它开启审批都由用户在设置页自行决定**（包括本次新增的全部工具）。
 
 | 分组 | 工具 | 默认 |
 |---|---|---|
@@ -39,6 +39,14 @@
 | 读 | `workspace_team_task_get` | 不审批 |
 | 读 | `workspace_team_task_list` | 不审批 |
 | 读 | `session_wait` | 不审批 |
+| 读 | `session_history` | 不审批 |
+| 读 | `session_state` | 不审批 |
+| 读 | `session_projections` | 不审批 |
+| 读 | `session_queue` | 不审批 |
+| 读 | `session_command_list` | 不审批 |
+| 读 | `workspace_resolve` | 不审批 |
+| 读 | `workspace_info` | 不审批 |
+| 读 | `workspace_check_resources` | 不审批 |
 | 写 | `session_create` | 每次审批 |
 | 写 | `session_send`（发给别人） | 每次审批 |
 | 写 | `session_set_info` | 每次审批 |
@@ -46,6 +54,15 @@
 | 写 | `session_cancel_wait` | 每次审批 |
 | 写 | `session_archive` | 每次审批 |
 | 写 | `session_unarchive` | 每次审批（未归档的 no-op 不审批） |
+| 写 | `session_remove` | 每次审批；仅当 Host 提供 `deleteSession` 时注册 |
+| 写 | `session_remove_archived` | `dry_run: false` 且确有候选时每次审批；默认预览不审批 |
+| 写 | `session_queue_update` | 每次审批 |
+| 写 | `session_command_run` | 每次审批 |
+| 写 | `session_attachment` | 每次审批（写入文件） |
+| 写 | `session_reorder` | 次序实际变化时审批；无变化不审批 |
+| 写 | `session_ungroup` | 实际移除归属时审批；已未分组不审批 |
+| 写 | `workspace_update_environment` | 每次审批 |
+| 写 | `workspace_initialize_default` | 每次审批 |
 | 写 | `session_pin` | 每次审批（已置顶/未置顶的 no-op 不审批） |
 | 写 | `workspace_archive_sessions` | 每次审批（空工作区不审批） |
 | 写 | `workspace_create` | 每次审批（路径已注册时复用已有工作区、不审批） |

@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync } from 'node:fs'
 import { Readable } from 'node:stream'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -79,6 +79,10 @@ function harness(options = {}) {
     approvalOverride: undefined,
     modelSelection: undefined,
     agentPreset: 'standard',
+    eventsPage: undefined,
+    passiveState: undefined,
+    projectionsValue: undefined,
+    attachmentValue: undefined,
     defaultSelection: { provider: 'deepseek-official', model: 'deepseek-flash' },
     providers: [{ id: 'deepseek-official' }, { id: 'other-provider' }],
     services: {
@@ -192,6 +196,15 @@ function harness(options = {}) {
       async detachSession(sessionId) {
         state.calls.push({ kind: 'detach', workspace: this.id, id: sessionId })
         this.sessionIds = this.sessionIds.filter((entry) => entry !== sessionId)
+      },
+      async insertSessionBefore(sessionId, beforeSessionId) {
+        state.calls.push({ kind: 'insertSessionBefore', workspace: this.id, id: sessionId, beforeId: beforeSessionId })
+        if (!this.sessionIds.includes(sessionId)) throw new Error('session is not accounted')
+        if (beforeSessionId !== undefined && !this.sessionIds.includes(beforeSessionId)) throw new Error('anchor is not accounted')
+        const without = this.sessionIds.filter((entry) => entry !== sessionId)
+        const at = beforeSessionId === undefined ? without.length : without.indexOf(beforeSessionId)
+        without.splice(at, 0, sessionId)
+        this.sessionIds = without
       }
     }
     if (workspaceShape === 'legacy') {
@@ -312,8 +325,11 @@ function harness(options = {}) {
       async list() {
         return { items: [...state.summaries.values()] }
       },
-      async projections({ sessionId }) {
-        const title = state.titles.get(sessionId)
+      async projections(request) {
+        state.calls.push({ kind: 'projections', request })
+        if (typeof state.projectionsValue === 'function') return state.projectionsValue(request)
+        if (state.projectionsValue !== undefined) return state.projectionsValue
+        const title = state.titles.get(request.sessionId)
         return { values: title === undefined ? {} : { title } }
       },
       async prompt(request) {
@@ -352,6 +368,36 @@ function harness(options = {}) {
       async cancel(request) {
         state.calls.push({ kind: 'cancel', request })
         return { accepted: true }
+      },
+      async events(request, signal) {
+        state.calls.push({ kind: 'events', request, signal })
+        if (typeof state.eventsPage === 'function') return state.eventsPage(request, signal)
+        if (state.eventsPage !== undefined) return state.eventsPage
+        return {
+          records: [{ type: 'event', event: { type: 'user/message', seq: 0, time: 1000, data: { content: [{ type: 'text', text: 'history fixture' }] } } }],
+          hasMore: false,
+          cursor: 4
+        }
+      },
+      async state(request, signal) {
+        state.calls.push({ kind: 'state', request, signal })
+        if (typeof state.passiveState === 'function') return state.passiveState(request, signal)
+        if (state.passiveState !== undefined) return state.passiveState
+        return { cursor: 4, active: false, running: false, queue: [], pendingInput: [] }
+      },
+      async updateQueue(request) {
+        state.calls.push({ kind: 'updateQueue', request })
+        return { accepted: true }
+      },
+      async resumeQueue(request) {
+        state.calls.push({ kind: 'resumeQueue', request })
+        return { accepted: true }
+      },
+      async attachment(request) {
+        state.calls.push({ kind: 'attachment', request })
+        if (typeof state.attachmentValue === 'function') return state.attachmentValue(request)
+        if (state.attachmentValue !== undefined) return state.attachmentValue
+        return { attachment: request.attachment, data: Buffer.from('image-bytes').toString('base64') }
       },
       async rename(request) {
         state.calls.push({ kind: 'rename', request })
@@ -432,6 +478,9 @@ function harness(options = {}) {
           eventCount: value.events.length
         }
       },
+      capabilities() {
+        return { delete: options.deleteSupported !== false }
+      },
       async open(id) {
         const value = state.inspected.get(id)
         if (value === undefined) throw new Error(`session "${id}" not found`)
@@ -459,6 +508,18 @@ function harness(options = {}) {
       get pinnedSessionIds() {
         return [...state.pinned]
       },
+      resolveBySession(sessionId) {
+        return workspaces.find((workspace) => workspace.sessionIds.includes(sessionId))
+      },
+      async findByMainDirectory(path) {
+        const wanted = String(path).replace(/[\\/]+$/, '').toLowerCase()
+        return workspaces.filter((workspace) => {
+          const directory = workspace.defaultEnvironmentId === undefined
+            ? workspace.path
+            : environments.get(workspace.defaultEnvironmentId)?.resources[0]?.path
+          return typeof directory === 'string' && directory.replace(/[\\/]+$/, '').toLowerCase() === wanted
+        })
+      },
       ...(workspaceShape === 'legacy' ? {} : {
         environments: {
           mainDirectory(id) {
@@ -468,6 +529,40 @@ function harness(options = {}) {
           },
           get(id) {
             return environments.get(id)
+          },
+          require(id) {
+            const environment = environments.get(id)
+            if (environment === undefined) throw new Error(`Environment ${id} not found`)
+            return environment
+          },
+          async unavailable(resources) {
+            return resources.filter((resource) => {
+              try {
+                return !statSync(resource.path).isDirectory()
+              } catch {
+                return true
+              }
+            })
+          },
+          async setResources(id, resources) {
+            state.calls.push({ kind: 'setResources', id, resources })
+            const environment = environments.get(id)
+            if (environment === undefined) throw new Error(`Environment ${id} not found`)
+            if (!Array.isArray(resources) || resources.length === 0) throw new Error('environment resources must not be empty')
+            const existing = new Set(environment.resources.map((resource) => resource.path))
+            const seen = new Set()
+            for (const resource of resources) {
+              if (seen.has(resource.path)) throw new Error('duplicate environment resource')
+              seen.add(resource.path)
+              if (!existing.has(resource.path)) {
+                let ok = false
+                try { ok = statSync(resource.path).isDirectory() } catch { ok = false }
+                if (!ok) throw new Error(`environment resource ${resource.path} is not an existing directory`)
+              }
+            }
+            environment.resources = resources.map((resource) => ({ kind: 'dir', path: resource.path }))
+            environment.updatedAt = '2026-01-02T00:00:00.000Z'
+            return environment
           }
         }
       }),
@@ -560,7 +655,25 @@ function harness(options = {}) {
         for (const id of candidates) state.archived.add(id)
         state.pinned = state.pinned.filter((id) => !candidates.includes(id))
         return candidates
-      }
+      },
+      ...(options.withoutDeleteSession === true ? {} : {
+        async deleteSession(id) {
+          state.calls.push({ kind: 'deleteSession', id })
+          if (typeof options.deleteSession === 'function') return options.deleteSession(id, { state, workspaces })
+          const removed = options.deleteResult ?? [id]
+          for (const member of removed) {
+            state.inspected.delete(member)
+            state.summaries.delete(member)
+            state.live.delete(member)
+            state.archived.delete(member)
+            state.pinned = state.pinned.filter((entry) => entry !== member)
+            for (const workspace of workspaces) {
+              workspace.sessionIds = workspace.sessionIds.filter((entry) => entry !== member)
+            }
+          }
+          return removed
+        }
+      })
     },
     approval: {
       async request(request) {
@@ -4326,4 +4439,786 @@ test('UI search endpoint reuses every session_search scope and enforces the same
   assert.ok(bounded.body.total > 1)
 
   assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0, 'manual UI search is read-only and needs no agent approval')
+})
+
+test('session_remove permanently removes through deleteSession and reports cascaded ids', async () => {
+  const h = harness({
+    mode: 'workspace-write',
+    deleteResult: ['session-source', 'session-sub', 'session-side']
+  })
+  const result = await h.tools.get('session_remove').execute(
+    { description: 'remove obsolete synthetic session', session_id: 'session-source' },
+    h.exec
+  )
+  assert.equal(result.ok, true)
+  assert.equal(result.sessionId, 'session-source')
+  assert.deepEqual(result.deletedSessionIds, ['session-source', 'session-sub', 'session-side'])
+  assert.equal(result.title, 'session-source title')
+  assert.equal(result.purpose, 'remove obsolete synthetic session')
+  const deleteCall = h.state.calls.find((call) => call.kind === 'deleteSession')
+  assert.equal(deleteCall.id, 'session-source')
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+  const approval = h.state.calls.find((call) => call.kind === 'approval').request
+  assert.equal(approval.toolName, 'session_remove')
+  assert.match(approval.reason, /permanently remove session-source/)
+  assert.match(approval.displayReason.en, /cannot be undone/)
+  assert.match(approval.displayReason.zh, /无法恢复/)
+  assert.match(approval.displayReason.zh, /目的：remove obsolete synthetic session/)
+})
+
+test('session_remove fails closed on rejection and protects self and calling ancestors', async () => {
+  const rejected = harness({ mode: 'workspace-write' })
+  rejected.state.approvalOutcome = 'rejected'
+  await assert.rejects(
+    () => rejected.tools.get('session_remove').execute({ description: 'remove', session_id: 'session-source' }, rejected.exec),
+    /Not approved/
+  )
+  assert.equal(rejected.state.calls.filter((call) => call.kind === 'deleteSession').length, 0)
+
+  const self = harness()
+  await assert.rejects(
+    () => self.tools.get('session_remove').execute({ description: 'remove self', session_id: 'local:self' }, self.exec),
+    /Cannot permanently remove the caller itself/
+  )
+
+  const ancestor = harness()
+  ancestor.exec.agent.session.header = { origin: 'subagent', parentSession: 'session-source', cwd: CALLER_CWD }
+  await assert.rejects(
+    () => ancestor.tools.get('session_remove').execute({ description: 'remove root', session_id: 'session-source' }, ancestor.exec),
+    /ancestor of the calling Session/
+  )
+  assert.equal(ancestor.state.calls.filter((call) => call.kind === 'deleteSession').length, 0)
+})
+
+test('session_remove maps official deletion failures and rejects unsupported backends before approval', async () => {
+  const errorCases = [
+    [{ name: 'WorkspaceUnknownSessionError' }, /no longer exists/],
+    [{ name: 'WorkspaceSessionDeleteOriginError' }, /parent Session still exists/],
+    [{ name: 'WorkspaceSessionDeleteUnsupportedError' }, /does not support deletion/],
+    [{ name: 'WorkspaceSessionReleaseTimeoutError', sessionIds: ['session-source'], timeoutMs: 3000 }, /could not stop and release session-source within 3000 ms/],
+    [{ name: 'SessionAlreadyOwnedError', sessionId: 'session-source' }, /still held by another DSH process/],
+    [{ name: 'WorkspaceSessionDeleteFailedError', remainingSessionIds: ['session-source'], cause: new Error('disk full') }, /Session\(s\) still existing: session-source.*disk full/]
+  ]
+  for (const [error, pattern] of errorCases) {
+    const h = harness({ deleteSession: () => { throw Object.assign(new Error(error.name), error) } })
+    await assert.rejects(
+      () => h.tools.get('session_remove').execute({ description: 'remove', session_id: 'session-source' }, h.exec),
+      pattern
+    )
+  }
+  const backend = harness({ mode: 'workspace-write', deleteSupported: false })
+  await assert.rejects(
+    () => backend.tools.get('session_remove').execute({ description: 'remove', session_id: 'session-source' }, backend.exec),
+    /session persistence backend does not support deletion/
+  )
+  assert.equal(backend.state.calls.filter((call) => call.kind === 'approval').length, 0)
+  assert.equal(backend.state.calls.filter((call) => call.kind === 'deleteSession').length, 0)
+})
+
+test('session_remove explains live write-holder failures separately from another process', async () => {
+  const h = harness({ deleteSession: () => { throw Object.assign(new Error('owned'), { name: 'SessionAlreadyOwnedError', sessionId: 'session-source' }) } })
+  h.state.agents.set('session-source', h.agentFor('session-source'))
+  await assert.rejects(
+    () => h.tools.get('session_remove').execute({ description: 'remove live', session_id: 'session-source' }, h.exec),
+    /still held by a live Agent in this DSH Host.*restart DSH so the Session becomes cold/
+  )
+})
+
+test('session_remove and session_remove_archived are not registered without deleteSession', () => {
+  const h = harness({ withoutDeleteSession: true })
+  assert.equal(h.tools.has('session_remove'), false)
+  assert.equal(h.tools.has('session_remove_archived'), false)
+  const capabilities = h.state.services.sessionProviders.get('local').capabilities
+  assert.equal(capabilities.includes('remove'), false)
+})
+
+test('session_remove_archived previews by default and removes with one approval when dry_run=false', async () => {
+  const h = harness({
+    mode: 'workspace-write',
+    archived: ['session-arch-a', 'session-arch-b'],
+    deleteSession(id) {
+      return id === 'session-arch-a' ? ['session-arch-a', 'session-arch-child'] : [id]
+    }
+  })
+  h.addSession('session-arch-a')
+  h.addSession('session-arch-b')
+  h.workspaces[0].sessionIds.push('session-arch-a')
+  h.workspaces[1].sessionIds.push('session-arch-b')
+  const preview = await h.tools.get('session_remove_archived').execute(
+    { description: 'preview cleanup', workspace_id: 'ws-demo' },
+    h.exec
+  )
+  assert.equal(preview.dryRun, true)
+  assert.equal(preview.scope, 'workspace')
+  assert.deepEqual(preview.candidates, ['session-arch-a'])
+  assert.equal(preview.candidateCount, 1)
+  assert.equal(preview.deletedCount, 0)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'deleteSession').length, 0)
+
+  const actual = await h.tools.get('session_remove_archived').execute(
+    { description: 'cleanup demo archive', workspace_id: 'ws-demo', dry_run: false },
+    h.exec
+  )
+  assert.equal(actual.ok, true)
+  assert.equal(actual.dryRun, false)
+  assert.deepEqual(actual.deletedSessionIds, ['session-arch-a', 'session-arch-child'])
+  assert.equal(actual.deletedCount, 2)
+  assert.deepEqual(actual.failed, [])
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+  const approval = h.state.calls.find((call) => call.kind === 'approval').request
+  assert.equal(approval.toolName, 'session_remove_archived')
+  assert.match(approval.displayReason.en, /1 archived Session/)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'deleteSession').length, 1)
+})
+
+test('session_remove_archived rejects ambiguous scopes and reports per-session failures', async () => {
+  const h = harness({
+    mode: 'workspace-write',
+    archived: ['session-arch-a', 'session-arch-b'],
+    deleteSession(id) {
+      if (id === 'session-arch-b') throw Object.assign(new Error('owned'), { name: 'SessionAlreadyOwnedError', sessionId: id })
+      return [id]
+    }
+  })
+  await assert.rejects(
+    () => h.tools.get('session_remove_archived').execute({ description: 'none' }, h.exec),
+    /Pass workspace_id.*or all_workspaces=true/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_remove_archived').execute({ description: 'both', workspace_id: 'ws-demo', all_workspaces: true }, h.exec),
+    /either workspace_id or all_workspaces=true, not both/
+  )
+  const result = await h.tools.get('session_remove_archived').execute(
+    { description: 'cleanup all', all_workspaces: true, dry_run: false },
+    h.exec
+  )
+  assert.equal(result.ok, false)
+  assert.equal(result.scope, 'all')
+  assert.deepEqual(result.deletedSessionIds, ['session-arch-a'])
+  assert.equal(result.failed.length, 1)
+  assert.equal(result.failed[0].sessionId, 'session-arch-b')
+  assert.match(result.failed[0].error, /still held by another DSH process/)
+})
+
+test('session_history pages the official events API for ordinary and subagent sessions', async () => {
+  const h = harness()
+  h.state.eventsPage = {
+    records: [{ type: 'event', event: { type: 'assistant/message', seq: 8, time: 1008, data: { message: { content: [{ type: 'text', text: 'full history text' }] } } } }],
+    hasMore: true,
+    cursor: 8
+  }
+  const result = await h.tools.get('session_history').execute(
+    { description: 'read history', session_id: 'session-source', before_seq: 10, through_seq: 12, max_messages: 20, min_messages: 2, min_turns: 1 },
+    h.exec
+  )
+  assert.equal(result.ok, true)
+  assert.equal(result.sessionId, 'session-source')
+  assert.equal(result.addressKind, 'session')
+  assert.equal(result.cursor, 8)
+  assert.equal(result.hasMore, true)
+  assert.equal(result.records[0].event.seq, 8)
+  const call = h.state.calls.find((entry) => entry.kind === 'events')
+  assert.deepEqual(call.request, {
+    address: { kind: 'session', sessionId: 'session-source' },
+    beforeSeq: 10,
+    throughSeq: 12,
+    maxMessages: 20,
+    turnWindow: { minMessages: 2, minTurns: 1 }
+  })
+  await assert.rejects(
+    () => h.tools.get('session_history').execute({ description: 'bad window', session_id: 'session-source', min_messages: 2 }, h.exec),
+    /must be supplied together/
+  )
+
+  h.addSession('session-child', {
+    meta: { parentSession: 'session-source', origin: 'subagent', delegationDepth: 1 },
+    summary: { parentSessionId: 'session-source', origin: 'subagent' }
+  })
+  h.state.eventsPage = { records: [], hasMore: false, cursor: 4 }
+  const child = await h.tools.get('session_history').execute(
+    { description: 'read child history', session_id: 'session-child' },
+    h.exec
+  )
+  assert.equal(child.addressKind, 'subagent')
+  const childCall = h.state.calls.filter((entry) => entry.kind === 'events').at(-1)
+  assert.deepEqual(childCall.request.address, {
+    kind: 'subagent',
+    parentSessionId: 'session-source',
+    childSessionId: 'session-child',
+    mode: 'unknown'
+  })
+})
+
+test('session_state and session_queue expose passive state and normalize queue items', async () => {
+  const h = harness()
+  h.state.passiveState = {
+    cursor: 9,
+    active: true,
+    running: true,
+    queue: [{ id: 'msg-1', placement: 'queued', rpcId: 'rpc-1', content: [{ type: 'text', text: 'later' }] }],
+    pendingInput: ['approval', 'question']
+  }
+  const state = await h.tools.get('session_state').execute({ description: 'read state', session_id: 'session-source' }, h.exec)
+  assert.equal(state.cursor, 9)
+  assert.equal(state.active, true)
+  assert.equal(state.running, true)
+  assert.deepEqual(state.pendingInput, ['approval', 'question'])
+  assert.deepEqual(state.queue, [{ id: 'msg-1', placement: 'queued', rpcId: 'rpc-1', content: [{ type: 'text', text: 'later' }] }])
+
+  const queue = await h.tools.get('session_queue').execute({ description: 'read queue', session_id: 'session-source' }, h.exec)
+  assert.equal(queue.available, true)
+  assert.equal(queue.queue.length, 1)
+  assert.equal(queue.queue[0].id, 'msg-1')
+  assert.deepEqual(queue.pendingInput, ['approval', 'question'])
+
+  h.state.passiveState = { cursor: 1, active: false, running: false, queue: null, pendingInput: [] }
+  const cold = await h.tools.get('session_queue').execute({ description: 'cold queue', session_id: 'session-source' }, h.exec)
+  assert.equal(cold.available, false)
+  assert.deepEqual(cold.queue, [])
+})
+
+test('session_queue_update asks once and maps edit, remove, steer and resume to the Host', async () => {
+  const h = harness({ mode: 'workspace-write' })
+  const edit = await h.tools.get('session_queue_update').execute(
+    { description: 'fix queued prompt', session_id: 'session-source', action: 'edit', item_id: 'msg-1', text: 'updated' },
+    h.exec
+  )
+  assert.equal(edit.accepted, true)
+  assert.equal(edit.action, 'edit')
+  let call = h.state.calls.find((entry) => entry.kind === 'updateQueue')
+  assert.deepEqual(call.request, {
+    sessionId: 'session-source',
+    itemId: 'msg-1',
+    action: { kind: 'edit', content: [{ type: 'text', text: 'updated' }] }
+  })
+  assert.equal(h.state.calls.filter((entry) => entry.kind === 'approval').length, 1)
+  const approval = h.state.calls.find((entry) => entry.kind === 'approval').request
+  assert.doesNotMatch(approval.displayReason.en, /updated/, 'raw replacement text is not in the approval headline')
+  assert.match(approval.displayReason.zh, /目的：fix queued prompt/)
+
+  await h.tools.get('session_queue_update').execute(
+    { description: 'drop queued prompt', session_id: 'session-source', action: 'remove', item_id: 'msg-1' },
+    h.exec
+  )
+  call = h.state.calls.filter((entry) => entry.kind === 'updateQueue').at(-1)
+  assert.deepEqual(call.request.action, { kind: 'remove' })
+
+  await h.tools.get('session_queue_update').execute(
+    { description: 'steer queued prompt', session_id: 'session-source', action: 'steer', item_id: 'msg-1' },
+    h.exec
+  )
+  call = h.state.calls.filter((entry) => entry.kind === 'updateQueue').at(-1)
+  assert.deepEqual(call.request.action, { kind: 'steer' })
+
+  const resumed = await h.tools.get('session_queue_update').execute(
+    { description: 'resume queue', session_id: 'session-source', action: 'resume' },
+    h.exec
+  )
+  assert.equal(resumed.accepted, true)
+  assert.deepEqual(h.state.calls.find((entry) => entry.kind === 'resumeQueue').request, { sessionId: 'session-source' })
+
+  await assert.rejects(
+    () => h.tools.get('session_queue_update').execute(
+      { description: 'blank edit', session_id: 'session-source', action: 'edit', item_id: 'msg-1', text: '   ' },
+      h.exec
+    ),
+    /text must be non-empty/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_queue_update').execute(
+      { description: 'missing item', session_id: 'session-source', action: 'remove' },
+      h.exec
+    ),
+    /item_id is required/
+  )
+})
+
+test('session_projections returns filtered values, migration hints and none', async () => {
+  const h = harness()
+  h.state.projectionsValue = { kind: 'sequenced', asOfSeq: 4, values: { title: 'fixture title', modelSelection: { provider: 'deepseek-official', model: 'deepseek-flash' } } }
+  const filtered = await h.tools.get('session_projections').execute(
+    { description: 'read title projection', session_id: 'session-source', keys: ['title'] },
+    h.exec
+  )
+  assert.equal(filtered.kind, 'sequenced')
+  assert.equal(filtered.asOfSeq, 4)
+  assert.deepEqual(Object.keys(filtered.values), ['title'])
+  assert.equal(filtered.values.title, 'fixture title')
+
+  h.state.projectionsValue = { kind: 'migration-required', values: { title: 'cached hint' } }
+  const migration = await h.tools.get('session_projections').execute(
+    { description: 'migration projections', session_id: 'session-source' },
+    h.exec
+  )
+  assert.equal(migration.kind, 'migration-required')
+  assert.equal('asOfSeq' in migration, false)
+  assert.equal(migration.values.title, 'cached hint')
+
+  h.state.projectionsValue = null
+  const none = await h.tools.get('session_projections').execute(
+    { description: 'absent projections', session_id: 'session-source' },
+    h.exec
+  )
+  assert.equal(none.kind, 'none')
+  assert.deepEqual(none.values, {})
+  await assert.rejects(
+    () => h.tools.get('session_projections').execute({ description: 'empty keys', session_id: 'session-source', keys: [] }, h.exec),
+    /keys must be a non-empty array/
+  )
+})
+
+test('session_command_list and session_command_run use the optional Host commands service', async () => {
+  const h = harness({ mode: 'workspace-write' })
+  const calls = []
+  h.state.services.commands = {
+    list(agent) {
+      calls.push({ kind: 'list', agentId: agent.id })
+      return [
+        { name: 'goal', description: 'Inspect the goal', input: { hint: 'status', attachments: false } },
+        { name: 'compact', description: 'Compact context' }
+      ]
+    },
+    find(agent, name) {
+      calls.push({ kind: 'find', agentId: agent.id, name })
+      return name === 'goal' ? { name: 'goal' } : undefined
+    },
+    async execute(agent, line, attachments, signal) {
+      calls.push({ kind: 'execute', agentId: agent.id, line, attachments, hasSignal: signal instanceof AbortSignal })
+      if (line.startsWith('/goal fail')) return { commandId: 'cmd-fail', result: { kind: 'error', text: 'goal handler failed' } }
+      return { commandId: 'cmd-1', result: { kind: 'success', text: 'goal status ok', sourceEventSeq: 12 } }
+    }
+  }
+  const listed = await h.tools.get('session_command_list').execute(
+    { description: 'list commands', session_id: 'session-source' },
+    h.exec
+  )
+  assert.equal(listed.ok, true)
+  assert.equal(listed.commands.length, 2)
+  assert.equal(listed.commands[0].name, 'goal')
+  assert.equal(listed.commands[0].input.hint, 'status')
+  assert.equal(calls.filter((call) => call.kind === 'list').length, 1)
+
+  const ran = await h.tools.get('session_command_run').execute(
+    { description: 'read goal status', session_id: 'session-source', line: '/goal status' },
+    h.exec
+  )
+  assert.equal(ran.ok, true)
+  assert.equal(ran.command, 'goal')
+  assert.equal(ran.commandId, 'cmd-1')
+  assert.equal(ran.resultText, 'goal status ok')
+  assert.equal(ran.sourceEventSeq, 12)
+  const executeCall = calls.find((call) => call.kind === 'execute')
+  assert.equal(executeCall.line, '/goal status')
+  assert.deepEqual(executeCall.attachments, [])
+  assert.equal(executeCall.hasSignal, true)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+  const approval = h.state.calls.find((call) => call.kind === 'approval').request
+  assert.equal(approval.toolName, 'session_command_run')
+  assert.match(approval.reason, /run \/goal on session-source/)
+  assert.doesNotMatch(approval.displayReason.en, /\/goal status/)
+
+  await assert.rejects(
+    () => h.tools.get('session_command_run').execute(
+      { description: 'fail goal', session_id: 'session-source', line: '/goal fail' },
+      h.exec
+    ),
+    /Slash command \/goal failed.*goal handler failed/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_command_run').execute(
+      { description: 'unknown command', session_id: 'session-source', line: '/missing' },
+      h.exec
+    ),
+    /Slash command \/missing is not available/
+  )
+  const withoutService = harness()
+  await assert.rejects(
+    () => withoutService.tools.get('session_command_list').execute(
+      { description: 'no service', session_id: 'session-source' },
+      withoutService.exec
+    ),
+    /does not expose the slash-command service/
+  )
+  assert.equal(withoutService.state.calls.filter((call) => call.kind === 'approval').length, 0)
+})
+
+test('session_attachment exports an image from an event through the Host attachment service', async () => {
+  const h = harness({ mode: 'workspace-write' })
+  h.addSession('session-source', {
+    events: [
+      { type: 'session/title', seq: 0, data: { title: 'Image session' } },
+      {
+        type: 'user/message',
+        seq: 1,
+        data: {
+          content: [
+            { type: 'text', text: 'look' },
+            { type: 'image', attachment: { attachmentId: 'att-1', mediaType: 'image/png', bytes: 11, width: 2, height: 3 } },
+            { type: 'image', attachment: { attachmentId: 'att-2', mediaType: 'image/jpeg', bytes: 11, width: 4, height: 5 } }
+          ]
+        }
+      }
+    ]
+  })
+  const first = await h.tools.get('session_attachment').execute(
+    { description: 'export screenshot', session_id: 'session-source', seq: 1, path: 'session-attachment-test.png' },
+    h.exec
+  )
+  assert.equal(first.ok, true)
+  assert.equal(first.seq, 1)
+  assert.equal(first.index, 0)
+  assert.equal(first.attachmentId, 'att-1')
+  assert.equal(first.mediaType, 'image/png')
+  assert.equal(first.width, 2)
+  assert.equal(first.height, 3)
+  assert.equal(first.bytes, Buffer.byteLength('image-bytes'))
+  assert.equal(readFileSync(first.path, 'utf8'), 'image-bytes')
+  assert.equal(h.state.calls.find((call) => call.kind === 'attachment').request.attachment.attachmentId, 'att-1')
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+  const second = await h.tools.get('session_attachment').execute(
+    { description: 'export second image', session_id: 'session-source', seq: 1, index: 1, path: 'session-attachment-test-2.jpg' },
+    h.exec
+  )
+  assert.equal(second.attachmentId, 'att-2')
+  assert.equal(second.mediaType, 'image/jpeg')
+  await assert.rejects(
+    () => h.tools.get('session_attachment').execute(
+      { description: 'overwrite without flag', session_id: 'session-source', seq: 1, path: 'session-attachment-test.png' },
+      h.exec
+    ),
+    /already exists; pass overwrite=true/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_attachment').execute(
+      { description: 'missing image index', session_id: 'session-source', seq: 1, index: 9, path: 'missing.png' },
+      h.exec
+    ),
+    /index 9 is unavailable/
+  )
+})
+
+test('workspace_resolve finds all shared-directory workspaces and resolves session ownership', async () => {
+  const h = harness()
+  h.workspaces.push(h.makeWorkspace('ws-copy', 'Demo copy', CALLER_CWD))
+  const byPath = await h.tools.get('workspace_resolve').execute(
+    { description: 'resolve demo directory', path: CALLER_CWD },
+    h.exec
+  )
+  assert.equal(byPath.ok, true)
+  assert.equal(byPath.kind, 'path')
+  assert.equal(byPath.total, 2)
+  assert.equal(byPath.workspaces[0].id, 'ws-demo')
+  assert.equal(byPath.workspaces[1].id, 'ws-copy')
+  assert.equal(byPath.workspaces[0].current, true)
+  assert.equal(byPath.workspaces[0].pathOk, true)
+  assert.equal(byPath.workspaces[0].resources[0].available, true)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0)
+
+  await assert.rejects(
+    () => h.tools.get('workspace_resolve').execute({ description: 'missing dir', path: 'definitely-missing-dir' }, h.exec),
+    /does not exist on this Host/
+  )
+  await assert.rejects(
+    () => h.tools.get('workspace_resolve').execute({ description: 'both inputs', path: CALLER_CWD, session_id: 'session-source' }, h.exec),
+    /Pass exactly one of path or session_id/
+  )
+
+  const bySession = await h.tools.get('workspace_resolve').execute(
+    { description: 'resolve session owner', session_id: 'session-source' },
+    h.exec
+  )
+  assert.equal(bySession.kind, 'session')
+  assert.equal(bySession.sessionId, 'session-source')
+  assert.equal(bySession.total, 1)
+  assert.equal(bySession.workspaces[0].id, 'ws-demo')
+
+  addForeignSession(h)
+  await assert.rejects(
+    () => h.tools.get('workspace_resolve').execute({ description: 'foreign session', session_id: 'session-foreign' }, h.exec),
+    /another workspace/
+  )
+  const granted = await h.tools.get('workspace_resolve').execute(
+    { description: 'foreign session with grant', session_id: 'session-foreign', workspace_id: 'ws-other' },
+    h.exec
+  )
+  assert.equal(granted.workspaces[0].id, 'ws-other')
+})
+
+test('workspace_info returns environment resources, membership and counts', async () => {
+  const h = harness()
+  h.state.archived.add('session-source')
+  h.state.pinned = [SELF_ID]
+  const result = await h.tools.get('workspace_info').execute(
+    { description: 'inspect demo workspace', workspace_id: 'ws-demo' },
+    h.exec
+  )
+  assert.equal(result.ok, true)
+  assert.equal(result.workspace.id, 'ws-demo')
+  assert.equal(result.workspace.title, 'Demo')
+  assert.equal(result.workspace.environmentId, 'env-ws-demo')
+  assert.equal(result.workspace.current, true)
+  assert.deepEqual(result.workspace.sessionIds, ['session-source', SELF_ID])
+  assert.deepEqual(result.workspace.archivedSessionIds, ['session-source'])
+  assert.deepEqual(result.workspace.pinnedSessionIds, [SELF_ID])
+  assert.deepEqual(result.workspace.resources, [{ kind: 'dir', path: CALLER_CWD, available: true }])
+  assert.deepEqual(result.counts, { sessions: 2, archived: 1, pinned: 1 })
+  await assert.rejects(
+    () => h.tools.get('workspace_info').execute({ description: 'missing', workspace_id: 'ws-missing' }, h.exec),
+    /not found|Unknown|no such/i
+  )
+})
+
+test('workspace_check_resources reports available and missing directories', async () => {
+  const h = harness()
+  const missing = join(TEST_WORKSPACE_ROOT, 'missing-check-dir')
+  const checked = await h.tools.get('workspace_check_resources').execute(
+    { description: 'check candidate directories', paths: [CALLER_CWD, missing] },
+    h.exec
+  )
+  assert.equal(checked.checked, 2)
+  assert.equal(checked.items[0].available, true)
+  assert.equal(checked.items[1].available, false)
+  assert.deepEqual(checked.unavailable, [missing])
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0)
+
+  const workspaceCheck = await h.tools.get('workspace_check_resources').execute(
+    { description: 'check workspace directories', workspace_id: 'ws-demo' },
+    h.exec
+  )
+  assert.equal(workspaceCheck.checked, 1)
+  assert.equal(workspaceCheck.items[0].path, CALLER_CWD)
+  await assert.rejects(
+    () => h.tools.get('workspace_check_resources').execute({ description: 'nothing' }, h.exec),
+    /Pass workspace_id or at least one entry in paths/
+  )
+})
+
+test('workspace_update_environment replaces directories with approval and validation', async () => {
+  const h = harness({ mode: 'workspace-write' })
+  const result = await h.tools.get('workspace_update_environment').execute(
+    { description: 'move project directory', workspace_id: 'ws-demo', directories: [FRESH_CWD] },
+    h.exec
+  )
+  assert.equal(result.ok, true)
+  assert.equal(result.workspaceId, 'ws-demo')
+  assert.equal(result.environmentId, 'env-ws-demo')
+  assert.deepEqual(result.resources, [{ kind: 'dir', path: FRESH_CWD }])
+  assert.deepEqual(result.previousDirectories, [CALLER_CWD])
+  assert.deepEqual(h.workspaces[0].defaultEnvironmentId, 'env-ws-demo')
+  const list = await h.tools.get('workspace_list').execute({ description: 'check updated path' }, h.exec)
+  assert.equal(list.workspaces.find((workspace) => workspace.id === 'ws-demo').path, FRESH_CWD)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+  const approval = h.state.calls.find((call) => call.kind === 'approval').request
+  assert.equal(approval.toolName, 'workspace_update_environment')
+  assert.match(approval.displayReason.en, /Session logs and workspace membership are not rewritten/)
+
+  await assert.rejects(
+    () => h.tools.get('workspace_update_environment').execute(
+      { description: 'relative directory', workspace_id: 'ws-demo', directories: ['relative/path'] },
+      h.exec
+    ),
+    /fully qualified absolute directory path/
+  )
+  await assert.rejects(
+    () => h.tools.get('workspace_update_environment').execute(
+      { description: 'duplicate directories', workspace_id: 'ws-demo', directories: [FRESH_CWD, FRESH_CWD] },
+      h.exec
+    ),
+    /must not repeat/
+  )
+  const missing = join(TEST_WORKSPACE_ROOT, 'missing-update-dir')
+  await assert.rejects(
+    () => h.tools.get('workspace_update_environment').execute(
+      { description: 'missing directory', workspace_id: 'ws-demo', directories: [missing] },
+      h.exec
+    ),
+    /Could not update the environment/
+  )
+})
+
+test('workspace_initialize_default uses workspaceController when available', async () => {
+  const h = harness({ mode: 'workspace-write' })
+  await assert.rejects(
+    () => h.tools.get('workspace_initialize_default').execute({ description: 'init without service' }, h.exec),
+    /does not expose the default-workspace initializer/
+  )
+  const calls = []
+  h.state.services.workspaceController = {
+    async initializeDefault(signal) {
+      calls.push(signal)
+      return {
+        workspace: {
+          workspaceId: 'ws-init-default',
+          title: 'default-workspace',
+          path: FRESH_CWD,
+          sessionIds: []
+        }
+      }
+    }
+  }
+  const first = await h.tools.get('workspace_initialize_default').execute(
+    { description: 'initialize default workspace' },
+    h.exec
+  )
+  assert.equal(first.ok, true)
+  assert.equal(first.initialized, true)
+  assert.deepEqual(first.workspace, {
+    id: 'ws-init-default',
+    title: 'default-workspace',
+    path: FRESH_CWD,
+    sessionIds: []
+  })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0] instanceof AbortSignal, true)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+
+  h.state.services.workspaceController.initializeDefault = async () => undefined
+  const ineligible = await h.tools.get('workspace_initialize_default').execute(
+    { description: 'initialize default ineligible' },
+    h.exec
+  )
+  assert.equal(ineligible.initialized, false)
+  assert.equal('workspace' in ineligible, false)
+})
+
+test('session_reorder moves within workspace manual order and skips unchanged writes', async () => {
+  const h = harness({ mode: 'workspace-write' })
+  h.addSession('session-extra')
+  h.workspaces[0].sessionIds.push('session-extra')
+  const moved = await h.tools.get('session_reorder').execute(
+    { description: 'move extra first', session_id: 'session-extra', before_session_id: 'session-source' },
+    h.exec
+  )
+  assert.equal(moved.ok, true)
+  assert.equal(moved.changed, true)
+  assert.equal(moved.workspaceId, 'ws-demo')
+  assert.equal(moved.beforeSessionId, 'session-source')
+  assert.deepEqual(h.workspaces[0].sessionIds, ['session-extra', 'session-source', SELF_ID])
+  assert.equal(h.state.calls.filter((call) => call.kind === 'insertSessionBefore').length, 1)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+
+  const again = await h.tools.get('session_reorder').execute(
+    { description: 'already first', session_id: 'session-extra', before_session_id: 'session-source' },
+    h.exec
+  )
+  assert.equal(again.changed, false)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'insertSessionBefore').length, 1)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+
+  const appended = await h.tools.get('session_reorder').execute(
+    { description: 'move extra to end', session_id: 'session-extra' },
+    h.exec
+  )
+  assert.equal(appended.changed, true)
+  assert.deepEqual(h.workspaces[0].sessionIds, ['session-source', SELF_ID, 'session-extra'])
+  await assert.rejects(
+    () => h.tools.get('session_reorder').execute(
+      { description: 'bad anchor', session_id: 'session-extra', before_session_id: 'session-missing' },
+      h.exec
+    ),
+    /not accounted by workspace/
+  )
+})
+
+test('session_ungroup detaches membership without touching the Session', async () => {
+  const h = harness({ mode: 'workspace-write' })
+  h.addSession('session-extra')
+  h.workspaces[0].sessionIds.push('session-extra')
+  const result = await h.tools.get('session_ungroup').execute(
+    { description: 'ungroup synthetic session', session_id: 'session-extra' },
+    h.exec
+  )
+  assert.equal(result.ok, true)
+  assert.equal(result.changed, true)
+  assert.equal(result.workspaceId, 'ws-demo')
+  assert.equal(result.previousWorkspace, 'Demo')
+  assert.equal(h.workspaces[0].sessionIds.includes('session-extra'), false)
+  assert.ok(h.state.inspected.has('session-extra'), 'the session history remains')
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+
+  const again = await h.tools.get('session_ungroup').execute(
+    { description: 'already ungrouped', session_id: 'session-extra' },
+    h.exec
+  )
+  assert.equal(again.changed, false)
+  assert.equal(again.alreadyUngrouped, true)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+  await assert.rejects(
+    () => h.tools.get('session_ungroup').execute({ description: 'self', session_id: 'local:self' }, h.exec),
+    /Cannot ungroup the caller itself/
+  )
+})
+
+test('new Session tools dispatch to remote providers and expose local capabilities', async () => {
+  const h = harness()
+  const local = h.state.services.sessionProviders.get('local')
+  for (const operation of ['remove', 'reorder', 'ungroup', 'history', 'state', 'projections', 'queue', 'queueUpdate', 'commandList', 'commandRun', 'attachment']) {
+    assert.ok(local.capabilities.includes(operation), 'local provider capability: ' + operation)
+  }
+  const remoteCalls = []
+  h.state.services.sessionProviders.register('demo', {
+    async resolve(ref) { return { sessionId: 'remote-' + ref, kind: 'session' } },
+    async remove(args) {
+      remoteCalls.push({ op: 'remove', args })
+      return { ok: true, sessionId: args.sessionId, deletedSessionIds: [args.sessionId], purpose: args.description }
+    },
+    async history(args) {
+      remoteCalls.push({ op: 'history', args })
+      return { ok: true, sessionId: args.sessionId, addressKind: 'session', cursor: 1, records: [], hasMore: false, purpose: args.description }
+    }
+  })
+  const removed = await h.tools.get('session_remove').execute(
+    { description: 'remote permanent removal', session_id: 'demo:abc' },
+    h.exec
+  )
+  assert.equal(removed.sessionId, 'abc')
+  assert.deepEqual(removed.deletedSessionIds, ['abc'])
+  const history = await h.tools.get('session_history').execute(
+    { description: 'remote history page', session_id: 'demo:abc', max_messages: 10 },
+    h.exec
+  )
+  assert.equal(history.sessionId, 'abc')
+  assert.equal(remoteCalls.length, 2)
+  assert.equal(remoteCalls[0].args.session_id, 'demo:abc')
+  assert.equal(remoteCalls[0].args.sessionId, 'abc')
+  assert.equal(remoteCalls[1].args.max_messages, 10)
+  assert.equal(remoteCalls[1].args.sessionId, 'abc')
+  assert.equal(h.state.calls.filter((call) => call.kind === 'deleteSession').length, 0, 'remote deletion stays on the remote provider')
+})
+
+test('settings expose every new tool with independent enable and approval switches', async () => {
+  const h = harness({ webServer: true, mode: 'workspace-write' })
+  const token = JSON.parse((await callApi(h, '/session-utils/api/token')).payload).token
+  const headers = { 'x-dsh-session-utils': token, 'content-type': 'application/json', origin: 'dsh-app://app' }
+  const readState = async () => {
+    const response = await callApi(h, '/session-utils/api/state', { headers })
+    assert.equal(response.status, 200)
+    return JSON.parse(response.payload)
+  }
+  const state = await readState()
+  const byName = new Map(state.approval.map((entry) => [entry.name, entry]))
+  const readTools = ['session_history', 'session_state', 'session_projections', 'session_queue', 'session_command_list', 'workspace_resolve', 'workspace_info', 'workspace_check_resources']
+  const writeTools = ['session_remove', 'session_remove_archived', 'session_queue_update', 'session_command_run', 'session_attachment', 'session_reorder', 'session_ungroup', 'workspace_update_environment', 'workspace_initialize_default']
+  for (const name of [...readTools, ...writeTools]) {
+    const entry = byName.get(name)
+    assert.ok(entry, 'settings list includes ' + name)
+    assert.equal(entry.enabled, true, name + ' is enabled by default')
+    assert.equal(entry.approval, writeTools.includes(name), name + ' uses its category approval default')
+  }
+  const post = (body) => ({ method: 'POST', headers, body: JSON.stringify(body) })
+  let response = await callApi(h, '/session-utils/api/tools', post({ tools: { session_remove: false } }))
+  assert.equal(response.status, 200)
+  assert.equal(h.tools.has('session_remove'), false, 'disabling a tool unregisters it immediately')
+  response = await callApi(h, '/session-utils/api/tools', post({ tools: { session_remove: true } }))
+  assert.equal(response.status, 200)
+  assert.equal(h.tools.has('session_remove'), true, 'enabling a tool registers it again')
+  response = await callApi(h, '/session-utils/api/approval', post({ approval: { session_remove: false, session_history: true } }))
+  assert.equal(response.status, 200)
+  const toggled = await readState()
+  const updated = new Map(toggled.approval.map((entry) => [entry.name, entry]))
+  assert.equal(updated.get('session_remove').approval, false, 'write approval can be turned off by the user')
+  assert.equal(updated.get('session_history').approval, true, 'read approval can be turned on by the user')
+  const disabledWrite = await readState()
+  assert.equal(disabledWrite.approval.length, state.approval.length, 'tool count remains stable across toggles')
 })

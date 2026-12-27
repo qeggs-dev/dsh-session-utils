@@ -8,32 +8,29 @@
    在目标 `agent.status === 'running'` 时，订阅 DSH 的 `api-session/status` 事件等这一轮结束（**事件驱动，不轮询**），再动手。`session_model` 只追加下一步的模型选择，不等待目标。
    等待上限由 `waitTimeoutMs` 控制（默认 5 分钟）；超时直接报错，**不执行**任何写操作。
    `session_send` 不等——它只等对方收到消息（见下）；`session_archive` 传 `stop_activity: true` 时也不等，直接停止目标的活动并归档。
+   `session_remove` / `session_remove_archived` 也不等待：官方 `deleteSession` 会先请求停止活跃工作再删除；
+   `session_reorder` / `session_ungroup` / `workspace_update_environment` / `session_queue_update` / `session_command_run` 只做各自注册表、队列或命令操作，不等待目标回合结束。
 2. **只有非自己的会话才会阻塞等待**：目标是调用者自己时从不等待（等自己的 turn 结束必然死锁）。
    `session_wait` 因此直接拒绝等待自己；给自己 `session_send` 仍然可以，只是不等待。
-3. **写工具默认要提权，读工具默认不要**：发起方不是 `danger-full-access` 时，
-   `session_create`、`session_send`（发给别人）、`session_set_info`、`session_model`（仅实际修改时；读取不审批）、`session_compact`、`session_cancel_sleep`、`session_cancel_wait`、
-   `session_archive`、`session_unarchive`、`session_pin`、`workspace_archive_sessions`、
-   `session_fork`、`session_move`、`session_access`、`session_stop`、`session_cancel`、
-   `workspace_create`、`workspace_rename`、`workspace_delete`、`workspace_move`
-   **默认每次操作**都要一次用户授权——复用 DSH 自己的审批路径（`approval.request`：`ask` 弹窗、
-   `never` 自动拒绝）。完全权限直接执行。只读的 `workspace_list` / `session_exists` / `session_info` /
-   `session_list` / `session_subagent_list` / `session_search` / `session_active` / `session_wait` 默认从不要求授权；
-   `session_mark` 只改会话的已读/未读提醒（不改会话历史），默认也不要求授权。
-   给自己 `session_send` 也不要求（消息没有离开本会话）。设置页可以按工具关闭写工具的审批，
-   也可以给读工具打开审批。
+3. **写工具默认要提权，读工具默认不要，但每个工具都能由用户单独决定**：发起方不是 `danger-full-access` 时，
+   所有归类为写的工具（包括 `session_remove`、`session_remove_archived`、`session_queue_update`、`session_command_run`、`session_attachment`、`session_reorder`、`session_ungroup`、`workspace_update_environment`、`workspace_initialize_default` 以及原有写工具）
+   **默认每次实际执行**都要一次用户授权——复用 DSH 自己的审批路径（`approval.request`：`ask` 弹窗、`never` 自动拒绝）。完全权限直接执行。
+   所有只读工具（`workspace_list` / `session_history` / `session_state` / `session_projections` / `session_queue` / `session_command_list` / `workspace_resolve` / `workspace_info` / `workspace_check_resources` 及原有读工具）默认从不要求授权；`session_mark` 只改已读/未读提醒，默认也不要求授权。
+   设置页「权限」列出全部工具，每行有 **启用** 与 **审批** 两个独立开关：关闭启用后模型工具列表立即不再出现该工具；打开/关闭审批按工具生效。是否启用某个工具、默认开不开审批完全由用户自行调整；内置默认只是写审批开、读审批关、全部启用。
+   新增工具中的 `session_remove` / `session_remove_archived` 仅在 Host 暴露 `deleteSession` 时注册，`session_command_*` 在缺少可选 `commands` 服务时明确报错。
 4. **所有写操作只对已存在的会话生效**：`session_send` 先按 id 冷读目标，不存在直接报「找不到会话」，
-   绝不会隐式新建；`session_archive` / `session_unarchive` / `session_pin` / `session_fork` / `session_move` / `session_access` 同样先检查存在性。
+   绝不会隐式新建；`session_archive` / `session_unarchive` / `session_remove` / `session_pin` / `session_fork` / `session_move` / `session_access` / `session_history` / `session_state` / `session_queue` / `session_projections` / `session_command_*` / `session_attachment` 同样先检查存在性。
    要确定一个 id 是否有效，用 `session_exists`。
 5. **工作区边界与 `workspace_id`**：默认只允许操作与调用者同一工作区的会话（先按注册工作区比 id，
-   目录未注册时退回比较规范化路径）。**全部 16 个工具都接受可选的 `workspace_id`**（工作区 id / 标题 /
+   目录未注册时退回比较规范化路径）。**会话类工具以及 `workspace_list` 等工具接受可选的 `workspace_id`**（工作区 id / 标题 /
    路径）：给出时目标会话必须属于该工作区，而且这一传参本身就是**这次调用**的跨工作区授权，
    不再需要 `allowCrossWorkspace`。`allowCrossWorkspace: true` 仍然可以一次性放开所有调用。
 6. **归档与置顶集合是全局的**（对齐新版会话管理器）：`session_list` 排除归档会话、置顶会话按置顶列表先行；
    `session_send` / `session_fork` / `session_move` / `session_pin` 拒绝归档会话（先 `session_unarchive`）；
    `session_wait` 不报错，返回 `produced=false`；`session_archive` 返回 `alreadyArchived=true`。
    归档会移除该会话的置顶；取消归档**不会**恢复置顶；`session_unarchive` 对未归档目标是 no-op。
-7. **子智能体会话**不是普通会话：`send` / `wait` / `fork` / `archive` / `move` / `access` / `pin` 用普通 id 寻址时拒绝它们；
-   `<父 id>/<子 id>` 显式寻址除外（但 pin 一律拒绝子代理）；`session_list` 默认不列出子智能体与 `origin=side`
+7. **子智能体会话**不是普通会话：`send` / `wait` / `fork` / `archive` / `move` / `access` / `pin` / `session_reorder` / `session_ungroup` 用普通 id 寻址时拒绝它们；
+   `<父 id>/<子 id>` 显式寻址除外（但 pin 一律拒绝子代理）；`session_remove` 删除根时会级联子代理/side 后代，单独删除父仍存在的子代理由官方接口拒绝；`session_list` 默认不列出子智能体与 `origin=side`
    的会话（`include_subagents: true` / `include_side: true` 可分别包含，与新版会话管理器默认隐藏它们一致）。
 8. **每个工具都必须带 `description` 参数**（审计用）：填写这次调用的目的，不超过 500 字符、
    不能含换行；缺失、空白、控制字符或超长会被直接拒绝，不执行任何操作。这段文字同时出现在
@@ -593,15 +590,24 @@ zip 内只有一个 `session.json`：`format: "dsh-session-utils/session-export"
 
 ## 会话中的 ToolView
 
-42 个工具都在 `tool.call.toolview` keyed slot 注册了自定义行（priority `-10`，覆盖内置的 `session_search` 行）。
+59 个工具都在 `tool.call.toolview` keyed slot 注册了自定义行（priority `-10`，覆盖内置的 `session_search` 行）。
 标题与摘要跟随宿主语言（zh / zh-CN / en / en-US），图标使用 DSH 官方 primitives；不依赖 Host 的 `presentCall`。
 
 - 折叠行是「官方图标 + 工具标题 · 操作描述」：摘要是本次调用时模型填写的必填 `description`（工具 schema 中写明为这次调用的目的/意图），而不是执行的参数值或结果内容。例如 `搜索会话 · 查找发布版本相关讨论`、`移动会话 · 把会话移到发布工作区继续整理`、`模型设置 · 调整模型以处理更深入的推理`；不会显示搜索正则、消息正文、目标 id、模型等级变化或压缩计数。
-- 所有 42 个工具统一采用这一规则，运行前/运行中/成功/失败/停止都只显示该目的描述；连续空白折叠为单行，超长保护为 500 字符。缺少 `description` 的旧记录或异常输入显示本地化回退「未提供操作描述 / no description provided」；尚未准备参数时显示「准备中…」。这只会影响折叠摘要，不会修改会话、调用参数或日志。
+- 所有 59 个工具统一采用这一规则，运行前/运行中/成功/失败/停止都只显示该目的描述；连续空白折叠为单行，超长保护为 500 字符。缺少 `description` 的旧记录或异常输入显示本地化回退「未提供操作描述 / no description provided」；尚未准备参数时显示「准备中…」。这只会影响折叠摘要，不会修改会话、调用参数或日志。
 - 展开后仍是格式化 JSON 的 **输入 / 输出** 卡片（超长输出预览保留前 24,000 字符并注明省略数量），
   同时显示官方 Inspect 按钮（宿主提供时）。失败时操作描述用错误色显示，展开区保留完整错误输出；停止/中断的调用保留业务图标，状态可供读屏识别。
 - 运行前 / 运行中沿用宿主 `DisclosureRow` 的 shimmer、悬停与键盘展开交互；ToolView 的样式与主题 token 随宿主亮暗主题变化。
 - 纯视图逻辑（ToolView 模型、目的摘要、注册键）由 `tests/toolviews.test.mjs` 同步测试；实际浏览器渲染在安装后刷新页面验证。
+
+## 输入框下方的 Token 总用量（合并自 dsh-usage-total）
+
+原 `@local/dsh-usage-total` 插件的功能已并入本插件：在 `conversation.composer.dock` 的 `usage` 读数之后注册 `session-utils-usage-total`（order 2），显示本会话 + 全部子代理（含嵌套）的 **总计**。
+
+- 只在 设置 → 通用设置 → 性能与用量 为 **详细** 时出现；**简洁** 模式与没有子代理的会话不显示，避免干扰原有简洁读数；设置变化通过 `configForms` 实时跟随，无需刷新。
+- 数字全部来自客户端已有状态：主会话读当前会话的 `tokenUsage` 投影；子代理读会话列表行的 `projectionValues.tokenUsage` 与 `projectionsBySession[id].values.tokenUsage`；成员关系是列表行 `parentId`（仅 `origin: subagent`）与各会话 `subagentCatalog` 投影的并集，目录里 `mode: external` 的外部子代理不计入。
+- 点击读数打开总计面板：标题 + 精确合计（千分位）、主会话、子代理（个数；有运行时显示运行中个数）、合计三行；有子代理尚无用量记录时额外显示「其中 N 个尚无用量记录」，底部注明包含嵌套子代理。面板使用宿主 `--dsw-specific-menu` 材质、菜单阴影和主题 token，按视口自动选择上下方向与最大高度；点击外部或 Esc 关闭，滚动/缩放时重新贴靠。
+- 没有 Host 请求、没有轮询、没有额外模型调用；旧 `dsh-usage-total` 独立插件不再需要启用（若同时启用会出现两个读数）。
 
 ## 客户端：复制会话 ID
 
@@ -630,3 +636,109 @@ zip 内只有一个 `session.json`：`format: "dsh-session-utils/session-export"
 - 只给 `session_id`：返回 `{ waiting, count, pending: [{ toolName, reason }] }`；
 - 给 `session_id` + `allow: true/false`：一次性批准或拒绝该会话当前所有待审批请求，返回 `{ passed }`；
 - 需要先在 设置 → 通用 打开 `allowCrossSessionApproval`（允许会话之间通过审批），否则工具直接拒绝执行。
+
+
+## session_remove
+
+永久移除一个会话及其存储历史（不可撤销）。**仅当 Host 会话管理器暴露官方 `workspaceRegistry.deleteSession` 时才会注册**；当前 DSH 0.4.0-rc.1 已提供。参数：`session_id`（必填；显式 id、可读 agent 名/路径或命名空间）、`workspace_id`（可选授权）。
+
+- 调用官方 `deleteSession(id)`：先停止删除集合里的活跃工作，再取得删除预留并永久移除存储历史，最后清理工作区记账、归档和置顶引用，并派发 `workspace/session-deleted`。
+- 删除根同时删除它的 `subagent` / `side` 后代；**普通 fork 不在删除集合**。父会话仍然存在的子代理不能单独删除（官方会要求从根删除）。
+- 拒绝调用者自己，也拒绝作为调用者祖先的根（否则会连带删除正在调用工具的会话）。
+- 需要持久化后端 `capabilities().delete === true`；当前 JSONL 后端支持；SQLite 后端不支持时明确报错且不删数据。
+- 不等待目标回合结束；活跃工作由官方 delete 流程停止。默认审批，审批卡明确写出不可撤销、级联范围、活跃工作会被停止；非完全权限未批准时不执行。
+- **DSH 0.4.0-rc.1 的实际边界**：官方 `deleteSession` 对**冷会话**可成功删除（实机用先前合成会话验证日志目录和搜索结果均清除）；但当前版本没有提供释放普通 live Agent 写句柄的 `workspace/session-stop` 提供方，因此对仍在本 Host 进程中存活的会话会返回 `SessionAlreadyOwnedError`。工具会把这种情况说明为 live 会话占用，并提示重启 DSH 使其变冷后重试；这不影响冷归档会话的清理。
+- 返回 `{ ok, sessionId, title?, deletedSessionIds, purpose }`（`deletedSessionIds` root 排第一，含级联成员）。未知会话直接报错（不幂等）；官方错误映射为可读英文：unknown / subagent origin / unsupported backend / release timeout / already owned / failed with remaining ids。
+- 同一 Host 上另有 `session_remove_archived` 用于批量清理已归档会话。
+
+## session_remove_archived
+
+批量清理已归档会话（写操作，仅当 Host 提供 `deleteSession` 时注册）。参数：
+
+- `workspace_id`（可选）：只清理该工作区记账中的已归档会话；
+- `all_workspaces`（可选 boolean）：`true` 时考虑全局归档集合（含未分组/孤儿）；与 `workspace_id` 互斥，必须二选一显式指定；
+- `dry_run`（可选，**默认 true**）：只预览，返回 `candidates`、`candidateCount`，不审批、不删除；传 `dry_run: false` 才真正删除。
+
+真正删除时只请求一次审批，随后逐个根调用 `deleteSession`。每个根仍保留官方级联语义；候选之间会按已删除集合去重。失败不会回滚已删成员：返回 `ok: false`、`deletedSessionIds` 与逐项 `failed: [{ sessionId, error }]`；无候选时返回空结果且不审批。
+
+## session_history
+
+读取一个会话的完整消息对齐历史页（只读，不等待、不启动 Agent）。参数：`session_id`（必填）、`before_seq`（排他上界，翻旧页）、`through_seq`（包含切点）、`max_messages`（1–200，默认 50）、`min_messages`/`min_turns`（可选，必须成对且 `min_messages <= max_messages`）、`workspace_id`。
+
+- 走 Host `sessionController.events`，返回 `{ ok, sessionId, title?, addressKind: "session" | "subagent", cursor, records, hasMore }`；`records` 内保留完整事件内容（消息、工具调用/结果等），不像 `session_last_step` 只给摘要。
+- 普通会话地址为 `{ kind: "session", sessionId }`；子代理地址自动使用直接父会话 + `mode: "unknown"`（Host 校验）。只读已提交日志，不含流式增量。
+
+## session_state / session_queue
+
+被动状态读取（只读，不等待、不恢复冷会话）：
+
+- `session_state`：参数 `session_id`（必填）、`workspace_id`。返回 `cursor`、`active`、`running`、`queue`（数组或 null）、`pendingInput`（`approval` / `question` / `other` 的采样数组）。
+- `session_queue`：同样参数，聚焦待处理队列：返回 `available`（队列是否可读）、`queue: [{ id, placement, rpcId?, content }]`（`placement` 为 `queued` / `steering` / `context`）、`pendingInput`。没有活 Agent 时 `available: false`、`queue: []`；这些 id 供 `session_queue_update` 使用。
+
+## session_queue_update
+
+修改目标会话的待处理队列（写操作，默认审批）。参数：`session_id`（必填）、`action`（必填）、`item_id`（除 `resume` 外必填，来自 `session_queue`）、`text`（`edit` 必填且非空）、`workspace_id`。
+
+- `edit` → Host `sessionController.updateQueue({ sessionId, itemId, action: { kind: "edit", content: [{ type: "text", text }] } })`；只替换纯文本，不重启当前回合。
+- `remove` → `{ kind: "remove" }`，丢弃该待处理项。
+- `steer` → `{ kind: "steer" }`，把该项提升为当前回合 steer。
+- `resume` → Host `sessionController.resumeQueue({ sessionId })`，让空闲 Agent 按原顺序消费已有队列（不插入新消息）。
+- 返回 `{ ok, sessionId, title?, action, itemId?, accepted: true }`；审批卡只写目标与动作，不把替换正文放进标题。Host 对子代理/冷恢复的限制按原错误返回。
+
+## session_projections
+
+按 key 读取 Host 会话投影（只读）。参数：`session_id`（必填）、`keys`（可选非空字符串数组；省略返回全部）、`workspace_id`。返回：
+
+- `kind: "sequenced"` 时带 `asOfSeq` 与准确 `values`；
+- 迁移未完成时 `kind: "migration-required"`（不带 `asOfSeq`，值为缓存提示）；
+- 会话投影不存在时 `kind: "none"`、`values: {}`；
+- `keys` 过滤缺失的键不会出现在 `values` 中。
+
+## session_command_list / session_command_run
+
+通过可选 Host `commands` 服务操作目标会话 Agent 的斜杠命令（当前 DSH 已挂载）：
+
+- `session_command_list(session_id, workspace_id?)`：只读，返回 `{ ok, sessionId, title?, commands: [{ name, description, definitionId?, input?: { hint?, attachments? } }] }`。冷普通会话通过 `sessionController.resolveAgent` 解析以取得精确 Agent。
+- `session_command_run(session_id, line, workspace_id?)`：写操作，默认审批。`line` 必须是以 `/name` 开头的完整斜杠命令；先校验命令在该 Agent 上存在，再调用 `commands.execute(agent, line, [], signal)`。审批卡只显示命令名与目标，不把完整命令正文拼进标题。
+  - 成功返回 `{ ok, sessionId, title?, command, commandId, resultText?, sourceEventSeq? }`；处理结果为 error 时作为工具错误抛出（含 command 文本）。
+  - 命令是面向人类的处理器，可能修改会话状态或依赖附件；工具不把命令文本发给模型，附件参数当前为空数组。
+
+## session_attachment
+
+把会话某条事件中的图片附件导出到文件（写文件，默认审批；不把 base64 返回给模型）。参数：`session_id`（必填）、`seq`（必填，事件序号，来自 `session_history`）、`index`（可选，事件内第几个图片块，默认 0）、`path`（可选，相对路径按调用方 cwd 解析，默认 `attachment-<id>.<ext>`）、`overwrite`（默认 false）、`workspace_id`。
+
+- 递归查找该事件数据里的 `type: "image"` 块（`attachment` 引用），调用 Host `sessionController.attachment({ sessionId, attachment })` 读取字节并写入目标文件；
+- 返回 `{ ok, sessionId, title?, seq, index, attachmentId, mediaType, width, height, path, bytes }`；
+- 目标已存在必须 `overwrite: true`；索引不存在、事件缺失、非可读日志或 Host 无 attachment 接口都会报错。
+
+## workspace_resolve / workspace_info
+
+- `workspace_resolve`（只读）：传 **且仅传一个** `path`（存在目录；相对路径按调用方 cwd 解析）或 `session_id`（会话查询遵守默认工作区边界，可用 `workspace_id` 授权跨工作区）。目录查询走 `findByMainDirectory` 返回**全部**匹配工作区（DSH 0.4 允许共享目录，按注册表顺序）；会话查询返回记账的工作区（可能 0 或 1 个）。返回 `kind`、`total` 与 `workspaces`（每项含 id/title/path/pathOk/current/environmentId/resources 可用性/createdAt/updatedAt/sessionIds/archivedSessionIds/pinnedSessionIds）。
+- `workspace_info`（只读）：`workspace_id` 必填（id/标题/路径）；返回单个工作区的同样详情与 `counts: { sessions, archived, pinned }`。资源可用性是本次调用时实时检查结果。
+
+## workspace_check_resources
+
+只读检查目录资源是否可用。参数：`workspace_id`（可选，检查其默认环境全部目录）与 `paths`（可选，最多 128 个目录；相对路径按调用方 cwd 解析）；至少给一个，二者可同时给（合并去重）。返回 `{ ok, checked, items: [{ kind, path, available }], unavailable: [path...] }`。Host 不监视目录，结果只代表调用瞬间；缺失、非目录或无法检查都算不可用。
+
+## workspace_update_environment
+
+替换一个工作区默认环境的目录列表（写操作，默认审批）。参数：`workspace_id`（必填）、`directories`（必填，1–64 个**绝对路径**，第一项是主目录；不能重复）。走 Host `workspaceRegistry.environments.setResources`：
+
+- 新加入的目录必须是当前存在的目录；已存储的旧目录即使暂时缺失也可保留；
+- 不改写会话日志与工作区归属；跟随该环境的会话从下一回合开始使用新目录；
+- 返回 `{ ok, workspaceId, workspaceTitle?, environmentId, resources, previousDirectories }`；失败时包装为可读错误。
+
+## workspace_initialize_default
+
+调用可选 Host `workspaceController.initializeDefault(signal)` 初始化或复用首次使用默认工作区（写操作，默认审批）。没有服务时明确报错；符合资格时 Host 可能在文档目录下创建受管目录并注册工作区，不创建会话或消息。返回 `{ ok, initialized: true, workspace: { id, title, path, sessionIds } }` 或 `{ ok, initialized: false }`（不满足首次使用条件）。
+
+## session_reorder
+
+调整一个会话在其所属工作区手动顺序中的位置（写操作，仅在次序实际变化时审批）。参数：`session_id`（必填）、`before_session_id`（可选：移到该已记账会话之前；省略移到末尾）、`workspace_id`（可选授权，若给必须是归属工作区）。走 `Workspace.insertSessionBefore(target, beforeId)`。
+
+- 只改工作区 `sessionIds` 顺序，不改数据、历史、归档/置顶、归属或浏览器本地视图排序；未归属任何工作区的会话先 `session_move`；
+- 次序未变化或目标与锚点相同返回 `changed: false`，不审批；子代理一律拒绝。返回 `{ ok, sessionId, title?, workspaceId, workspace?, beforeSessionId?, changed }`。
+
+## session_ungroup
+
+把会话从当前工作区 detach 为未分组（写操作，实际移除时审批）。参数：`session_id`（必填）、`workspace_id`（可选）。只调用 `Workspace.detachSession(id)`，会话、目录、日志、归档与置顶都不变；拒绝调用者自身与子代理；未归组目标返回 `alreadyUngrouped: true, changed: false` 不审批。返回 `{ ok, sessionId, title?, workspaceId?, previousWorkspace?, alreadyUngrouped?, changed }`。

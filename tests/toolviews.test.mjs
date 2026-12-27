@@ -85,8 +85,8 @@ test('client registers a keyed ToolView for every Host tool, shadowing built-ins
   const hostSource = await readFile(HOST_PATH, 'utf8')
   const hostNames = [...hostSource.matchAll(/registerTool\([^,]+,\s*\{\s*\n\s*name:\s*'([^']+)'/g)].map((match) => match[1])
 
-  assert.equal(hostNames.length, 42)
-  assert.equal(new Set(hostNames).size, 42)
+  assert.equal(hostNames.length, 59)
+  assert.equal(new Set(hostNames).size, 59)
   assert.deepEqual([...api.TOOLVIEW_NAMES].sort(), [...hostNames].sort())
 
   const registrations = applyWithRecordedSlots(plugin)

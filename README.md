@@ -9,8 +9,8 @@
 <p>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2f5fc4?style=flat-square"></a>
   <a href="https://github.com/qeggs-dev/dsh-session-utils"><img alt="DSH plugin" src="https://img.shields.io/badge/DSH-plugin-2f5fc4?style=flat-square"></a>
-  <img alt="Version" src="https://img.shields.io/badge/version-0.24.1-informational?style=flat-square">
-  <img alt="Tools" src="https://img.shields.io/badge/tools-42-2f5fc4?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.25.0-informational?style=flat-square">
+  <img alt="Tools" src="https://img.shields.io/badge/tools-59-2f5fc4?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/qeggs-dev/dsh-session-utils?style=flat-square">
   <img alt="Issues" src="https://img.shields.io/github/issues/qeggs-dev/dsh-session-utils?style=flat-square">
 </p>
@@ -19,12 +19,14 @@
 
 </div>
 
-> English: a git-like Session control toolkit for DeepSeek Harness agents — list, inspect, create, send to, wait for, fork, archive/unarchive, pin, archive a whole workspace, move, and change the permission of Sessions; manage workspaces, sessions, and scoped regex search from a dedicated sidebar panel; address subagents with nested or flattened paths; configure per-tool approvals in Settings; and copy the current Session ID from the composer.
+> English: a git-like Session control toolkit for DeepSeek Harness agents — list, inspect, create, send to, wait for, fork, archive/unarchive, permanently remove, pin, order, move, and change the permission of Sessions; read paged history, passive state, projections and queues, manage pending input, run slash commands, export image attachments, and manage workspace environments; show the combined token total of the current Session and all subagents beside the composer usage reading (merged from the former Total usage plugin); search Session history and organize workspaces and sessions from a dedicated sidebar panel; address subagents with nested or flattened paths; configure per-tool enable/approval switches in Settings; and copy the current Session ID from the composer.
 
 ## 能力
 
 - **工作区与会话**：`workspace_list`、`workspace_create` / `workspace_rename` / `workspace_delete` / `workspace_move`（新版管理器的工作区生命周期与排序）、`session_list`（支持 offset；对齐置顶优先排序与默认可见性，并带 unread / failed / pendingInteraction / schedules 行状态）、`session_active`、`session_exists`、`session_info`、`session_mark`（已读/未读提醒，与侧栏共享）
-- **新建与整理**：`session_create`（可 `reuse_blank: true` 复用可用的空白会话，也可按父会话派生子代理）、`session_set_info`（改标题/模型/推理强度/preset）、`session_fork`、`session_archive`（可选 `stop_activity` 停止并归档）、`session_unarchive`、`session_pin`（置顶/取消置顶）、`workspace_archive_sessions`（按工作区归档全部未归档会话）、`session_move`（DSH 0.4 只改工作区归属、保留会话 id 与日志；DSH 0.3 跨目录仍按原规则重建）
+- **新建与整理**：`session_create`（可 `reuse_blank: true` 复用可用的空白会话，也可按父会话派生子代理）、`session_set_info`（改标题/模型/推理强度/preset）、`session_fork`、`session_archive`（可选 `stop_activity` 停止并归档）、`session_unarchive`、`session_remove`（通过官方 `deleteSession` 永久移除，保留普通 fork，级联子代理/side 后代）、`session_remove_archived`（按工作区或全局 `dry_run` 预览并批量清理已归档会话）、`session_pin`（置顶/取消置顶）、`workspace_archive_sessions`（按工作区归档全部未归档会话）、`session_move`（DSH 0.4 只改工作区归属、保留会话 id 与日志）、`session_reorder`（工作区内手动排序）、`session_ungroup`（detach 为未分组）
+- **会话数据与队列**：`session_history`（完整分页历史）、`session_state`（被动状态）、`session_projections`（按 key 读投影）、`session_queue`（待处理队列）与 `session_queue_update`（编辑/移除/steer/恢复排队消息）、`session_command_list` / `session_command_run`（可选 `commands` 服务的斜杠命令）、`session_attachment`（按事件导出图片附件）
+- **工作区环境**：`workspace_resolve`（目录/会话解析，返回共享目录的全部工作区）、`workspace_info`（环境资源、会话记账与计数）、`workspace_check_resources`（目录可用性）、`workspace_update_environment`（替换默认环境目录，只影响后续回合）、`workspace_initialize_default`（首次使用默认工作区）
 - **DSH 0.4 工作区环境适配**：同时支持 0.4 的 `defaultEnvironmentId` + `workspaceRegistry.environments.mainDirectory()` 与旧 0.3 的 `Workspace.path` / `Workspace.status()`；`workspace_list.path` 表示默认环境主目录、`pathOk` 实时检查目录，工作区匹配与会话归属优先按 `sessionIds` 记账，多个工作区可同名或共享主目录；`workspace_rename` 不再人为限制同名
 - **模型设置**：`session_model` 读取或修改任意会话的模型设置（`provider` / `model` / `reasoning_effort`；不传任何设置项即获取，`reasoning_effort: null` 清除显式等级覆盖）；按当前 provider 目录校验路由、按目标模型枚举校验推理等级，只写目标会话的持久模型选择，不改全局默认；用于替代 `session_reasoning_effort`。ToolView 折叠行显示调用时填写的 `description`（操作目的），修改值只在展开的原始输出中查看
 - **上下文压缩**：`session_compact` 让给定空闲会话调用 DSH 手动压缩（同 `/compact`），把较早历史总结并替换为持久摘要；仅当 Host 挂载 `compaction` 服务时注册。返回是否实际压缩、事件序号与 shadowed 数量/token 数；忙碌、取消、历史变化、摘要/提交/持久化错误分别报告
@@ -37,11 +39,12 @@
 - **概念 skill 与入口**：注册 4 个独立 skill（`session-utils-sessions` / `session-utils-references` / `session-utils-subagents` / `session-utils-approvals`）；`session_utils_docs` 返回初始提示词与 skill 索引，正文由内置 `skill` 工具加载
 - **命名空间提供方**：`local` 内置；其它插件可通过 `sessionProviders` 或 `sessionUtils.providers` 注册后端，`session_id` 写成 `ns:...` 即会路由过去
 - **插件接口**：`sessionUtils` 服务让其它插件直接触发同一批操作（`execute(name, args, { agent })` + `operations()` / `describe()`），与模型工具共用实现、审批与审计，详见 [docs/api.md](docs/api.md)
-- **ToolView**：42 个模型工具全部注册自定义会话行视图：官方图标 + 中英双语标题，折叠行只显示本次调用的 `description`（操作目的），不回显参数值、消息正文或结果字段；展开后是格式化输入/输出卡片，失败时保留目的摘要并标成错误色、原始错误输出在展开区可见，复用宿主 `DisclosureRow` 与主题 token，并覆盖内置 `session_search` 行
+- **输入框 Token 总用量（合并自 `@local/dsh-usage-total`）**：在输入框下方的 Token 用量旁显示本会话 + 全部子代理（含嵌套）的「总计」读数；仅在 设置 → 通用设置 → 性能与用量 为 **详细** 时出现，简洁模式隐藏。点击展开主会话 / 子代理（个数、运行中个数）/ 合计三行，全部来自客户端已有的 `tokenUsage` 投影与 `subagentCatalog`，**没有 Host 请求、轮询或额外模型调用**；旧 `dsh-usage-total` 插件不再需要启用（entry id 为 `session-utils-usage-total`，避免重复读数）。
+- **ToolView**：59 个工具视图全部注册自定义会话行视图（Host 实际注册数随可选服务/接口略有增减，完整清单见设置页）：官方图标 + 中英双语标题，折叠行只显示本次调用的 `description`（操作目的），不回显参数值、消息正文或结果字段；展开后是格式化输入/输出卡片，失败时保留目的摘要并标成错误色、原始错误输出在展开区可见，复用宿主 `DisclosureRow` 与主题 token，并覆盖内置 `session_search` 行
 - **事件驱动工具栏**：暂停开关、等待/转后台按钮通过每会话共享的 SSE 事件流接收 Host 推送（暂停闸门、等待中心、工具外壳只在状态变化时通知）；首帧快照、事件去重、25 秒心跳与断线退避重连，替代原先两个 1.2 秒轮询
 - **专属管理面板**：侧栏「会话工具」进入三页签管理面板——**工作区**（列表/添加/行内重命名/上下移动/确认删除/新建会话）、**会话**（实时列表，按标题或 ID、工作区、归档/子代理筛选，打开/置顶/已读未读/重命名/归档/取消归档，活跃会话先确认停止再归档）、**搜索会话**（专用搜索框，自选 8 种搜索范围与工作区范围，区分大小写/归档/子代理开关，分组结果点击打开）。工作区与会话操作走 DSH 官方授权 Controller，搜索复用 `session_search` 的只读核心与页面令牌接口，详见 [docs/panel.md](docs/panel.md)
 - **设置页**：设置 → 会话工具，横向四个标签页（常规 / 权限 / 提供方 / 关于）
-- 写操作在非完全权限下逐次审批（默认开启，可在设置页按工具关闭）；结果统一为 JSON，错误统一为英文短句
+- 写操作在非完全权限下逐次审批（默认开启）；**每个工具都能在设置页单独启用/停用并开关审批**（读工具默认无需审批，写工具默认需审批，具体开关由用户自行调整）；结果统一为 JSON，错误统一为英文短句
 
 ## 快速开始
 

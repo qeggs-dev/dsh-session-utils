@@ -42,3 +42,18 @@
   `findAll` 也按剩余匹配预算截断，避免 `pattern: "."` 这类通配正则在大文本上生成海量匹配对象。
 - 专属管理面板需要 Client `workspaces` 服务；缺少时不注册入口，工具与设置页不受影响。会话已读/未读按钮依赖可选的 `uiSession:sessionStatus` 服务，缺失时给出不可用提示；归档、置顶与打开依赖 `uiWorkspace`，对应操作在缺失时失败并显示原因。面板不提供删除会话；管理员仍需保留的合成或历史会话只能归档。
 - 管理面板的 UI 搜索接口 `POST /session-utils/api/search` 只读、需页面令牌与浏览器准入，不经过 Agent 工具审批；它与 `session_search` 一样扫描最近活跃的会话（默认 50 个，扫描预算由设置决定），因此不会自动穷举所有历史。面板每次只显示前 50 条匹配，`total` 不受显示条数影响。
+
+- 永久删除：`session_remove` / `session_remove_archived` 仅在 Host 暴露 `workspaceRegistry.deleteSession` 时注册，并且实际删除要求当前会话持久化后端 `capabilities().delete === true`（本机 profile 的 JSONL 后端支持；SQLite 后端不支持时会明确报错且不删数据）。`deleteSession` 会停止活跃工作并永久移除存储历史；只级联 `origin` 为 `subagent` / `side` 的后代，普通 fork 保留；父会话仍存在的子代理不能单独删除。删除根后其归档、置顶和工作区记账会被清除；失败时可能已有部分成员被删，错误与批量结果的 `failed` 会列出剩余或失败会话，不能当作原子事务。进程退出打断的删除不恢复，数据库/搜索索引等派生数据由 Host 的索引对账清理。
+- `session_remove_archived` 默认 `dry_run: true` 只预览；真正删除必须显式传 `dry_run: false` 且指定 `workspace_id` 或 `all_workspaces: true`（两者互斥）。候选来自 Host 归档集合；按工作区范围时只取该工作区记账中的归档成员，`all_workspaces` 才覆盖全局（含未分组与孤儿归档）。批量删除逐个根执行，不是原子操作；若级联成员同时是候选，会在结果中去重。
+- `session_history` 走 Host `sessionController.events` 的消息对齐分页；游标/事件结构由 Host 决定。只读已提交日志，不包含流式中间态；子代理地址要求可确定直接父会话，父链缺失时会报错。`before_seq` 是排他上界，`through_seq` 是包含切点；`min_messages` / `min_turns` 必须同时提供，且 `min_messages ≤ max_messages`。
+- `session_state` / `session_queue` 是被动快照：不等待、不恢复冷会话；没有活 Agent 时 `queue` 为 `null`（`session_queue` 用 `available: false` 表示），`pendingInput` 是采样时挂起请求的类型。`session_queue_update` 依赖 Host 的 `updateQueue` / `resumeQueue`：`edit` 只接受纯文本非空替换，`remove` / `steer` 需要队列项 id，`resume` 不插入新消息；Host 对 subagent/continuable 队列有自身限制，拒绝时按 Host 错误返回。
+- `session_projections` 返回 Host 注册投影；迁移未完成时是 `migration-required` 缓存提示（无 `asOfSeq`），会话不存在时 `kind: "none"`。返回值由各投影提供方决定，不保证包含任意插件私有字段。
+- `session_command_list` / `session_command_run` 依赖可选 Host `commands` 服务；服务缺失时明确报错。命令是面向人类 UI 的处理器，可能带输入提示、附件要求或修改会话状态；执行前会检查目标 Agent 是否存在该命令并请求审批，`run` 不把命令文本作为模型消息发送。冷普通会话会被解析/恢复以取得精确 Agent；无法解析的冷子代理可能失败。
+- `session_attachment` 只导出事件数据中 `type: "image"` 的图片附件到文件，不把 base64 返回给模型；按事件 `seq` 与 `index` 选取，第一项为 0。工具需要 Host `sessionController.attachment`，写文件默认审批，已有文件必须 `overwrite: true`。非图片文件附件不在该工具范围内；无法读取事件日志或不存在的索引会报错。
+- `workspace_resolve` 的目录查询按 Host `findByMainDirectory` 返回全部匹配（DSH 0.4 允许多个工作区共享同名/共享目录），不创建、不改名；会话查询遵守默认工作区边界，跨工作区需显式 `workspace_id`。`workspace_info` 的资源可用性是本次调用时实时检查的结果。`workspace_check_resources` 只描述调用瞬间，Host 不监视目录。
+- `workspace_update_environment` 只替换默认环境的目录资源，不改写任何会话日志或归属；跟随该环境的会话从下一回合开始使用新目录。列表为空、重复目录或新条目不是现有目录时拒绝；已存储但暂时缺失的旧目录可以保留。`workspace_initialize_default` 依赖可选 `workspaceController.initializeDefault`，目录策略由 Host 配置和资格决定；不创建会话或消息。
+- `session_reorder` 只改工作区手动 `sessionIds` 顺序（`Workspace.insertSessionBefore`），不会改变浏览器本地拖拽状态、全局“最近更新”视图排序、归档/置顶或工作区归属；不在任何工作区记账中的会话需先用 `session_move` 挂靠。`session_ungroup` 只 detach 归属，保留会话/日志/归档/置顶，不能操作调用者自身或子代理。
+- 设置页按工具的两个开关（启用 / 审批）对全部 59 个注册入口生效（`session_remove` 系列在旧 Host 不注册；`session_compact` / `session_cancel_*` 在对应可选服务缺失时不注册；命令工具运行时要求 `commands` 服务）。新增工具默认同样注册，读/写审批默认按分类设置；是否关闭启用或调整审批由用户自行决定。
+- 输入框 Token 总用量仅统计客户端已经收到的投影/会话列表行：刚开始尚无用量记录的子代理以「尚无用量记录」标注；`mode: external` 的外部子代理不计入；`subagentCatalog` 仍在发现时读数可能短暂偏小，目录到达后自动补齐。该功能纯客户端计算，无 Host 请求/轮询/模型调用；必须保持 设置 → 性能与用量 为「详细」，简洁模式有意隐藏；如果旧的独立 `dsh-usage-total` 仍在 profile 启用会重复显示，应仅保留 Session Utils。
+
+- **永久删除与 live 会话（DSH 0.4.0-rc.1 实测）**：官方 `deleteSession` 可成功删除冷会话（存储日志目录删除、`session_exists=false`、搜索不再命中）；但对当前 Host 进程里仍有 live Agent 写句柄的普通会话，会因为 rc.1 只安装了取消回合/任务/定时/子代理的 `workspace/session-stop` 监听器、没有释放普通 Agent 写句柄的提供方而抛 `SessionAlreadyOwnedError`。工具对同进程 live 占用给出「重启 DSH 使其变冷后重试」的可读错误；批量清理会把它记入 `failed` 且不把它当作已删除。归档/置顶等注册表操作本身不受此影响。

@@ -19,6 +19,7 @@
  * - `session_cancel_wait`  — end any blocking wait in a target Session through `dsh-job-wait`'s `waitControl` hub (only registered while that plugin is mounted);
  * - `session_fork`    — duplicate a Session into a new branch (parent lineage kept);
  * - `session_archive` — hide a Session from every list (data preserved);
+ * - `session_remove`  — permanently delete a Session and its stored history (only when the Host supports it);
  * - `session_move`    — re-home a Session into another workspace;
  * - `session_access`  — change one Session's sandbox permission (a write tool).
  *
@@ -120,6 +121,13 @@ const WRITE_TOOLS = Object.freeze([
   'session_cancel_wait',
   'session_archive',
   'session_unarchive',
+  'session_remove',
+  'session_remove_archived',
+  'session_queue_update',
+  'session_command_run',
+  'session_attachment',
+  'session_reorder',
+  'session_ungroup',
   'session_pin',
   'session_fork',
   'session_move',
@@ -137,7 +145,9 @@ const WRITE_TOOLS = Object.freeze([
   'workspace_create',
   'workspace_rename',
   'workspace_delete',
-  'workspace_move'
+  'workspace_move',
+  'workspace_update_environment',
+  'workspace_initialize_default'
 ])
 
 /** Read-only tools; their approval prompt defaults to off. */
@@ -156,7 +166,15 @@ const READ_TOOLS = Object.freeze([
   'workspace_team_task_get',
   'workspace_team_task_list',
   'session_mark',
-  'session_utils_docs'
+  'session_utils_docs',
+  'session_history',
+  'session_state',
+  'session_projections',
+  'session_queue',
+  'session_command_list',
+  'workspace_resolve',
+  'workspace_info',
+  'workspace_check_resources'
 ])
 
 /** Every tool the settings page can toggle. */
@@ -342,6 +360,78 @@ function titleFromEvents(events) {
     }
   }
   return title !== undefined && title.length > 0 ? title : undefined
+}
+
+/**
+ * Map one official workspaceRegistry.deleteSession failure to an actionable
+ * model-facing message. Returns undefined for unexpected failures.
+ */
+function sessionRemoveErrorMessage(targetId, error, liveInThisHost = false) {
+  const name = error?.name
+  if (name === 'WorkspaceUnknownSessionError') {
+    return `Session ${targetId} no longer exists (it may already have been removed); nothing was removed.`
+  }
+  if (name === 'WorkspaceSessionDeleteOriginError') {
+    return `Session ${targetId} is a subagent Session whose parent Session still exists; DSH removes a subagent only together with the root Session that created it. Nothing was removed. Remove the root Session instead, which also removes its subagent and side-conversation descendants.`
+  }
+  if (name === 'WorkspaceSessionDeleteUnsupportedError') {
+    return 'This DSH Host cannot permanently remove Sessions: the active session persistence backend does not support deletion (capabilities.delete is false). Nothing was removed. Archive the Session instead, or switch to a deletion-capable backend.'
+  }
+  if (name === 'WorkspaceSessionReleaseTimeoutError') {
+    const stuck = Array.isArray(error.sessionIds) && error.sessionIds.length > 0 ? error.sessionIds.join(', ') : targetId
+    const within = typeof error.timeoutMs === 'number' ? ` within ${error.timeoutMs} ms` : ''
+    return `Permanent removal could not stop and release ${stuck}${within}; nothing was removed. The release may still be finishing in the background: wait for active work to stop and retry, or stop that work first.`
+  }
+  if (name === 'SessionAlreadyOwnedError') {
+    const owned = typeof error.sessionId === 'string' && error.sessionId.length > 0 ? error.sessionId : targetId
+    if (liveInThisHost) {
+      return `Permanent removal is blocked because Session ${owned} is still held by a live Agent in this DSH Host; nothing was removed. DSH 0.4.0-rc.1 does not release an ordinary live Session write handle before deletion: restart DSH so the Session becomes cold, then retry.`
+    }
+    return `Permanent removal is blocked because Session ${owned} is still held by another DSH process; nothing was removed. Close the other DSH instance or wait for it to exit, then retry.`
+  }
+  if (name === 'WorkspaceSessionDeleteFailedError') {
+    const remaining = Array.isArray(error.remainingSessionIds) && error.remainingSessionIds.length > 0
+      ? error.remainingSessionIds.join(', ')
+      : targetId
+    const cause = error?.cause === undefined ? '' : ` Cause: ${messageOf(error.cause)}`
+    return `Permanent removal of Session ${targetId} failed after deletion started; Session(s) still existing: ${remaining}. Stored history already removed cannot be restored. Retry session_remove for the root Session to finish removing the survivors.${cause}`
+  }
+  return undefined
+}
+
+/** Normalize the Host passive-state queue to a lossless JSON view. */
+function normalizeSessionQueue(queue) {
+  if (!Array.isArray(queue)) return null
+  return queue.map((item) => ({
+    id: String(item?.id ?? ''),
+    placement: typeof item?.placement === 'string' ? item.placement : 'queued',
+    ...(typeof item?.rpcId === 'string' ? { rpcId: item.rpcId } : {}),
+    content: Array.isArray(item?.content) ? item.content : []
+  }))
+}
+
+/** Normalize pending-input kinds sampled in a passive Session state. */
+function normalizePendingInputs(value) {
+  return Array.isArray(value) ? value.map(String) : []
+}
+
+/** Collect image AttachmentRefs embedded in one event payload, in traversal order. */
+function collectImageAttachmentRefs(value, output = [], seen = new Set(), depth = 0) {
+  if (depth > 12 || value === null || typeof value !== 'object' || seen.has(value)) return output
+  seen.add(value)
+  if (Array.isArray(value)) {
+    for (const item of value) collectImageAttachmentRefs(item, output, seen, depth + 1)
+    return output
+  }
+  if (value.type === 'image' && value.attachment !== null && typeof value.attachment === 'object' &&
+    typeof value.attachment.attachmentId === 'string') {
+    output.push(value.attachment)
+  }
+  for (const [key, child] of Object.entries(value)) {
+    if (value.type === 'image' && key === 'attachment') continue
+    collectImageAttachmentRefs(child, output, seen, depth + 1)
+  }
+  return output
 }
 
 /** Read a title out of one projection-values record. */
@@ -6113,6 +6203,131 @@ export function apply(ctx, config = {}) {
 
   // ── session_pin ─────────────────────────────────────────────────────────
 
+  // ── session_remove ──────────────────────────────────────────────────────
+
+  // Permanent deletion is an official DSH 0.4.0-rc.1 session-manager
+  // capability. Keep the tool absent on a Host whose session manager does not
+  // expose it, instead of offering a destructive operation that cannot work.
+  if (typeof ctx.workspaceRegistry?.deleteSession === 'function') {
+    registerTool(ctx.tools, {
+      name: 'session_remove',
+      description:
+        'Permanently remove (delete) one existing Session together with its stored history and data. This is irreversible: the log and persisted state are removed, and registry references in workspaces, archive, and pins are cleared. ' +
+        'Deleting a root Session also removes its subagent and side-conversation descendants (ordinary forks stay); a subagent whose parent still exists cannot be removed on its own. Active work in the removed Sessions is stopped first, and if it cannot be released in time the call fails without deleting stored data. ' +
+        'Requires an explicit session_id. The caller itself, or an ancestor root whose deletion would include the caller, is refused. Returns deletedSessionIds with the root first. ' +
+        'An unknown Session fails; deletion is not idempotent. A write operation: confined callers are asked once with the permanent-deletion warning; the default workspace boundary applies. ' +
+        'Only registered when the Host session manager exposes workspaceRegistry.deleteSession; the active persistence backend must also support deletion.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['session_id'],
+        properties: {
+          session_id: {
+            type: 'string',
+            description: 'Existing Session to remove permanently: an explicit id, readable agent name/path, or another registered namespace. Pass a root Session to remove it together with its subagent and side-conversation descendants; local:self is refused.'
+          },
+          workspace_id: WORKSPACE_ID_PARAM
+        }
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['ok', 'sessionId', 'deletedSessionIds'],
+          properties: {
+            ok: { type: 'boolean' },
+            sessionId: { type: 'string' },
+            title: { type: 'string' },
+            deletedSessionIds: { type: 'array', items: { type: 'string' } }
+          }
+        },
+        render: (_args, value) => jsonBlock(value),
+      },
+      timeoutMs: general.waitTimeoutMs + 60000,
+      async execute(args, exec) {
+        const input = args !== null && typeof args === 'object' ? args : {}
+        const caller = callerSession(exec, 'session_remove')
+        const remote = remoteTarget(input.session_id, 'remove')
+        if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+        const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+        if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the Session id to remove permanently.')
+        const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_remove', exec.agent)
+        const targetId = targetRef.id
+        if (targetId === caller.id) throw new Error('Cannot permanently remove the caller itself.')
+
+        // Removing a root cascades into subagent/side descendants, so refuse an
+        // ancestor root whose deletion set would include the calling Session.
+        let lineageHeader = caller?.header ?? exec.agent?.session?.header
+        let lineageId = caller.id
+        for (let depth = 0; depth < 64; depth += 1) {
+          if (lineageHeader?.origin !== 'subagent' && lineageHeader?.origin !== 'side') break
+          const parentId = lineageHeader?.parentSession
+          if (typeof parentId !== 'string' || parentId.length === 0) break
+          if (parentId === targetId) {
+            throw new Error(
+              'Cannot permanently remove Session ' + targetId + ': it is an ancestor of the calling Session, and DSH would remove the caller together with it. ' +
+                'Ask another Session to remove it, or choose another target.'
+            )
+          }
+          if (parentId === lineageId) break
+          lineageId = parentId
+          const liveParent = ctx.sessions.get(parentId)?.header
+          if (liveParent !== undefined) {
+            lineageHeader = liveParent
+            continue
+          }
+          let snapshot
+          try {
+            snapshot = await ctx.sessionPersistence.stat(parentId, { signal: exec.signal })
+          } catch {
+            snapshot = undefined
+          }
+          if (snapshot?.header === undefined) break
+          lineageHeader = snapshot.header
+        }
+
+        const found = await inspectOrSummary(targetId, exec.signal)
+        const header = found.inspection?.meta ?? { cwd: found.summary?.cwd, origin: found.summary?.origin }
+        const title = found.inspection === undefined ? undefined : titleFromEvents(found.inspection.events ?? [])
+        await assertScopeIn(caller, targetId, header.cwd, await resolveWorkspaceArg(input))
+        const persistenceCapabilities = typeof ctx.sessionPersistence?.capabilities === 'function'
+          ? ctx.sessionPersistence.capabilities()
+          : undefined
+        if (persistenceCapabilities?.delete === false) {
+          throw new Error(
+            'This DSH Host cannot permanently remove Sessions: the active session persistence backend does not support deletion (capabilities.delete is false). ' +
+              'Nothing was removed. Archive the Session instead, or switch to a deletion-capable backend.'
+          )
+        }
+        await authorizeWrite(
+          exec,
+          'session_remove',
+          'permanently remove ' + targetId,
+          {
+            en: 'Permanently remove Session ' + targetId + (title === undefined ? '' : ' "' + title + '"') + '? This deletes its stored history and data immediately and cannot be undone. Its subagent and side-conversation descendants are also removed (ordinary forks stay), and active work in the removed Sessions is stopped. Workspace, archive, and pin references are cleared.',
+            zh: '永久移除会话 ' + targetId + (title === undefined ? '' : '「' + title + '」') + '？它的存储历史与数据会被立即删除且无法恢复；它的子代理与 side 对话后代会一并移除（普通 fork 保留），其中的活跃工作会停止；工作区、归档与置顶引用也会清除。'
+          }
+        )
+        let deleted
+        try {
+          deleted = await ctx.workspaceRegistry.deleteSession(targetId)
+        } catch (error) {
+          const liveInThisHost = ctx.agents.get(targetId) !== undefined || ctx.sessions.get(targetId) !== undefined
+          const mapped = sessionRemoveErrorMessage(targetId, error, liveInThisHost)
+          if (mapped !== undefined) throw new Error(mapped, { cause: error })
+          throw error
+        }
+        const deletedSessionIds = Array.isArray(deleted) ? [...deleted] : [targetId]
+        return {
+          ok: true,
+          sessionId: targetId,
+          ...(title === undefined ? {} : { title }),
+          deletedSessionIds
+        }
+      }
+    })
+  }
+
   registerTool(ctx.tools, {
     name: 'session_pin',
     description:
@@ -7449,6 +7664,458 @@ export function apply(ctx, config = {}) {
 
   // ── built-in provider ───────────────────────────────────────────────────
 
+  // ── session_history ─────────────────────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_history',
+    description:
+      'Read one message-aligned page of full Session history for an existing Session, including message content, tool calls and results, and other durable events. ' +
+      'Older pages are requested with before_seq (exclusive); through_seq pins an inclusive log cut. ' +
+      'max_messages limits user/assistant messages (default 50, maximum 200); min_messages and min_turns form an optional turn-aligned window and must be supplied together. ' +
+      'Works for cold Sessions without activating an Agent and returns the page cursor used by the next request. Read-only, no approval by default; the default workspace boundary applies.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string', description: 'Existing Session reference: explicit id, readable agent name/path, or registered namespace.' },
+        before_seq: { type: 'integer', minimum: 0, description: 'Exclusive upper event seq for an older page.' },
+        through_seq: { type: 'integer', minimum: 0, description: 'Optional inclusive log cut; omit for the observed log end.' },
+        max_messages: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum user/assistant messages to include; default 50.' },
+        min_messages: { type: 'integer', minimum: 1, maximum: 200, description: 'Optional turn-window minimum messages; requires min_turns and must not exceed max_messages.' },
+        min_turns: { type: 'integer', minimum: 1, maximum: 64, description: 'Optional turn-window minimum turns; requires min_messages.' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'addressKind', 'cursor', 'records', 'hasMore'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          addressKind: { type: 'string', enum: ['session', 'subagent'] },
+          cursor: { type: 'integer' },
+          records: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          hasMore: { type: 'boolean' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 60000,
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_history')
+      const remote = remoteTarget(input.session_id, 'history')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      await authorizeRead(exec, 'session_history')
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the Session whose history to read.')
+      if (typeof ctx.sessionController?.events !== 'function') {
+        throw new Error('This DSH Host does not support paged Session history (sessionController.events is unavailable).')
+      }
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_history', exec.agent)
+      const targetId = targetRef.id
+      const found = await inspectOrSummary(targetId, exec.signal)
+      const header = found.inspection?.meta ?? { cwd: found.summary?.cwd, origin: found.summary?.origin }
+      const title = found.inspection === undefined ? undefined : titleFromEvents(found.inspection.events ?? [])
+      await assertScopeIn(caller, targetId, header.cwd, await resolveWorkspaceArg(input))
+
+      const optionalSeq = (value, name) => {
+        if (value === undefined) return undefined
+        if (!Number.isInteger(value) || value < 0) throw new Error(name + ' must be a non-negative integer.')
+        return value
+      }
+      const beforeSeq = optionalSeq(input.before_seq, 'before_seq')
+      const throughSeq = optionalSeq(input.through_seq, 'through_seq')
+      const maxMessages = input.max_messages === undefined ? 50 : input.max_messages
+      if (!Number.isInteger(maxMessages) || maxMessages < 1 || maxMessages > 200) {
+        throw new Error('max_messages must be an integer between 1 and 200.')
+      }
+      let turnWindow
+      if (input.min_messages !== undefined || input.min_turns !== undefined) {
+        if (input.min_messages === undefined || input.min_turns === undefined) {
+          throw new Error('min_messages and min_turns must be supplied together.')
+        }
+        if (!Number.isInteger(input.min_messages) || input.min_messages < 1 || input.min_messages > maxMessages) {
+          throw new Error('min_messages must be a positive integer no greater than max_messages.')
+        }
+        if (!Number.isInteger(input.min_turns) || input.min_turns < 1 || input.min_turns > 64) {
+          throw new Error('min_turns must be an integer between 1 and 64.')
+        }
+        turnWindow = { minMessages: input.min_messages, minTurns: input.min_turns }
+      }
+
+      let address
+      const isSubagent = header?.origin === 'subagent' || targetRef.subagent === true
+      if (isSubagent) {
+        const parentId = typeof header?.parentSession === 'string' && header.parentSession.length > 0
+          ? header.parentSession
+          : targetRef.parentId
+        if (typeof parentId !== 'string' || parentId.length === 0) {
+          throw new Error('Could not determine the direct parent Session for history paging of subagent Session ' + targetId + '.')
+        }
+        address = { kind: 'subagent', parentSessionId: parentId, childSessionId: targetId, mode: 'unknown' }
+      } else {
+        address = { kind: 'session', sessionId: targetId }
+      }
+      let page
+      try {
+        page = await ctx.sessionController.events({
+          address,
+          ...(beforeSeq === undefined ? {} : { beforeSeq }),
+          ...(throughSeq === undefined ? {} : { throughSeq }),
+          maxMessages,
+          ...(turnWindow === undefined ? {} : { turnWindow })
+        }, exec.signal)
+      } catch (error) {
+        throw new Error('Could not read history of Session ' + targetId + ': ' + messageOf(error))
+      }
+      const records = Array.isArray(page?.records) ? page.records : []
+      return {
+        ok: true,
+        sessionId: targetId,
+        ...(title === undefined ? {} : { title }),
+        addressKind: address.kind,
+        cursor: typeof page?.cursor === 'number' ? page.cursor : -1,
+        records,
+        hasMore: page?.hasMore === true
+      }
+    }
+  })
+
+  // ── Session passive state and queue ─────────────────────────────────────
+
+  const SESSION_QUEUE_ITEM_SCHEMA = {
+    type: 'object',
+    additionalProperties: false,
+    required: ['id', 'placement', 'content'],
+    properties: {
+      id: { type: 'string' },
+      placement: { type: 'string', enum: ['queued', 'steering', 'context'] },
+      rpcId: { type: 'string' },
+      content: { type: 'array' }
+    }
+  }
+
+  registerTool(ctx.tools, {
+    name: 'session_state',
+    description:
+      'Read the passive live state of one existing Session: cursor, active/running flags, pending input kinds (approval, question, other), and the pending inbox queue when a live Agent exposes it. ' +
+      'Does not wait, resume a cold Agent, or mutate the Session. Read-only, no approval by default; the default workspace boundary applies.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string', description: 'Existing Session reference.' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'cursor', 'active', 'running', 'queue', 'pendingInput'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          cursor: { type: 'number' },
+          active: { type: 'boolean' },
+          running: { type: 'boolean' },
+          queue: { oneOf: [{ type: 'array', items: SESSION_QUEUE_ITEM_SCHEMA }, { type: 'null' }] },
+          pendingInput: { type: 'array', items: { type: 'string' } }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 30000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_state')
+      const remote = remoteTarget(input.session_id, 'state')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      await authorizeRead(exec, 'session_state')
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the Session whose state to read.')
+      if (typeof ctx.sessionController?.state !== 'function') {
+        throw new Error('This DSH Host does not support passive Session state (sessionController.state is unavailable).')
+      }
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_state', exec.agent)
+      const targetId = targetRef.id
+      const found = await inspectOrSummary(targetId, exec.signal)
+      const header = found.inspection?.meta ?? { cwd: found.summary?.cwd, origin: found.summary?.origin }
+      const title = found.inspection === undefined ? undefined : titleFromEvents(found.inspection.events ?? [])
+      await assertScopeIn(caller, targetId, header.cwd, await resolveWorkspaceArg(input))
+      const state = await ctx.sessionController.state({ sessionId: targetId }, exec.signal)
+      return {
+        ok: true,
+        sessionId: targetId,
+        ...(title === undefined ? {} : { title }),
+        cursor: typeof state?.cursor === 'number' ? state.cursor : 0,
+        active: state?.active === true,
+        running: state?.running === true,
+        queue: normalizeSessionQueue(state?.queue),
+        pendingInput: normalizePendingInputs(state?.pendingInput)
+      }
+    }
+  })
+
+  registerTool(ctx.tools, {
+    name: 'session_queue',
+    description:
+      'Inspect the pending inbox queue of one existing Session: queued, steering, and context items with their stable item ids and content. ' +
+      'Returns available=false and an empty queue when no live Agent exposes a readable queue. Does not resume or modify the Session. ' +
+      'Read-only, no approval by default; the default workspace boundary applies.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string', description: 'Existing Session reference.' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'available', 'queue', 'pendingInput'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          available: { type: 'boolean' },
+          queue: { type: 'array', items: SESSION_QUEUE_ITEM_SCHEMA },
+          pendingInput: { type: 'array', items: { type: 'string' } }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 30000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_queue')
+      const remote = remoteTarget(input.session_id, 'queue')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      await authorizeRead(exec, 'session_queue')
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the Session whose queue to inspect.')
+      if (typeof ctx.sessionController?.state !== 'function') {
+        throw new Error('This DSH Host does not support passive Session state (sessionController.state is unavailable).')
+      }
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_queue', exec.agent)
+      const targetId = targetRef.id
+      const found = await inspectOrSummary(targetId, exec.signal)
+      const header = found.inspection?.meta ?? { cwd: found.summary?.cwd, origin: found.summary?.origin }
+      const title = found.inspection === undefined ? undefined : titleFromEvents(found.inspection.events ?? [])
+      await assertScopeIn(caller, targetId, header.cwd, await resolveWorkspaceArg(input))
+      const state = await ctx.sessionController.state({ sessionId: targetId }, exec.signal)
+      const queue = normalizeSessionQueue(state?.queue)
+      return {
+        ok: true,
+        sessionId: targetId,
+        ...(title === undefined ? {} : { title }),
+        available: queue !== null,
+        queue: queue ?? [],
+        pendingInput: normalizePendingInputs(state?.pendingInput)
+      }
+    }
+  })
+
+  registerTool(ctx.tools, {
+    name: 'session_queue_update',
+    description:
+      'Modify the pending inbox queue of one existing Session. action=edit replaces one queued item text (text required, item_id required); ' +
+      'action=remove drops one pending item; action=steer promotes one pending item to steer the current turn; action=resume wakes an idle Agent to consume its existing queue in order without adding a new message. ' +
+      'A write operation: confined callers are asked once; the default workspace boundary applies.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id', 'action'],
+      properties: {
+        session_id: { type: 'string', description: 'Target Session reference.' },
+        action: { type: 'string', enum: ['edit', 'remove', 'steer', 'resume'], description: 'Queue mutation to apply.' },
+        item_id: { type: 'string', description: 'Pending queue item id from session_queue; required for edit/remove/steer.' },
+        text: { type: 'string', description: 'Replacement non-empty text for action=edit.' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'action', 'accepted'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          action: { type: 'string', enum: ['edit', 'remove', 'steer', 'resume'] },
+          itemId: { type: 'string' },
+          accepted: { type: 'boolean' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 60000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_queue_update')
+      const remote = remoteTarget(input.session_id, 'queueUpdate')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      const action = input.action
+      if (!['edit', 'remove', 'steer', 'resume'].includes(action)) {
+        throw new Error('action must be "edit", "remove", "steer", or "resume".')
+      }
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the Session whose queue to update.')
+      const itemId = typeof input.item_id === 'string' ? input.item_id.trim() : ''
+      if (action !== 'resume' && itemId.length === 0) throw new Error('item_id is required for action=' + action + '.')
+      const text = typeof input.text === 'string' ? input.text : ''
+      if (action === 'edit' && text.trim().length === 0) throw new Error('text must be non-empty for action=edit.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_queue_update', exec.agent)
+      const targetId = targetRef.id
+      const found = await inspectOrSummary(targetId, exec.signal)
+      const header = found.inspection?.meta ?? { cwd: found.summary?.cwd, origin: found.summary?.origin }
+      const title = found.inspection === undefined ? undefined : titleFromEvents(found.inspection.events ?? [])
+      await assertScopeIn(caller, targetId, header.cwd, await resolveWorkspaceArg(input))
+      if (action === 'resume' && typeof ctx.sessionController?.resumeQueue !== 'function') {
+        throw new Error('This DSH Host does not support resuming a queued Session (sessionController.resumeQueue is unavailable).')
+      }
+      if (action !== 'resume' && typeof ctx.sessionController?.updateQueue !== 'function') {
+        throw new Error('This DSH Host does not support editing a Session queue (sessionController.updateQueue is unavailable).')
+      }
+      const titleSuffix = title === undefined ? '' : ' "' + title + '"'
+      const titleZh = title === undefined ? '' : '「' + title + '」'
+      const promptByAction = {
+        edit: {
+          en: 'Edit queued input ' + itemId + ' of Session ' + targetId + titleSuffix + '? The pending item text is replaced; the running turn is not restarted.',
+          zh: '修改会话 ' + targetId + titleZh + ' 队列项 ' + itemId + ' 的文本？只替换尚未消费的内容，不会重启当前回合。'
+        },
+        remove: {
+          en: 'Remove queued input ' + itemId + ' from Session ' + targetId + titleSuffix + '? The pending item will not run.',
+          zh: '从会话 ' + targetId + titleZh + ' 的队列移除 ' + itemId + '？该待处理项不会再执行。'
+        },
+        steer: {
+          en: 'Steer Session ' + targetId + titleSuffix + ' with queued input ' + itemId + '? The item is promoted to steer the current turn.',
+          zh: '把会话 ' + targetId + titleZh + ' 的队列项 ' + itemId + ' 提升为 steer，立即引导当前回合？'
+        },
+        resume: {
+          en: 'Resume the pending queue of Session ' + targetId + titleSuffix + '? An idle Agent consumes its existing queued input in order; no new message is inserted.',
+          zh: '恢复会话 ' + targetId + titleZh + ' 的待处理队列？空闲的 Agent 会按原顺序消费队列，不会插入新消息。'
+        }
+      }
+      await authorizeWrite(
+        exec,
+        'session_queue_update',
+        action + ' queue ' + targetId + (itemId.length > 0 ? ' item ' + itemId : ''),
+        promptByAction[action]
+      )
+      if (action === 'resume') {
+        await ctx.sessionController.resumeQueue({ sessionId: targetId })
+      } else {
+        const queueAction = action === 'edit'
+          ? { kind: 'edit', content: [{ type: 'text', text }] }
+          : { kind: action }
+        await ctx.sessionController.updateQueue({ sessionId: targetId, itemId, action: queueAction })
+      }
+      return {
+        ok: true,
+        sessionId: targetId,
+        ...(title === undefined ? {} : { title }),
+        action,
+        ...(itemId.length === 0 ? {} : { itemId }),
+        accepted: true
+      }
+    }
+  })
+
+  // ── session_projections ─────────────────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_projections',
+    description:
+      'Read the Host projections of one existing Session, such as title, model selection, queue status, and other plugin-registered values. ' +
+      'Returns exact sequenced values when available, migration-required cache hints when migration is deferred, or kind=none for an absent Session. ' +
+      'Pass optional keys to select specific projection keys. Does not activate an Agent. Read-only, no approval by default; the default workspace boundary applies.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string', description: 'Existing Session reference.' },
+        keys: { type: 'array', items: { type: 'string', minLength: 1 }, description: 'Optional projection keys to return; omit for all available keys.' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'kind', 'values'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          kind: { type: 'string', enum: ['sequenced', 'migration-required', 'none'] },
+          asOfSeq: { type: 'integer' },
+          values: { type: 'object', additionalProperties: true }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 30000,
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_projections')
+      const remote = remoteTarget(input.session_id, 'projections')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      await authorizeRead(exec, 'session_projections')
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the Session whose projections to read.')
+      let keys
+      if (input.keys !== undefined) {
+        if (!Array.isArray(input.keys) || input.keys.length === 0 ||
+          input.keys.some((key) => typeof key !== 'string' || key.trim().length === 0)) {
+          throw new Error('keys must be a non-empty array of non-empty projection key names.')
+        }
+        keys = [...new Set(input.keys.map((key) => key.trim()))]
+      }
+      if (typeof ctx.sessionController?.projections !== 'function') {
+        throw new Error('This DSH Host does not support Session projections (sessionController.projections is unavailable).')
+      }
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_projections', exec.agent)
+      const targetId = targetRef.id
+      const found = await inspectOrSummary(targetId, exec.signal)
+      const header = found.inspection?.meta ?? { cwd: found.summary?.cwd, origin: found.summary?.origin }
+      const title = found.inspection === undefined ? undefined : titleFromEvents(found.inspection.events ?? [])
+      await assertScopeIn(caller, targetId, header.cwd, await resolveWorkspaceArg(input))
+      const projections = await ctx.sessionController.projections({ sessionId: targetId }, exec.signal)
+      if (projections === null || projections === undefined) {
+        return { ok: true, sessionId: targetId, ...(title === undefined ? {} : { title }), kind: 'none', values: {} }
+      }
+      const rawValues = projections.values !== null && typeof projections.values === 'object' ? projections.values : {}
+      const values = {}
+      for (const key of keys ?? Object.keys(rawValues)) {
+        if (Object.hasOwn(rawValues, key)) values[key] = rawValues[key]
+      }
+      const kind = projections.kind === 'migration-required' ? 'migration-required' : 'sequenced'
+      return {
+        ok: true,
+        sessionId: targetId,
+        ...(title === undefined ? {} : { title }),
+        kind,
+        ...(kind === 'sequenced' && typeof projections.asOfSeq === 'number' ? { asOfSeq: projections.asOfSeq } : {}),
+        values
+      }
+    }
+  })
+
   /**
    * The `local` provider: this Host's own Session store.
    *
@@ -7482,6 +8149,19 @@ export function apply(ctx, config = {}) {
     fork: (args, exec) => runLocalTool('session_fork', args, exec),
     archive: (args, exec) => runLocalTool('session_archive', args, exec),
     unarchive: (args, exec) => runLocalTool('session_unarchive', args, exec),
+    ...(typeof ctx.workspaceRegistry?.deleteSession === 'function'
+      ? { remove: (args, exec) => runLocalTool('session_remove', args, exec) }
+      : {}),
+    reorder: (args, exec) => runLocalTool('session_reorder', args, exec),
+    ungroup: (args, exec) => runLocalTool('session_ungroup', args, exec),
+    history: (args, exec) => runLocalTool('session_history', args, exec),
+    state: (args, exec) => runLocalTool('session_state', args, exec),
+    projections: (args, exec) => runLocalTool('session_projections', args, exec),
+    queue: (args, exec) => runLocalTool('session_queue', args, exec),
+    queueUpdate: (args, exec) => runLocalTool('session_queue_update', args, exec),
+    commandList: (args, exec) => runLocalTool('session_command_list', args, exec),
+    commandRun: (args, exec) => runLocalTool('session_command_run', args, exec),
+    attachment: (args, exec) => runLocalTool('session_attachment', args, exec),
     pin: (args, exec) => runLocalTool('session_pin', args, exec),
     mark: (args, exec) => runLocalTool('session_mark', args, exec),
     move: (args, exec) => runLocalTool('session_move', args, exec),
@@ -7498,7 +8178,1239 @@ export function apply(ctx, config = {}) {
   }
   providerRegistry.register(LOCAL_NAMESPACE, localProvider, { title: 'This machine' })
 
+  /**
+   * Resolve the exact Host Agent that owns one Session for the optional
+   * slash-command registry: the caller itself, a live Agent, or a cold
+   * ordinary Session restored through sessionController.resolveAgent.
+   */
+  async function commandAgentFor(targetId, caller, exec, requireExecute) {
+    const commands = ctx.get('commands')
+    if (commands === undefined || typeof commands.list !== 'function' ||
+      (requireExecute && typeof commands.execute !== 'function')) {
+      throw new Error(
+        'This DSH Host does not expose the slash-command service' +
+          (requireExecute ? ' (commands.list / commands.execute are unavailable).' : ' (commands.list is unavailable).')
+      )
+    }
+    let agent = targetId === caller.id ? exec.agent : ctx.agents.get(targetId)
+    if (agent === undefined && typeof ctx.sessionController?.resolveAgent === 'function') {
+      let resolved
+      try {
+        resolved = await ctx.sessionController.resolveAgent(targetId)
+      } catch (error) {
+        throw new Error('Could not resolve an Agent for Session ' + targetId + ': ' + messageOf(error))
+      }
+      if (resolved !== null && typeof resolved === 'object' && resolved.agent !== undefined) {
+        agent = resolved.agent
+      } else {
+        throw new Error(
+          'Could not resolve an Agent for Session ' + targetId + ': ' +
+            messageOf(resolved?.error ?? new Error('agent unavailable'))
+        )
+      }
+    }
+    if (agent === undefined) throw new Error('Could not resolve an Agent for Session ' + targetId + '.')
+    return { commands, agent }
+  }
+
+  // ── session_command_list / session_command_run ──────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_command_list',
+    description:
+      'List the slash commands available to one existing Session Agent, including each command name, description, and optional input hints. ' +
+      'Uses the Host commands service; a cold ordinary Session is resolved (restored) as needed to read its scoped command view. ' +
+      'No command is executed. Read-only, no approval by default; the default workspace boundary applies.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string', description: 'Existing Session reference whose Agent command list to read.' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'commands'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          commands: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['name', 'description'],
+              properties: {
+                name: { type: 'string' },
+                description: { type: 'string' },
+                definitionId: { type: 'string' },
+                input: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    hint: { type: 'string' },
+                    attachments: { type: 'boolean' }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 60000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_command_list')
+      const remote = remoteTarget(input.session_id, 'commandList')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the Session whose slash commands to list.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_command_list', exec.agent)
+      const targetId = targetRef.id
+      const found = await inspectOrSummary(targetId, exec.signal)
+      const header = found.inspection?.meta ?? { cwd: found.summary?.cwd, origin: found.summary?.origin }
+      const title = found.inspection === undefined ? undefined : titleFromEvents(found.inspection.events ?? [])
+      await assertScopeIn(caller, targetId, header.cwd, await resolveWorkspaceArg(input))
+      await authorizeRead(exec, 'session_command_list')
+      const { commands, agent } = await commandAgentFor(targetId, caller, exec, false)
+      let listed
+      try {
+        listed = commands.list(agent)
+      } catch (error) {
+        throw new Error('Could not list slash commands for Session ' + targetId + ': ' + messageOf(error))
+      }
+      const items = (Array.isArray(listed) ? listed : []).map((entry) => ({
+        name: String(entry?.name ?? ''),
+        description: String(entry?.description ?? ''),
+        ...(typeof entry?.definitionId === 'string' ? { definitionId: entry.definitionId } : {}),
+        ...(entry?.input !== null && typeof entry?.input === 'object'
+          ? {
+              input: {
+                ...(typeof entry.input.hint === 'string' ? { hint: entry.input.hint } : {}),
+                ...(typeof entry.input.attachments === 'boolean' ? { attachments: entry.input.attachments } : {})
+              }
+            }
+          : {})
+      }))
+      return {
+        ok: true,
+        sessionId: targetId,
+        ...(title === undefined ? {} : { title }),
+        commands: items
+      }
+    }
+  })
+
+  registerTool(ctx.tools, {
+    name: 'session_command_run',
+    description:
+      'Execute one slash command line on the exact Agent of an existing Session through the Host commands service, without sending the line to the model. ' +
+      'The command must be available on that Agent; the lifecycle and result are logged by DSH as command events. ' +
+      'Requires an explicit session_id and a line beginning with /command. A cold ordinary Session is resolved as needed. ' +
+      'A write operation: confined callers are asked once; the default workspace boundary applies.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id', 'line'],
+      properties: {
+        session_id: { type: 'string', description: 'Target Session reference whose Agent runs the command.' },
+        line: { type: 'string', description: 'Complete slash command line, for example "/compact" or "/goal status".' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'command', 'commandId'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          command: { type: 'string' },
+          commandId: { type: 'string' },
+          resultText: { type: 'string' },
+          sourceEventSeq: { type: 'integer' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: general.waitTimeoutMs + 120000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_command_run')
+      const remote = remoteTarget(input.session_id, 'commandRun')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the Session whose Agent runs the command.')
+      const line = typeof input.line === 'string' ? input.line.trim() : ''
+      if (line.length === 0) throw new Error('line must not be empty: pass a complete slash command such as "/compact".')
+      const match = /^\/([a-z][a-z0-9_-]*)(?=$|[\t\n\r ])/u.exec(line)
+      if (match === null) throw new Error('line must begin with a slash command name such as /compact or /goal.')
+      const commandName = match[1]
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_command_run', exec.agent)
+      const targetId = targetRef.id
+      const found = await inspectOrSummary(targetId, exec.signal)
+      const header = found.inspection?.meta ?? { cwd: found.summary?.cwd, origin: found.summary?.origin }
+      const title = found.inspection === undefined ? undefined : titleFromEvents(found.inspection.events ?? [])
+      await assertScopeIn(caller, targetId, header.cwd, await resolveWorkspaceArg(input))
+      const { commands, agent } = await commandAgentFor(targetId, caller, exec, true)
+      let definition
+      if (typeof commands.find === 'function') definition = commands.find(agent, commandName)
+      if (definition === undefined) {
+        let available = ''
+        try {
+          const listed = commands.list(agent)
+          available = (Array.isArray(listed) ? listed : []).map((entry) => '/' + String(entry?.name ?? '')).filter((name) => name !== '/').join(', ')
+        } catch {
+          available = ''
+        }
+        throw new Error(
+          'Slash command /' + commandName + ' is not available for Session ' + targetId + '.' +
+            (available.length > 0 ? ' Available commands: ' + available + '.' : '')
+        )
+      }
+      await authorizeWrite(
+        exec,
+        'session_command_run',
+        'run /' + commandName + ' on ' + targetId,
+        {
+          en: 'Run slash command /' + commandName + ' on Session ' + targetId + (title === undefined ? '' : ' "' + title + '"') +
+            '? DSH executes it against that Session Agent without sending the command text to the model.',
+          zh: '在会话 ' + targetId + (title === undefined ? '' : '「' + title + '」') + ' 上执行斜杠命令 /' + commandName +
+            '？该命令由 DSH 直接交给会话 Agent 的处理器，不会把命令文本作为模型消息发送。'
+        }
+      )
+      let execution
+      try {
+        execution = await commands.execute(agent, line, [], exec.signal)
+      } catch (error) {
+        throw new Error('Slash command /' + commandName + ' failed on Session ' + targetId + ': ' + messageOf(error))
+      }
+      if (execution === undefined || execution === null) {
+        throw new Error('Slash command /' + commandName + ' did not resolve for Session ' + targetId + '; nothing was executed.')
+      }
+      const result = execution.result
+      if (result?.kind === 'error') {
+        throw new Error('Slash command /' + commandName + ' failed on Session ' + targetId + ': ' + String(result.text ?? 'the command returned an error'))
+      }
+      return {
+        ok: true,
+        sessionId: targetId,
+        ...(title === undefined ? {} : { title }),
+        command: commandName,
+        commandId: String(execution.commandId ?? ''),
+        ...(typeof result?.text === 'string' ? { resultText: result.text } : {}),
+        ...(typeof result?.sourceEventSeq === 'number' ? { sourceEventSeq: result.sourceEventSeq } : {})
+      }
+    }
+  })
+
+  // ── session_attachment ──────────────────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_attachment',
+    description:
+      'Export one image attachment from a Session event log to a file without returning base64 to the model. ' +
+      'Select the event with seq (from session_history) and the 0-based image index within that event (default 0). ' +
+      'Reads the stored image through the Host attachment service and writes it to path (relative paths resolve against the caller working directory; omit for attachment-<id>.<ext>). ' +
+      'A write operation: confined callers are asked once; the default workspace boundary applies, and an existing file requires overwrite=true.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id', 'seq'],
+      properties: {
+        session_id: { type: 'string', description: 'Session containing the image event.' },
+        seq: { type: 'integer', minimum: 0, description: 'Event sequence number containing an image block.' },
+        index: { type: 'integer', minimum: 0, description: '0-based image block index within that event; default 0.' },
+        path: { type: 'string', description: 'Output file path; relative paths resolve against the caller working directory.' },
+        overwrite: { type: 'boolean', description: 'Allow replacing an existing output file; default false.' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'seq', 'index', 'attachmentId', 'mediaType', 'width', 'height', 'path', 'bytes'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          seq: { type: 'integer' },
+          index: { type: 'integer' },
+          attachmentId: { type: 'string' },
+          mediaType: { type: 'string' },
+          width: { type: 'integer' },
+          height: { type: 'integer' },
+          path: { type: 'string' },
+          bytes: { type: 'integer' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: general.waitTimeoutMs + 60000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_attachment')
+      const remote = remoteTarget(input.session_id, 'attachment')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the Session containing the image event.')
+      if (!Number.isInteger(input.seq) || input.seq < 0) throw new Error('seq must be a non-negative integer.')
+      const index = input.index === undefined ? 0 : input.index
+      if (!Number.isInteger(index) || index < 0) throw new Error('index must be a non-negative integer.')
+      if (typeof ctx.sessionController?.attachment !== 'function') {
+        throw new Error('This DSH Host does not support reading Session image attachments (sessionController.attachment is unavailable).')
+      }
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_attachment', exec.agent)
+      const targetId = targetRef.id
+      const found = await inspectOrSummary(targetId, exec.signal)
+      const header = found.inspection?.meta ?? { cwd: found.summary?.cwd, origin: found.summary?.origin }
+      const title = found.inspection === undefined ? undefined : titleFromEvents(found.inspection.events ?? [])
+      await assertScopeIn(caller, targetId, header.cwd, await resolveWorkspaceArg(input))
+      const events = found.inspection?.events
+      if (!Array.isArray(events)) throw new Error('Session ' + targetId + ' has no readable event log to locate image attachments.')
+      const event = events.find((candidate) => Number(candidate?.seq) === input.seq)
+      if (event === undefined) throw new Error('Session ' + targetId + ' has no event at seq ' + input.seq + '.')
+      const refs = collectImageAttachmentRefs(event.data)
+      const ref = refs[index]
+      if (ref === undefined) {
+        throw new Error(
+          'Event ' + input.seq + ' of Session ' + targetId + ' contains ' + refs.length + ' image attachment(s); index ' + index + ' is unavailable.'
+        )
+      }
+      const extensionByType = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif' }
+      const extension = extensionByType[ref.mediaType] ?? '.bin'
+      const safeId = String(ref.attachmentId).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80) || 'image'
+      const baseDir = callerDir(caller)
+      const requestedPath = typeof input.path === 'string' ? input.path.trim() : ''
+      const targetPath = requestedPath.length === 0
+        ? join(baseDir, 'attachment-' + safeId + extension)
+        : (isAbsolute(requestedPath) ? requestedPath : join(baseDir, requestedPath))
+      await authorizeWrite(
+        exec,
+        'session_attachment',
+        'export image attachment ' + String(ref.attachmentId) + ' from ' + targetId + ' event ' + input.seq + ' to ' + targetPath,
+        {
+          en: 'Export image attachment ' + String(ref.attachmentId) + ' from Session ' + targetId + (title === undefined ? '' : ' "' + title + '"') +
+            ' event ' + input.seq + ' to ' + targetPath + '?',
+          zh: '从会话 ' + targetId + (title === undefined ? '' : '「' + title + '」') + ' 的第 ' + input.seq + ' 条事件导出图片附件到 ' + targetPath + '？'
+        }
+      )
+      if (input.overwrite !== true && existsSync(targetPath)) {
+        throw new Error('File ' + targetPath + ' already exists; pass overwrite=true to replace it.')
+      }
+      let stored
+      try {
+        stored = await ctx.sessionController.attachment({ sessionId: targetId, attachment: ref })
+      } catch (error) {
+        throw new Error('Could not read image attachment ' + String(ref.attachmentId) + ' for Session ' + targetId + ': ' + messageOf(error))
+      }
+      if (typeof stored?.data !== 'string') throw new Error('The attachment service returned no image data for attachment ' + String(ref.attachmentId) + '.')
+      const bytes = Buffer.from(stored.data, 'base64')
+      if (bytes.length === 0) throw new Error('The attachment service returned empty image data for attachment ' + String(ref.attachmentId) + '.')
+      mkdirSync(dirname(targetPath), { recursive: true })
+      writeFileSync(targetPath, bytes)
+      const verified = stored.attachment !== null && typeof stored.attachment === 'object' ? stored.attachment : ref
+      return {
+        ok: true,
+        sessionId: targetId,
+        ...(title === undefined ? {} : { title }),
+        seq: input.seq,
+        index,
+        attachmentId: String(verified.attachmentId ?? ref.attachmentId),
+        mediaType: String(verified.mediaType ?? ref.mediaType ?? ''),
+        width: Number.isInteger(verified.width) ? verified.width : 0,
+        height: Number.isInteger(verified.height) ? verified.height : 0,
+        path: targetPath,
+        bytes: bytes.length
+      }
+    }
+  })
+
   // Load persisted approval overrides once the profile directory is known.
+
+  // ── workspace inspection and environment tools ──────────────────────────
+
+  /** Read the default environment resources currently attached to a workspace, when the 0.4 API is present. */
+  function workspaceEnvironmentOf(workspace) {
+    const environmentId = workspace?.defaultEnvironmentId
+    const store = ctx.workspaceRegistry?.environments
+    if (environmentId === undefined || store === undefined || typeof store.get !== 'function') return undefined
+    const environment = store.get(environmentId)
+    if (environment === undefined) return undefined
+    return { environmentId: String(environmentId), environment }
+  }
+
+  /** Lossless workspace facts used by workspace_resolve and workspace_info. */
+  async function workspaceFacts(workspace, currentWorkspaceId) {
+    const directory = workspaceDir(workspace)
+    const pathOk = await workspaceDirectoryAvailable(ctx.workspaceRegistry, workspace, isExistingDirectory)
+    const envInfo = workspaceEnvironmentOf(workspace)
+    const rawResources = Array.isArray(envInfo?.environment?.resources) ? envInfo.environment.resources : []
+    const resources = rawResources.map((resource) => ({
+      kind: String(resource?.kind ?? 'dir'),
+      path: String(resource?.path ?? ''),
+      available: isExistingDirectory(String(resource?.path ?? ''))
+    }))
+    const archivedNow = archivedSet()
+    const pinnedNow = new Set(pinnedIds())
+    const sessionIds = Array.isArray(workspace.sessionIds) ? workspace.sessionIds.map(String) : []
+    return {
+      id: String(workspace.id),
+      title: String(workspace.title ?? ''),
+      path: directory,
+      pathOk,
+      current: currentWorkspaceId === workspace.id,
+      ...(envInfo === undefined ? {} : { environmentId: envInfo.environmentId }),
+      ...(typeof workspace.createdAt === 'string' ? { createdAt: workspace.createdAt } : {}),
+      ...(typeof workspace.updatedAt === 'string' ? { updatedAt: workspace.updatedAt } : {}),
+      sessionIds,
+      archivedSessionIds: sessionIds.filter((id) => archivedNow.has(id)),
+      pinnedSessionIds: sessionIds.filter((id) => pinnedNow.has(id)),
+      resources
+    }
+  }
+
+  const WORKSPACE_FACTS_SCHEMA = {
+    type: 'object',
+    additionalProperties: false,
+    required: ['id', 'title', 'path', 'pathOk', 'current', 'sessionIds', 'archivedSessionIds', 'pinnedSessionIds', 'resources'],
+    properties: {
+      id: { type: 'string' },
+      title: { type: 'string' },
+      path: { type: 'string' },
+      pathOk: { type: 'boolean' },
+      current: { type: 'boolean' },
+      environmentId: { type: 'string' },
+      createdAt: { type: 'string' },
+      updatedAt: { type: 'string' },
+      sessionIds: { type: 'array', items: { type: 'string' } },
+      archivedSessionIds: { type: 'array', items: { type: 'string' } },
+      pinnedSessionIds: { type: 'array', items: { type: 'string' } },
+      resources: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'path', 'available'],
+          properties: {
+            kind: { type: 'string' },
+            path: { type: 'string' },
+            available: { type: 'boolean' }
+          }
+        }
+      }
+    }
+  }
+
+  registerTool(ctx.tools, {
+    name: 'workspace_resolve',
+    description:
+      'Resolve a local directory to every registered workspace whose default environment starts in it, or resolve a Session id to the workspace that accounts it. ' +
+      'Pass exactly one of path (existing directory; relative paths resolve against the caller working directory) or session_id. ' +
+      'DSH 0.4 allows several workspaces to share a title or directory, so path resolution returns all matches in registry order. ' +
+      'Read-only, no approval by default; a session_id query follows the default workspace boundary (pass workspace_id to name the workspace explicitly).',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        path: { type: 'string', description: 'Existing directory to match against workspace default environment main directories.' },
+        session_id: { type: 'string', description: 'Existing Session reference whose owning workspace to resolve.' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'kind', 'total', 'workspaces'],
+        properties: {
+          ok: { type: 'boolean' },
+          kind: { type: 'string', enum: ['path', 'session'] },
+          path: { type: 'string' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          total: { type: 'integer' },
+          workspaces: { type: 'array', items: WORKSPACE_FACTS_SCHEMA }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 30000,
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'workspace_resolve')
+      await authorizeRead(exec, 'workspace_resolve')
+      const rawPath = typeof input.path === 'string' ? input.path.trim() : ''
+      const rawSession = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if ((rawPath.length === 0) === (rawSession.length === 0)) {
+        throw new Error('Pass exactly one of path or session_id to workspace_resolve.')
+      }
+      const currentWorkspace = ownerOf(caller.id) ?? await workspaceOf(callerDir(caller))
+      if (rawPath.length > 0) {
+        const resolvedDirectory = isAbsolute(rawPath) ? rawPath : join(callerDir(caller), rawPath)
+        if (!isExistingDirectory(resolvedDirectory)) {
+          throw new Error('Directory ' + resolvedDirectory + ' does not exist on this Host.')
+        }
+        let matches = []
+        try {
+          if (typeof ctx.workspaceRegistry.findByMainDirectory === 'function') {
+            matches = await ctx.workspaceRegistry.findByMainDirectory(resolvedDirectory)
+          } else if (typeof ctx.workspaceRegistry.resolveByPath === 'function') {
+            const found = await ctx.workspaceRegistry.resolveByPath(resolvedDirectory)
+            matches = found === undefined ? [] : [found]
+          } else {
+            throw new Error('workspaceRegistry.findByMainDirectory is unavailable')
+          }
+        } catch (error) {
+          throw new Error('Could not resolve workspaces for path ' + resolvedDirectory + ': ' + messageOf(error))
+        }
+        const facts = []
+        for (const workspace of Array.isArray(matches) ? matches : []) {
+          facts.push(await workspaceFacts(workspace, currentWorkspace?.id))
+        }
+        return {
+          ok: true,
+          kind: 'path',
+          path: resolvedDirectory,
+          total: facts.length,
+          workspaces: facts
+        }
+      }
+      const targetRef = await resolveSessionRef(rawSession, exec.signal, 'workspace_resolve', exec.agent)
+      const targetId = targetRef.id
+      const found = await inspectOrSummary(targetId, exec.signal)
+      const header = found.inspection?.meta ?? { cwd: found.summary?.cwd, origin: found.summary?.origin }
+      const title = found.inspection === undefined ? undefined : titleFromEvents(found.inspection.events ?? [])
+      await assertScopeIn(caller, targetId, header.cwd, await resolveWorkspaceArg(input))
+      const owner = ownerOf(targetId)
+      const facts = owner === undefined ? [] : [await workspaceFacts(owner, currentWorkspace?.id)]
+      return {
+        ok: true,
+        kind: 'session',
+        sessionId: targetId,
+        ...(title === undefined ? {} : { title }),
+        total: facts.length,
+        workspaces: facts
+      }
+    }
+  })
+
+  registerTool(ctx.tools, {
+    name: 'workspace_info',
+    description:
+      'Read detailed facts for one registered workspace: title, main directory, path availability, default environment and its directory resources (each with availability), ' +
+      'Session ids in manual order, archived/pinned membership, timestamps, and whether it is the caller workspace. ' +
+      'Requires an explicit workspace_id (workspace id, title, or path). Read-only, no approval by default.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['workspace_id'],
+      properties: {
+        workspace_id: {
+          type: 'string',
+          description: 'Target workspace id, title, or path. Required.'
+        }
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'workspace', 'counts'],
+        properties: {
+          ok: { type: 'boolean' },
+          workspace: WORKSPACE_FACTS_SCHEMA,
+          counts: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['sessions', 'archived', 'pinned'],
+            properties: {
+              sessions: { type: 'integer' },
+              archived: { type: 'integer' },
+              pinned: { type: 'integer' }
+            }
+          }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 30000,
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'workspace_info')
+      await authorizeRead(exec, 'workspace_info')
+      const rawId = typeof input.workspace_id === 'string' ? input.workspace_id.trim() : ''
+      if (rawId.length === 0) throw new Error('workspace_id is required: pass a workspace id, title, or path.')
+      const workspace = await resolveWorkspaceArg({ workspace_id: rawId })
+      if (workspace === undefined) throw new Error('Workspace ' + rawId + ' was not found.')
+      const currentWorkspace = ownerOf(caller.id) ?? await workspaceOf(callerDir(caller))
+      const workspaceInfo = await workspaceFacts(workspace, currentWorkspace?.id)
+      return {
+        ok: true,
+        workspace: workspaceInfo,
+        counts: {
+          sessions: workspaceInfo.sessionIds.length,
+          archived: workspaceInfo.archivedSessionIds.length,
+          pinned: workspaceInfo.pinnedSessionIds.length
+        }
+      }
+    }
+  })
+
+  registerTool(ctx.tools, {
+    name: 'workspace_check_resources',
+    description:
+      'Check which directory resources are currently available on this Host: missing paths, non-directories, or unreadable paths are reported as unavailable. ' +
+      'Pass workspace_id to check its default environment resources, paths (absolute, or relative to the caller working directory) to check candidate directories, or both. ' +
+      'Read-only, no approval by default; Host watches no directory, so the answer reflects this call only.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        workspace_id: WORKSPACE_ID_PARAM,
+        paths: { type: 'array', items: { type: 'string', minLength: 1 }, description: 'Candidate directories to check (maximum 128).' }
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'items', 'unavailable', 'checked'],
+        properties: {
+          ok: { type: 'boolean' },
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['kind', 'path', 'available'],
+              properties: {
+                kind: { type: 'string' },
+                path: { type: 'string' },
+                available: { type: 'boolean' }
+              }
+            }
+          },
+          unavailable: { type: 'array', items: { type: 'string' } },
+          checked: { type: 'integer' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 30000,
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'workspace_check_resources')
+      await authorizeRead(exec, 'workspace_check_resources')
+      const resources = []
+      const seen = new Set()
+      const addResource = (kind, path) => {
+        const key = String(path).toLowerCase()
+        if (seen.has(key)) return
+        seen.add(key)
+        resources.push({ kind, path: String(path) })
+      }
+      const namedWorkspace = await resolveWorkspaceArg(input)
+      if (namedWorkspace !== undefined) {
+        const envInfo = workspaceEnvironmentOf(namedWorkspace)
+        const raw = Array.isArray(envInfo?.environment?.resources) ? envInfo.environment.resources : []
+        for (const resource of raw) addResource(String(resource?.kind ?? 'dir'), String(resource?.path ?? ''))
+      }
+      if (input.paths !== undefined) {
+        if (!Array.isArray(input.paths) || input.paths.length > 128) {
+          throw new Error('paths must be an array of at most 128 directory paths.')
+        }
+        for (const raw of input.paths) {
+          if (typeof raw !== 'string' || raw.trim().length === 0) {
+            throw new Error('Each paths entry must be a non-empty directory path.')
+          }
+          const text = raw.trim()
+          const resolved = isAbsolute(text) ? text : join(callerDir(caller), text)
+          addResource('dir', resolved)
+        }
+      }
+      if (resources.length === 0) {
+        throw new Error('Pass workspace_id or at least one entry in paths to check directory resources.')
+      }
+      let unavailablePaths
+      const store = ctx.workspaceRegistry?.environments
+      if (store !== undefined && typeof store.unavailable === 'function') {
+        try {
+          const missing = await store.unavailable(resources)
+          unavailablePaths = new Set((Array.isArray(missing) ? missing : []).map((resource) => String(resource?.path ?? '')))
+        } catch {
+          unavailablePaths = undefined
+        }
+      }
+      const items = resources.map((resource) => ({
+        kind: resource.kind,
+        path: resource.path,
+        available: unavailablePaths === undefined ? isExistingDirectory(resource.path) : !unavailablePaths.has(resource.path)
+      }))
+      const unavailable = items.filter((item) => !item.available).map((item) => item.path)
+      return { ok: true, items, unavailable, checked: items.length }
+    }
+  })
+
+  registerTool(ctx.tools, {
+    name: 'workspace_update_environment',
+    description:
+      'Replace the default environment directory list of one registered workspace. Requires workspace_id and directories (one or more fully qualified directory paths; the first is the main directory for new Sessions and future turns). ' +
+      'Only resources whose path is not already stored must currently be existing directories; stored paths may stay even when temporarily missing. ' +
+      'No Session log is rewritten: Sessions following this environment use the new directories from their next turn; membership and history stay unchanged. ' +
+      'A write operation: confined callers are asked once.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['workspace_id', 'directories'],
+      properties: {
+        workspace_id: {
+          type: 'string',
+          description: 'Target workspace id, title, or path. Required.'
+        },
+        directories: {
+          type: 'array',
+          items: { type: 'string', minLength: 1 },
+          minItems: 1,
+          maxItems: 64,
+          description: 'Complete ordered list of fully qualified directory paths for the workspace default environment; main directory first.'
+        }
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'workspaceId', 'environmentId', 'resources'],
+        properties: {
+          ok: { type: 'boolean' },
+          workspaceId: { type: 'string' },
+          workspaceTitle: { type: 'string' },
+          environmentId: { type: 'string' },
+          resources: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['kind', 'path'],
+              properties: {
+                kind: { type: 'string' },
+                path: { type: 'string' }
+              }
+            }
+          },
+          previousDirectories: { type: 'array', items: { type: 'string' } }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 60000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'workspace_update_environment')
+      const rawId = typeof input.workspace_id === 'string' ? input.workspace_id.trim() : ''
+      if (rawId.length === 0) throw new Error('workspace_id is required: pass a workspace id, title, or path.')
+      if (!Array.isArray(input.directories) || input.directories.length === 0 || input.directories.length > 64) {
+        throw new Error('directories must be a non-empty array of 1 to 64 fully qualified directory paths.')
+      }
+      const directories = input.directories.map((entry, index) => {
+        if (typeof entry !== 'string' || entry.trim().length === 0) {
+          throw new Error('directories[' + index + '] must be a non-empty directory path.')
+        }
+        const text = entry.trim()
+        if (!isAbsolute(text)) {
+          throw new Error('directories[' + index + '] must be a fully qualified absolute directory path; got "' + text + '".')
+        }
+        return text
+      })
+      if (new Set(directories.map((entry) => entry.toLowerCase())).size !== directories.length) {
+        throw new Error('directories must not repeat the same directory.')
+      }
+      const workspace = await resolveWorkspaceArg({ workspace_id: rawId })
+      if (workspace === undefined) throw new Error('Workspace ' + rawId + ' was not found.')
+      const envInfo = workspaceEnvironmentOf(workspace)
+      const store = ctx.workspaceRegistry?.environments
+      if (envInfo === undefined || store === undefined || typeof store.setResources !== 'function') {
+        throw new Error('This DSH Host does not support updating a workspace environment (environments.setResources is unavailable).')
+      }
+      const previousDirectories = (Array.isArray(envInfo.environment.resources) ? envInfo.environment.resources : [])
+        .map((resource) => String(resource?.path ?? ''))
+      const previousMain = previousDirectories[0] ?? workspaceDir(workspace)
+      const label = workspaceName(workspace)
+      await authorizeWrite(
+        exec,
+        'workspace_update_environment',
+        'update environment of workspace ' + label + ' to ' + directories[0],
+        {
+          en: 'Replace the default environment directories of workspace "' + label + '" with ' + directories.length +
+            ' director' + (directories.length === 1 ? 'y' : 'ies') + '? The main directory changes from "' + previousMain + '" to "' + directories[0] +
+            '". Session logs and workspace membership are not rewritten; Sessions following this environment use the new directories from their next turn.',
+          zh: '把工作区「' + label + '」默认环境的目录替换为 ' + directories.length + ' 个目录？主目录将从 ' + previousMain + ' 变为 ' + directories[0] +
+            '。不会改写会话日志或工作区归属；跟随该环境的会话从下一回合开始使用新目录。'
+        }
+      )
+      let updated
+      try {
+        updated = await store.setResources(workspace.defaultEnvironmentId, directories.map((path) => ({ kind: 'dir', path })))
+      } catch (error) {
+        throw new Error('Could not update the environment of workspace "' + label + '": ' + messageOf(error))
+      }
+      const rawResources = Array.isArray(updated?.resources) ? updated.resources : directories.map((path) => ({ kind: 'dir', path }))
+      return {
+        ok: true,
+        workspaceId: String(workspace.id),
+        workspaceTitle: label,
+        environmentId: String(updated?.id ?? workspace.defaultEnvironmentId),
+        resources: rawResources.map((resource) => ({
+          kind: String(resource?.kind ?? 'dir'),
+          path: String(resource?.path ?? '')
+        })),
+        previousDirectories
+      }
+    }
+  })
+
+  registerTool(ctx.tools, {
+    name: 'workspace_initialize_default',
+    description:
+      'Initialize or reuse the Host first-use default workspace through workspaceController.initializeDefault. ' +
+      'When eligible, the Host may create its managed directory under the documents directory and register it; no Session or message is created. ' +
+      'Returns initialized=false when this Host is not eligible for first-use initialization. A write operation: confined callers are asked once.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {}
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'initialized'],
+        properties: {
+          ok: { type: 'boolean' },
+          initialized: { type: 'boolean' },
+          workspace: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['id', 'title', 'path', 'sessionIds'],
+            properties: {
+              id: { type: 'string' },
+              title: { type: 'string' },
+              path: { type: 'string' },
+              sessionIds: { type: 'array', items: { type: 'string' } }
+            }
+          }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 60000,
+    async execute(args, exec) {
+      callerSession(exec, 'workspace_initialize_default')
+      const controller = ctx.get('workspaceController')
+      if (controller === undefined || typeof controller.initializeDefault !== 'function') {
+        throw new Error('This DSH Host does not expose the default-workspace initializer (workspaceController.initializeDefault is unavailable).')
+      }
+      await authorizeWrite(
+        exec,
+        'workspace_initialize_default',
+        'initialize or reuse the default workspace',
+        {
+          en: 'Initialize or reuse the first-use default workspace? The Host may create its managed directory under the documents folder and register it; no Session or message is created.',
+          zh: '初始化或复用首次使用的默认工作区？Host 可能在文档目录下创建受管目录并注册为工作区；不会创建会话或发送消息。'
+        }
+      )
+      let result
+      try {
+        result = await controller.initializeDefault(exec.signal)
+      } catch (error) {
+        throw new Error('Could not initialize the default workspace: ' + messageOf(error))
+      }
+      const view = result?.workspace ?? result
+      if (view === null || view === undefined) return { ok: true, initialized: false }
+      const id = String(view.workspaceId ?? view.id ?? '')
+      const registered = id.length > 0 && typeof ctx.workspaceRegistry.get === 'function'
+        ? ctx.workspaceRegistry.get(id)
+        : undefined
+      const summary = registered === undefined
+        ? {
+            id,
+            title: String(view.title ?? ''),
+            path: String(view.path ?? ''),
+            sessionIds: Array.isArray(view.sessionIds) ? view.sessionIds.map(String) : []
+          }
+        : workspaceSummary(registered)
+      return { ok: true, initialized: true, workspace: summary }
+    }
+  })
+
+  // ── session_reorder / session_ungroup ───────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_reorder',
+    description:
+      'Move one existing Session within the manual Session order of the workspace that accounts it. ' +
+      'Pass before_session_id to place it immediately before that accounted Session, or omit it to move the Session to the end. ' +
+      'Only workspace Session ordering changes; Session data, history, archive/pin state, and membership stay the same. ' +
+      'A write operation: confined callers are asked once when the order actually changes; the default workspace boundary applies.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string', description: 'Session to move within its workspace order.' },
+        before_session_id: { type: 'string', description: 'Optional accounted Session reference to move before; omit to move to the end.' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'workspaceId', 'changed'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          workspaceId: { type: 'string' },
+          workspace: { type: 'string' },
+          beforeSessionId: { type: 'string' },
+          changed: { type: 'boolean' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 60000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_reorder')
+      const remote = remoteTarget(input.session_id, 'reorder')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the Session to reorder.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_reorder', exec.agent)
+      const targetId = targetRef.id
+      const found = await inspectOrSummary(targetId, exec.signal)
+      const header = found.inspection?.meta ?? { cwd: found.summary?.cwd, origin: found.summary?.origin }
+      const title = found.inspection === undefined ? undefined : titleFromEvents(found.inspection.events ?? [])
+      if (targetRef.subagent || header?.origin === 'subagent') {
+        throw new Error('Subagent Sessions are hidden from the workspace list and cannot be reordered.')
+      }
+      const namedWorkspace = await resolveWorkspaceArg(input)
+      await assertScopeIn(caller, targetId, header.cwd, namedWorkspace)
+      const owner = ownerOf(targetId)
+      if (owner === undefined) {
+        throw new Error('Session ' + targetId + ' is not accounted by any workspace; use session_move to attach it to a workspace first.')
+      }
+      if (typeof owner.insertSessionBefore !== 'function') {
+        throw new Error('This DSH Host does not support reordering Sessions within a workspace (Workspace.insertSessionBefore is unavailable).')
+      }
+      const currentOrder = Array.isArray(owner.sessionIds) ? owner.sessionIds.map(String) : []
+      const rawBefore = typeof input.before_session_id === 'string' ? input.before_session_id.trim() : ''
+      let beforeId
+      if (rawBefore.length > 0) {
+        const beforeRef = await resolveSessionRef(rawBefore, exec.signal, 'session_reorder', exec.agent)
+        beforeId = beforeRef.id
+        if (!currentOrder.includes(beforeId)) {
+          throw new Error('before_session_id ' + beforeId + ' is not accounted by workspace "' + workspaceName(owner) + '".')
+        }
+      }
+      const currentIndex = currentOrder.indexOf(targetId)
+      const unchanged = beforeId === targetId ||
+        (beforeId === undefined
+          ? currentIndex === currentOrder.length - 1
+          : currentIndex >= 0 && currentOrder[currentIndex + 1] === beforeId)
+      const base = {
+        ok: true,
+        sessionId: targetId,
+        ...(title === undefined ? {} : { title }),
+        workspaceId: String(owner.id),
+        workspace: workspaceName(owner),
+        ...(beforeId === undefined ? {} : { beforeSessionId: beforeId })
+      }
+      if (unchanged) return { ...base, changed: false }
+      const label = workspaceName(owner)
+      const suffixEn = beforeId === undefined ? 'to the end of' : 'immediately before Session ' + beforeId + ' in'
+      const suffixZh = beforeId === undefined ? '移到末尾' : '移到会话 ' + beforeId + ' 之前'
+      await authorizeWrite(
+        exec,
+        'session_reorder',
+        'reorder ' + targetId + ' in workspace ' + label,
+        {
+          en: 'Move Session ' + targetId + (title === undefined ? '' : ' "' + title + '"') + ' ' + suffixEn +
+            ' workspace "' + label + '"? Only the manual Session order changes; data, history, and membership stay the same.',
+          zh: '在工作区「' + label + '」中把会话 ' + targetId + (title === undefined ? '' : '「' + title + '」') + suffixZh +
+            '？只调整手动排序，不改变会话数据、历史或归属。'
+        }
+      )
+      await owner.insertSessionBefore(targetId, beforeId)
+      return { ...base, changed: true }
+    }
+  })
+
+  registerTool(ctx.tools, {
+    name: 'session_ungroup',
+    description:
+      'Remove one Session from the workspace that accounts it, leaving the Session ungrouped. ' +
+      'The Session, its directory, its log, and its archive/pin state stay unchanged; only workspace membership is detached. ' +
+      'An already ungrouped target returns changed=false without asking for approval. Cannot target the caller itself or a subagent Session. ' +
+      'A write operation: confined callers are asked once; the default workspace boundary applies.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string', description: 'Session to detach from its workspace.' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'changed'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          title: { type: 'string' },
+          workspaceId: { type: 'string' },
+          previousWorkspace: { type: 'string' },
+          alreadyUngrouped: { type: 'boolean' },
+          changed: { type: 'boolean' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value),
+    },
+    timeoutMs: 60000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_ungroup')
+      const remote = remoteTarget(input.session_id, 'ungroup')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the Session to ungroup.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_ungroup', exec.agent)
+      const targetId = targetRef.id
+      if (targetId === caller.id) throw new Error('Cannot ungroup the caller itself.')
+      const found = await inspectOrSummary(targetId, exec.signal)
+      const header = found.inspection?.meta ?? { cwd: found.summary?.cwd, origin: found.summary?.origin }
+      const title = found.inspection === undefined ? undefined : titleFromEvents(found.inspection.events ?? [])
+      if (targetRef.subagent || header?.origin === 'subagent') {
+        throw new Error('Subagent Sessions are hidden from the workspace list and cannot be ungrouped.')
+      }
+      await assertScopeIn(caller, targetId, header.cwd, await resolveWorkspaceArg(input))
+      const owner = ownerOf(targetId)
+      if (owner === undefined) {
+        return {
+          ok: true,
+          sessionId: targetId,
+          ...(title === undefined ? {} : { title }),
+          alreadyUngrouped: true,
+          changed: false
+        }
+      }
+      if (typeof owner.detachSession !== 'function') {
+        throw new Error('This DSH Host does not support detaching Sessions from a workspace (Workspace.detachSession is unavailable).')
+      }
+      const label = workspaceName(owner)
+      await authorizeWrite(
+        exec,
+        'session_ungroup',
+        'detach ' + targetId + ' from workspace ' + label,
+        {
+          en: 'Remove Session ' + targetId + (title === undefined ? '' : ' "' + title + '"') + ' from workspace "' + label +
+            '" so it becomes ungrouped? The Session, directory, and log stay; only its workspace membership is removed.',
+          zh: '把会话 ' + targetId + (title === undefined ? '' : '「' + title + '」') + ' 从工作区「' + label +
+            '」移除为未分组？会话本身、目录与日志都会保留，只取消工作区归属。'
+        }
+      )
+      await owner.detachSession(targetId)
+      return {
+        ok: true,
+        sessionId: targetId,
+        ...(title === undefined ? {} : { title }),
+        workspaceId: String(owner.id),
+        previousWorkspace: label,
+        changed: true
+      }
+    }
+  })
+
+  // ── session_remove_archived ─────────────────────────────────────────────
+
+  if (typeof ctx.workspaceRegistry?.deleteSession === 'function') {
+    registerTool(ctx.tools, {
+      name: 'session_remove_archived',
+      description:
+        'Permanently remove archived Sessions as a batch. Scope must be explicit: pass workspace_id to remove archived Sessions accounted to that workspace, or all_workspaces=true to consider every archived Session. ' +
+        'dry_run defaults to true and only previews candidates (candidate ids in candidates, no approval, nothing deleted); pass dry_run=false to actually remove them one root at a time with one approval. ' +
+        'Each root deletion also removes its subagent and side-conversation descendants and clears registry references; ordinary forks stay. Deletion is irreversible; failures are returned per Session with the ids already removed. ' +
+        'Requires the Host to expose workspaceRegistry.deleteSession and the persistence backend to support deletion.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          workspace_id: { type: 'string', description: 'Remove archived Sessions accounted to this workspace (id, title, or path). Mutually exclusive with all_workspaces.' },
+          all_workspaces: { type: 'boolean', description: 'true = consider every archived Session on this Host; mutually exclusive with workspace_id.' },
+          dry_run: { type: 'boolean', description: 'true (default) previews candidates without deleting; false permanently removes them after one approval.' }
+        }
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['ok', 'dryRun', 'scope', 'candidateCount', 'deletedSessionIds', 'deletedCount', 'failed'],
+          properties: {
+            ok: { type: 'boolean' },
+            dryRun: { type: 'boolean' },
+            scope: { type: 'string', enum: ['workspace', 'all'] },
+            workspaceId: { type: 'string' },
+            workspaceTitle: { type: 'string' },
+            candidates: { type: 'array', items: { type: 'string' } },
+            candidateCount: { type: 'integer' },
+            deletedSessionIds: { type: 'array', items: { type: 'string' } },
+            deletedCount: { type: 'integer' },
+            failed: {
+              type: 'array',
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['sessionId', 'error'],
+                properties: {
+                  sessionId: { type: 'string' },
+                  error: { type: 'string' }
+                }
+              }
+            }
+          }
+        },
+        render: (_args, value) => jsonBlock(value),
+      },
+      timeoutMs: 600000,
+      async execute(args, exec) {
+        const input = args !== null && typeof args === 'object' ? args : {}
+        callerSession(exec, 'session_remove_archived')
+        const rawWorkspace = typeof input.workspace_id === 'string' ? input.workspace_id.trim() : ''
+        const hasWorkspace = rawWorkspace.length > 0
+        const all = input.all_workspaces === true
+        if (input.all_workspaces !== undefined && typeof input.all_workspaces !== 'boolean') {
+          throw new Error('all_workspaces must be a boolean.')
+        }
+        if (input.dry_run !== undefined && typeof input.dry_run !== 'boolean') {
+          throw new Error('dry_run must be a boolean.')
+        }
+        const dryRun = input.dry_run !== false
+        if (hasWorkspace && all) throw new Error('Pass either workspace_id or all_workspaces=true, not both.')
+        if (!hasWorkspace && !all) throw new Error('Pass workspace_id to scope the cleanup to one workspace, or all_workspaces=true to consider every archived Session.')
+        let workspace
+        if (hasWorkspace) {
+          workspace = await resolveWorkspaceArg({ workspace_id: rawWorkspace })
+          if (workspace === undefined) throw new Error('Workspace ' + rawWorkspace + ' was not found.')
+        }
+        const archivedIds = Array.isArray(ctx.workspaceRegistry.archivedSessionIds)
+          ? [...new Set(ctx.workspaceRegistry.archivedSessionIds.map(String))]
+          : []
+        const archivedLookup = new Set(archivedIds)
+        const candidates = hasWorkspace
+          ? [...new Set((Array.isArray(workspace.sessionIds) ? workspace.sessionIds.map(String) : []).filter((id) => archivedLookup.has(id)))]
+          : archivedIds
+        const scope = hasWorkspace ? 'workspace' : 'all'
+        const scopeFields = hasWorkspace
+          ? { workspaceId: String(workspace.id), workspaceTitle: workspaceName(workspace) }
+          : {}
+        if (dryRun) {
+          return {
+            ok: true,
+            dryRun: true,
+            scope,
+            ...scopeFields,
+            candidates,
+            candidateCount: candidates.length,
+            deletedSessionIds: [],
+            deletedCount: 0,
+            failed: []
+          }
+        }
+        if (candidates.length === 0) {
+          return {
+            ok: true,
+            dryRun: false,
+            scope,
+            ...scopeFields,
+            candidateCount: 0,
+            deletedSessionIds: [],
+            deletedCount: 0,
+            failed: []
+          }
+        }
+        const persistenceCapabilities = typeof ctx.sessionPersistence?.capabilities === 'function'
+          ? ctx.sessionPersistence.capabilities()
+          : undefined
+        if (persistenceCapabilities?.delete === false) {
+          throw new Error(
+            'This DSH Host cannot permanently remove Sessions: the active session persistence backend does not support deletion (capabilities.delete is false). Nothing was removed.'
+          )
+        }
+        const scopeLabel = hasWorkspace ? 'workspace "' + workspaceName(workspace) + '"' : 'all workspaces'
+        await authorizeWrite(
+          exec,
+          'session_remove_archived',
+          'permanently remove ' + candidates.length + ' archived Session(s) in ' + scopeLabel,
+          {
+            en: 'Permanently remove ' + candidates.length + ' archived Session' + (candidates.length === 1 ? '' : 's') + ' in ' + scopeLabel +
+              '? This cannot be undone; each root also removes its subagent and side-conversation descendants (ordinary forks stay), and workspace, archive, and pin references are cleared for deleted members.',
+            zh: '永久移除' + (hasWorkspace ? '工作区「' + workspaceName(workspace) + '」' : '所有工作区') + '中 ' + candidates.length +
+              ' 个已归档会话？该操作无法撤销；每个根会话还会移除其子代理与 side 对话后代（普通 fork 保留），并清除被删成员的工作区、归档与置顶引用。'
+          }
+        )
+        const deletedSessionIds = []
+        const deletedSet = new Set()
+        const attempted = new Set()
+        const failed = []
+        for (const candidate of candidates) {
+          if (attempted.has(candidate) || deletedSet.has(candidate)) continue
+          attempted.add(candidate)
+          try {
+            const removed = await ctx.workspaceRegistry.deleteSession(candidate)
+            for (const member of Array.isArray(removed) ? removed : [candidate]) {
+              const id = String(member)
+              if (!deletedSet.has(id)) {
+                deletedSet.add(id)
+                deletedSessionIds.push(id)
+              }
+            }
+          } catch (error) {
+            const liveInThisHost = ctx.agents.get(candidate) !== undefined || ctx.sessions.get(candidate) !== undefined
+            const mapped = sessionRemoveErrorMessage(candidate, error, liveInThisHost)
+            failed.push({ sessionId: candidate, error: mapped ?? messageOf(error) })
+          }
+        }
+        return {
+          ok: failed.length === 0,
+          dryRun: false,
+          scope,
+          ...scopeFields,
+          candidateCount: candidates.length,
+          deletedSessionIds,
+          deletedCount: deletedSessionIds.length,
+          failed
+        }
+      }
+    })
+  }
   void (async () => {
     try {
       const directory = await profileDirectory()

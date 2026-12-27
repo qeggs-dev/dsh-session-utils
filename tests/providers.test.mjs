@@ -74,6 +74,9 @@ test('list exposes metadata without the backend object', () => {
   assert.equal(LOCAL_NAMESPACE, 'local')
   assert.ok(PROVIDER_OPERATIONS.includes('cancelWait'))
   assert.ok(PROVIDER_OPERATIONS.includes('subagents'))
+  for (const operation of ['remove', 'reorder', 'ungroup', 'history', 'state', 'projections', 'queue', 'queueUpdate', 'commandList', 'commandRun', 'attachment']) {
+    assert.ok(PROVIDER_OPERATIONS.includes(operation), 'new provider operation: ' + operation)
+  }
 })
 
 test('a duplicate registration fails without replacing the first provider', () => {

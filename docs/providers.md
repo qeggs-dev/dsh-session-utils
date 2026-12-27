@@ -56,6 +56,17 @@ async resolve(ref, { signal, tool, namespace, agent }) {
 | `fork(args, exec)` | `session_fork` | `at_seq` | 同上 |
 | `archive(args, exec)` | `session_archive` | — | 同上 |
 | `unarchive(args, exec)` | `session_unarchive` | `workspace_id`（作为授权参数） | 同上 |
+| `remove(args, exec)` | `session_remove` | `workspace_id`（作为授权参数）；仅 Host 提供 `deleteSession` 时出现 | 同上 |
+| `reorder(args, exec)` | `session_reorder` | `before_session_id`、`workspace_id` | 同上 |
+| `ungroup(args, exec)` | `session_ungroup` | `workspace_id` | 同上 |
+| `history(args, exec)` | `session_history` | `before_seq` / `through_seq` / `max_messages` / `min_messages` / `min_turns` | 同上 |
+| `state(args, exec)` | `session_state` | — | 同上 |
+| `projections(args, exec)` | `session_projections` | `keys` | 同上 |
+| `queue(args, exec)` | `session_queue` | — | 同上 |
+| `queueUpdate(args, exec)` | `session_queue_update` | `action` / `item_id` / `text` | 同上 |
+| `commandList(args, exec)` | `session_command_list` | — | 同上 |
+| `commandRun(args, exec)` | `session_command_run` | `line` | 同上 |
+| `attachment(args, exec)` | `session_attachment` | `seq` / `index` / `path` / `overwrite` | 同上 |
 | `pin(args, exec)` | `session_pin` | `action`: `"pin"` / `"unpin"` | 同上 |
 | `mark(args, exec)` | `session_mark` | `action`: `"read"` / `"unread"`、`through_turn` | 同上 |
 | `move(args, exec)` | `session_move` | `workspace*` | 同上 |
@@ -70,8 +81,8 @@ async resolve(ref, { signal, tool, namespace, agent }) {
 - 返回对象按对应工具的 `output.schema` 组织，`purpose` 由框架补；
 - provider 内部可以组合（例如 `send` 里调用自己的 `wait`），框架只调用一次；
 - `session_list` / `session_search` 没有 `session_id`，目前仍只在本地执行；provider 的 `list` / `search` 供外部调用。
-- `session_pin` / `session_unarchive` 以 `session_id` 为目标，走命名空间派发（provider 实现 `pin` / `unarchive`）；
-  `workspace_archive_sessions` 操作本地工作区注册表，没有远程派发。
+- `session_pin` / `session_unarchive` / `session_remove` / `session_reorder` / `session_ungroup` / `session_history` / `session_state` / `session_projections` / `session_queue` / `session_queue_update` / `session_command_list` / `session_command_run` / `session_attachment` 以 `session_id` 为目标，走命名空间派发（provider 实现对应方法）；
+  `workspace_archive_sessions`、`session_remove_archived` 以及 `workspace_resolve` / `workspace_info` / `workspace_check_resources` / `workspace_update_environment` / `workspace_initialize_default` 操作本地工作区注册表或本地清理集合，没有远程派发。
 - `session_mark` 走命名空间派发（provider 实现 `mark`，参数 `action` 为 `"read"` / `"unread"`）；
   `workspace_create` / `workspace_rename` / `workspace_delete` / `workspace_move` 只操作本地工作区注册表，
   没有远程派发。
@@ -81,10 +92,12 @@ async resolve(ref, { signal, tool, namespace, agent }) {
 插件启动时注册：
 
 ```js
-{ namespace: 'local', title: 'This machine', capabilities: [全部 26 个操作] }
+{ namespace: 'local', title: 'This machine', capabilities: [最多 38 个操作] }
 ```
 
 它的每个操作都委托给本插件自己的工具实现；外部可以直接通过 `ctx.sessionProviders.get('local').provider` 调用。工具处理本地引用时仍走直接路径，不经过 provider 这一跳。
+
+`remove` 只在 Host 的 `workspaceRegistry.deleteSession` 可用时出现在 `local` 能力中（否则共 37 个操作）；`session_remove_archived` 与工作区环境类工具只提供模型工具入口，不列入 provider 操作。
 
 ## 示例
 

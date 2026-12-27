@@ -44,6 +44,12 @@ function createHookRuntime() {
       if (!(index in slots) || slots[index]?.__ref !== true) slots[index] = { __ref: true, current: initial }
       return slots[index]
     },
+    useMemo(factory) {
+      return factory()
+    },
+    useCallback(callback) {
+      return callback
+    },
     useEffect(effect, deps) {
       const index = cursor++
       pendingEffects.push({ index, effect, deps })
@@ -90,15 +96,21 @@ function createHookRuntime() {
 }
 
 /** Evaluate client.js in a VM and return its real plugin plus test surface. */
-async function loadClient() {
+async function loadClient(options = {}) {
   const source = await readFile(CLIENT_PATH, 'utf8')
   const reactRuntime = createHookRuntime()
   let registration
-  const window = { __ModuleLoader__: { load(value) { registration = value } } }
+  const window = {
+    __ModuleLoader__: { load(value) { registration = value } },
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener() {},
+    removeEventListener() {}
+  }
   vm.runInNewContext(source, {
     window,
     console,
-    document: undefined,
+    document: options.document,
     navigator: undefined,
     fetch: async () => { throw new Error('unexpected fetch in unit test') },
     setTimeout,
@@ -1231,4 +1243,206 @@ test('panel dictionaries stay complete, placeholder-compatible and every direct 
   for (const selector of ['.su-ui-ws-icon', '.su-ui-session-avatar', '.su-ui-result-leading', '.su-ui-loading', 'prefers-reduced-motion']) {
     assert.ok(ui.UI_PANEL_CSS.includes(selector), 'modern visual selector present: ' + selector)
   }
+})
+
+test('merged Total usage aggregates nested subagents and reports pending records', async () => {
+  const { ui } = await loadClient()
+  assert.equal(ui.usageTotal({ uncachedInputTokens: 10, cacheReadTokens: 20, cacheWriteTokens: 5, outputTokens: 3 }), 38)
+  assert.equal(ui.usageTotal({ uncachedInputTokens: -1, cacheReadTokens: Number.NaN, outputTokens: 4 }), 4)
+  assert.equal(ui.usageTotal(null), undefined)
+  assert.equal(ui.usageTotal({}), 0)
+
+  const byId = {
+    root: { id: 'root', title: 'Root' },
+    child: {
+      id: 'child',
+      origin: 'subagent',
+      parentId: 'root',
+      running: true,
+      projectionValues: { tokenUsage: { uncachedInputTokens: 100, cacheReadTokens: 50, outputTokens: 25 } }
+    },
+    grandchild: { id: 'grandchild', origin: 'subagent', parentId: 'child' }
+  }
+  const projections = {
+    root: {
+      values: {
+        subagentCatalog: [
+          { id: 'catalog-child', mode: 'continuable' },
+          { id: 'external-child', mode: 'external' }
+        ]
+      }
+    },
+    'catalog-child': { values: { tokenUsage: { outputTokens: 75 } } }
+  }
+  const ids = ui.descendantIds('root', byId, projections)
+  assert.deepEqual(plain(ids), ['child', 'catalog-child', 'grandchild'])
+  assert.deepEqual(plain(ui.descendantIds('', byId, projections)), [])
+  const summary = ui.summarizeUsage({
+    sessionId: 'root',
+    byId,
+    projections,
+    mainUsage: { uncachedInputTokens: 1000 }
+  })
+  assert.deepEqual(plain(summary), {
+    sessions: 3,
+    running: 1,
+    recorded: 2,
+    mainTokens: 1000,
+    subagentTokens: 250,
+    total: 1250
+  })
+  assert.equal(ui.summarizeUsage({ sessionId: 'root', byId: { root: { id: 'root' } }, projections: {}, mainUsage: {} }), null)
+  assert.equal(ui.summarizeUsage({ sessionId: '', byId, projections, mainUsage: {} }), null)
+})
+
+test('merged Total usage formats compact and exact token counts and keeps dictionaries aligned', async () => {
+  const { ui } = await loadClient()
+  const t = (key, vars = {}) => {
+    if (key === 'number.thousand') return vars.value + 'K'
+    if (key === 'number.million') return vars.value + 'M'
+    if (key === 'usage.tokens.groupSeparator') return ','
+    return key
+  }
+  assert.equal(ui.formatTokens(999, t), '999')
+  assert.equal(ui.formatTokens(1250, t), '1.3K')
+  assert.equal(ui.formatTokens(1_250_000, t), '1.3M')
+  assert.equal(ui.formatExactTokens(1250, t), '1,250')
+  assert.equal(ui.formatExactTokens(0, t), '0')
+  assert.deepEqual(Object.keys(ui.USAGE_ZH).sort(), Object.keys(ui.USAGE_EN).sort())
+  const placeholders = (text) => (text.match(/\{\w+\}/g) ?? []).sort()
+  for (const key of Object.keys(ui.USAGE_ZH)) {
+    assert.equal(typeof ui.USAGE_ZH[key], 'string')
+    assert.ok(ui.USAGE_ZH[key].length > 0, key + ' has Chinese copy')
+    assert.ok(ui.USAGE_EN[key].length > 0, key + ' has English copy')
+    assert.deepEqual(placeholders(ui.USAGE_ZH[key]), placeholders(ui.USAGE_EN[key]), key + ' placeholder mismatch')
+  }
+})
+
+test('merged Total usage pill renders in Detailed mode, opens the split panel and hides in Compact mode', async () => {
+  const listeners = new Map()
+  const document = {
+    addEventListener(type, listener) { listeners.set(type, listener) },
+    removeEventListener(type) { listeners.delete(type) },
+    body: {},
+    head: {}
+  }
+  const { ui, reactRuntime } = await loadClient({ document })
+  const translate = (dict) => (key, vars = {}) => {
+    if (key === 'number.thousand') return vars.value + 'K'
+    if (key === 'number.million') return vars.value + 'M'
+    const template = dict[key] ?? key
+    return template.replace(/\{(\w+)\}/g, (_, name) => String(vars[name] ?? ''))
+  }
+  const t = translate(ui.USAGE_ZH)
+  let mode = 'detailed'
+  let byId = {
+    root: { id: 'root' },
+    child: {
+      id: 'child',
+      origin: 'subagent',
+      parentId: 'root',
+      running: true,
+      projectionValues: { tokenUsage: { uncachedInputTokens: 100, cacheReadTokens: 50, outputTokens: 25 } }
+    }
+  }
+  const projectionsBySession = {}
+  const mainUsage = { uncachedInputTokens: 1000 }
+  const props = {
+    t,
+    sessionId: 'root',
+    useProjection: (key) => {
+      assert.equal(key, 'tokenUsage')
+      return mainUsage
+    },
+    useSessions: (selector) => selector({ byId, projectionsBySession }),
+    usePerformanceUsage: (selector) => selector(mode)
+  }
+  const instance = mount(ui.UsageTotalPill, props, reactRuntime)
+  let tree = instance.tree
+  assert.ok(tree, 'detailed mode with a subagent renders the pill')
+  const pill = all(tree, (node) => node.type === 'button')[0]
+  assert.ok(pill)
+  assert.equal(pill.props['aria-label'], '总用量 1.2K tok（主会话 + 子代理）')
+  assert.match(textOf(pill), /总计 1\.2K/)
+  assert.equal(all(tree, (node) => node.props?.['data-composer-stat'] === 'session-utils-usage-total').length, 1)
+  assert.match(tree.props.children[0].props.children, /--dsw-specific-menu/)
+  pill.props.onClick()
+  tree = instance.rerender()
+  assert.equal(pill.props['aria-expanded'], 'false', 'old node snapshot is not mutated')
+  const expandedPill = all(tree, (node) => node.type === 'button')[0]
+  assert.equal(expandedPill.props['aria-expanded'], 'true')
+  const panel = all(tree, (node) => node.props?.role === 'dialog')[0]
+  assert.ok(panel, 'clicking opens the breakdown dialog')
+  assert.equal(panel.props['data-menu-material'], '')
+  const panelText = textOf(panel)
+  assert.match(panelText, /Token 总用量/)
+  assert.match(panelText, /1,175/)
+  assert.match(panelText, /主会话/)
+  assert.match(panelText, /1,000/)
+  assert.match(panelText, /子代理（1 个 · 运行中 1）/)
+  assert.match(panelText, /175/)
+  assert.match(panelText, /合计/)
+  assert.match(panelText, /包含本会话与全部子代理，含嵌套子代理/)
+  assert.equal(panelText.includes('尚无用量记录'), false)
+  assert.equal(typeof listeners.get('keydown'), 'function')
+  listeners.get('keydown')({ key: 'Escape' })
+  tree = instance.rerender()
+  assert.equal(all(tree, (node) => node.props?.role === 'dialog').length, 0, 'Escape dismisses the panel')
+  all(tree, (node) => node.type === 'button')[0].props.onClick()
+  tree = instance.rerender()
+  assert.ok(all(tree, (node) => node.props?.role === 'dialog').length === 1, 'the panel can reopen')
+
+  byId = {
+    ...byId,
+    pendingChild: { id: 'pendingChild', origin: 'subagent', parentId: 'root' }
+  }
+  tree = instance.rerender()
+  const pendingPanel = all(tree, (node) => node.props?.role === 'dialog')[0]
+  assert.match(textOf(pendingPanel), /其中 1 个尚无用量记录/)
+  assert.match(textOf(pendingPanel), /子代理（2 个 · 运行中 1）/)
+
+  mode = 'compact'
+  tree = instance.rerender()
+  assert.equal(tree, null, 'Compact mode hides the pill and panel')
+
+  mode = 'detailed'
+  byId = { root: { id: 'root' } }
+  tree = instance.rerender()
+  assert.equal(tree, null, 'no subagent leaves the dock unchanged')
+  instance.unmount()
+})
+
+test('apply registers the merged Total usage dock entry and follows performanceUsage live', async () => {
+  let performanceUsage = 'compact'
+  let listener = null
+  const settings = {
+    getSnapshot: () => ({ value: { performanceUsage } }),
+    subscribe(next) {
+      listener = next
+      return () => { listener = null }
+    }
+  }
+  const { registrations, ui } = await applyWith({
+    configForms: {
+      get(namespace) {
+        assert.equal(namespace, 'ui-chat')
+        return settings
+      }
+    }
+  })
+  const dock = registrations.find(({ options }) => options.name === 'conversation.composer.dock' && options.id === ui.USAGE_ENTRY_ID)
+  assert.ok(dock, 'merged usage total dock entry is registered')
+  assert.equal(ui.USAGE_ENTRY_ID, 'session-utils-usage-total', 'entry id avoids conflicting with the old plugin')
+  assert.equal(dock.options.order, 2)
+  const injected = dock.options.inject()
+  assert.equal(injected.hooks.performanceUsage.getSnapshot(), 'compact')
+  performanceUsage = 'detailed'
+  listener()
+  assert.equal(injected.hooks.performanceUsage.getSnapshot(), 'detailed')
+  performanceUsage = 'unexpected'
+  listener()
+  assert.equal(injected.hooks.performanceUsage.getSnapshot(), 'detailed', 'non-compact values fall back to detailed')
+  performanceUsage = 'compact'
+  listener()
+  assert.equal(injected.hooks.performanceUsage.getSnapshot(), 'compact')
 })

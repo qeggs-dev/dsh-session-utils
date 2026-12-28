@@ -280,3 +280,49 @@ export function compilePattern(pattern, caseSensitive) {
     throw new Error(`Invalid regular expression: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
+
+/** Escape every regular-expression metacharacter so text matches literally. */
+export function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Compile one literal text search into a global expression.
+ *
+ * Literal mode keeps the same non-overlapping match, snippet and Unicode
+ * case-folding behaviour as regex mode, but every metacharacter in the input
+ * is escaped so it matches itself only.
+ *
+ * @param {string} pattern - literal text to find.
+ * @param {boolean} caseSensitive - keep the caller's case when true.
+ * @returns {RegExp} the compiled literal matcher.
+ * @throws {Error} when the text is empty.
+ */
+export function compileLiteralPattern(pattern, caseSensitive) {
+  if (typeof pattern !== 'string' || pattern.length === 0) {
+    throw new Error('pattern must be non-empty search text.')
+  }
+  return new RegExp(escapeRegExp(pattern), `${caseSensitive === true ? '' : 'i'}g`)
+}
+
+/**
+ * Compile a search request with the regex switch applied.
+ *
+ * @param {string} pattern - literal text (default) or regular expression.
+ * @param {{ regex?: boolean, caseSensitive?: boolean }} [options]
+ *   regex defaults to false (normal text search).
+ * @returns {{ regex: RegExp, regexMode: boolean, literal: { needle: string, caseSensitive: boolean } | null }}
+ *   the compiled matcher plus literal metadata when regex mode is off.
+ */
+export function compileMatcher(pattern, options = {}) {
+  const regexMode = options.regex === true
+  const caseSensitive = options.caseSensitive === true
+  if (regexMode) {
+    return { regex: compilePattern(pattern, caseSensitive), regexMode: true, literal: null }
+  }
+  return {
+    regex: compileLiteralPattern(pattern, caseSensitive),
+    regexMode: false,
+    literal: { needle: pattern, caseSensitive }
+  }
+}

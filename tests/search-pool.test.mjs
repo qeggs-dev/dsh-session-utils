@@ -98,6 +98,7 @@ test('search pool stops other workers cooperatively when the match budget is rea
       concurrency: 4,
       mode: 'user_input',
       pattern: '.',
+      regex: true,
       caseSensitive: false,
       maxMatches: 50,
       onResult: () => {

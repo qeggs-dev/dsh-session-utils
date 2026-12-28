@@ -314,11 +314,12 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 
 ## session_search
 
-用正则表达式搜索会话内容，返回**所有**匹配（不是只返回第一处）。参数：
+搜索会话内容，返回**所有**匹配（不是只返回第一处）。默认按**普通文本**（字面子串）搜索，输入里的 `.`、`*`、`+`、`(` 等元字符按字面匹配；传 `regex: true` 才把 pattern 当正则表达式解析。参数：
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `pattern` | 必填 | 正则表达式；按全局匹配返回每一处，带上下 60 字符的 `snippet` |
+| `pattern` | 必填 | 要搜索的文本；默认字面匹配，`regex: true` 时才作为正则表达式。按全局匹配返回每一处，带上下 60 字符的 `snippet` |
+| `regex` | false | 是否把 `pattern` 当正则表达式解释；默认关闭（false），关闭时按普通文本搜索，输入中的元字符按字面匹配 |
 | `mode` | `session_log` | 搜索范围，见下表 |
 | `workspace_id` | 全部工作区 | 只搜该工作区的会话（id / 标题 / 路径） |
 | `case_sensitive` | false | 区分大小写 |
@@ -374,6 +375,8 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 **并行扫描与流式读取**：冷会话如果 persistence 给了日志文件路径（`snapshot.location.path`），整条链路（读文件 → zstd 解帧 → JSONL 解析 → 分桶 → 正则匹配）都放进 worker 线程，默认并发 = `min(CPU 可用核心数, 8)`（可用 `concurrency` 调高到 16）；worker 按压缩日志大小均衡分片，每个 worker 的旧生代堆上限为 128 MB，任何 worker 失败时其未完成会话由主线程继续处理（仍按流式扫描，不把整份日志读成事件数组）。live 会话始终走主线程的内存快照，同样惰性逐事件投影。结果里的 `durationMs` 是扫描耗时、`workers` 是实际由 worker 处理的会话数。
 
 **低内存设计**：日志是拼接的 zstd 帧（每次追加可能只有几百字节），逐帧调用解压开销很大，整份解压成字符串再 `JSON.parse` 成大数组又会在大日志上耗尽堆内存。因此扫描按多个完整帧组成有界批次（≤ 512 KB 压缩字节且 ≤ 2048 帧）调用一次 `zstdDecompressSync`，逐批解析与匹配后立即释放；解析前按 `mode` 与 `session/title` 的 `"type"` 字段做行级过滤，只对可能相关的事件 `JSON.parse`（`session_log` 需要全部事件，仍逐批处理）。内存只与「单个压缩文件 + 一个批次」相关，不随解压后日志大小增长；命中达到会话/全局预算时在批次与文本块之间检查并立即停止，不再解压后续帧。`session/title` 始终被读取用于结果标题，但 Host 会优先采用会话列表里的当前标题投影。
+
+**普通文本的原始行预过滤**：正则开关关闭（默认）时，如果字面文本不含控制字符、双引号或反斜杠（这些字符在 JSON 字符串里会被转义，原始行不再包含原文），扫描器会在类型过滤后用不分配内存的 `RegExp.test` 直接在原始 JSONL 行上查找该字面文本，命中才 `JSON.parse` 并投影；`title` 行始终解析以保留标题元数据。对拼接多个字段的范围（`tool_calls` 的「工具名 + 参数」、`session_log` 的「类型 + 序列化 data」），字面文本含空白时不做预过滤；`session_log` 还要求不含 `{` / `}`，避免跨字段边界的匹配被跳过。任何不满足条件的输入都会回退为逐行完整解析，结果与非预过滤路径一致。开启 `regex: true` 时模式是任意正则，无法在原始行上安全预判，始终逐行解析相关类型后匹配。
 
 `limit` 按「返回条目数」截断：达到上限后仍会继续扫描并统计 `total`，只是不再收集条目；
 若某个会话的条目在截断之后，它可能不出现在 `sessions` 里（`total` 仍包含它）。

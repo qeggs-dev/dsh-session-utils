@@ -30,6 +30,7 @@ export const SEARCH_WORKER_MAX_OLD_GEN_MB = 128
  *   concurrency: number,
  *   mode: string,
  *   pattern: string,
+ *   regex?: boolean,
  *   caseSensitive: boolean,
  *   maxMatches: number,
  *   signal?: AbortSignal,
@@ -78,6 +79,7 @@ export async function scanInWorkers(jobs, options) {
           jobs: slice.jobs,
           mode: options.mode,
           pattern: options.pattern,
+          regex: options.regex === true,
           caseSensitive: options.caseSensitive,
           maxMatches: options.maxMatches,
           control

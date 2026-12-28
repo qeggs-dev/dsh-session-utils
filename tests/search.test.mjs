@@ -4,6 +4,8 @@ import { test } from 'node:test'
 import {
   SEARCH_MODES,
   collectChunks,
+  compileLiteralPattern,
+  compileMatcher,
   compilePattern,
   findAll,
   isSearchMode,
@@ -169,4 +171,27 @@ test('iterateChunks stops projecting once the consumer breaks', () => {
   assert.equal(iterator.next().value.text, 'first answer')
   iterator.return()
   assert.equal(laterReads, 0)
+})
+
+test('compileLiteralPattern matches metacharacters as ordinary text', () => {
+  const literal = compileLiteralPattern('a.b', false)
+  assert.deepEqual(findAll(literal, 'a.b axb A.B').map((hit) => hit.match), ['a.b', 'A.B'])
+  const sensitive = compileLiteralPattern('a.b', true)
+  assert.deepEqual(findAll(sensitive, 'a.b A.B').map((hit) => hit.match), ['a.b'])
+  assert.equal(findAll(compileLiteralPattern('.*', false), 'x.*y').length, 1)
+  assert.throws(() => compileLiteralPattern('', false), /non-empty search text/)
+})
+
+test('compileMatcher defaults to literal text and only compiles regex when asked', () => {
+  const literal = compileMatcher('x.y')
+  assert.equal(literal.regexMode, false)
+  assert.deepEqual(literal.literal, { needle: 'x.y', caseSensitive: false })
+  assert.deepEqual(findAll(literal.regex, 'x.y xzy').map((hit) => hit.match), ['x.y'])
+
+  assert.doesNotThrow(() => compileMatcher('(['))
+  const regex = compileMatcher('x.y', { regex: true })
+  assert.equal(regex.regexMode, true)
+  assert.equal(regex.literal, null)
+  assert.deepEqual(findAll(regex.regex, 'x.y xzy').map((hit) => hit.match), ['x.y', 'xzy'])
+  assert.throws(() => compileMatcher('([', { regex: true }), /Invalid regular expression/)
 })

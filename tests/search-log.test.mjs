@@ -11,8 +11,8 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { zstdCompressSync } from 'node:zlib'
 
-import { scanLogFile } from '../search-log.js'
-import { SEARCH_MODES, collectChunks, compilePattern, findAll } from '../search.js'
+import { createLiteralLinePrefilter, scanLogFile } from '../search-log.js'
+import { SEARCH_MODES, collectChunks, compileMatcher, compilePattern, findAll } from '../search.js'
 
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
 const line = (event) => JSON.stringify(event) + '\n'
@@ -47,8 +47,10 @@ const EVENTS = [
   { type: 'session/title', seq: 8, data: { title: 'Final title without keyword' } }
 ]
 
-function expectedMatches(events, mode, pattern, maxMatches) {
-  const regex = compilePattern(pattern, false)
+function expectedMatches(events, mode, pattern, maxMatches, options = {}) {
+  const regex = options.regex === true
+    ? compilePattern(pattern, false)
+    : compileMatcher(pattern, { regex: false, caseSensitive: options.caseSensitive === true }).regex
   const output = []
   for (const chunk of collectChunks(events, mode)) {
     if (output.length >= maxMatches) break
@@ -161,4 +163,100 @@ test('scanLogFile throws for a missing log path', () => {
     pattern: 'x',
     maxMatches: 1
   }), /ENOENT/)
+})
+
+test('scanLogFile applies the regex switch and literal matching default', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-search-log-'))
+  try {
+    const events = [
+      { type: 'user/message', seq: 1, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'literal a.b marker' }] } },
+      { type: 'user/message', seq: 2, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'regex axb marker' }] } },
+      { type: 'user/message', seq: 3, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'meta a.*b marker' }] } }
+    ]
+    const path = writeFrames(directory, 'literal', events.map((event) => frame(line(event))))
+
+    const literalDot = scanLogFile(path, { mode: 'user_input', pattern: 'a.b', maxMatches: 10 })
+    assert.deepEqual(JSON.parse(JSON.stringify(literalDot.matches)), expectedMatches(events, 'user_input', 'a.b', 10))
+    assert.equal(literalDot.count, 1)
+
+    const regexDot = scanLogFile(path, { mode: 'user_input', pattern: 'a.b', regex: true, maxMatches: 10 })
+    assert.deepEqual(JSON.parse(JSON.stringify(regexDot.matches)), expectedMatches(events, 'user_input', 'a.b', 10, { regex: true }))
+    assert.equal(regexDot.count, 2)
+
+    const literalStar = scanLogFile(path, { mode: 'user_input', pattern: 'a.*b', maxMatches: 10 })
+    assert.equal(literalStar.count, 1, 'literal mode does not treat .* as a wildcard')
+    assert.equal(literalStar.matches[0].match, 'a.*b')
+
+    const regexStar = scanLogFile(path, { mode: 'user_input', pattern: 'a.*b', regex: true, maxMatches: 10 })
+    assert.ok(regexStar.count >= 3)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('literal prefilter preserves escaped characters, phrases and cross-field matches', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-search-log-'))
+  try {
+    const events = [
+      { type: 'assistant/message', seq: 1, data: { message: { content: [{ type: 'text', text: 'say "hello" and path C:\\temp\nnext line' }] } } },
+      { type: 'tool/call', seq: 2, data: { callId: 'c1', name: 'demo', arguments: 'alpha beta' } },
+      { type: 'custom/event', seq: 3, data: { value: 1 } }
+    ]
+    const path = writeFrames(directory, 'tricky', events.map((event) => frame(line(event))))
+    const cases = [
+      ['context', '"hello"'],
+      ['context', 'C:\\temp'],
+      ['context', 'say "hello" and path'],
+      ['tool_calls', 'demo alpha beta'],
+      ['session_log', 'custom/event {'],
+      ['session_log', '"value":1'],
+      ['context', 'HELLO']
+    ]
+    for (const [mode, pattern] of cases) {
+      const result = scanLogFile(path, { mode, pattern, maxMatches: 20 })
+      assert.deepEqual(
+        JSON.parse(JSON.stringify(result.matches)),
+        expectedMatches(events, mode, pattern, 20),
+        mode + ' / ' + pattern
+      )
+    }
+    assert.equal(createLiteralLinePrefilter('context', 'say "hello"', false), null)
+    assert.equal(createLiteralLinePrefilter('context', 'line\nnext', false), null)
+    assert.equal(createLiteralLinePrefilter('tool_calls', 'demo alpha', false), null)
+    assert.equal(createLiteralLinePrefilter('session_log', 'custom/event {', false), null)
+    assert.notEqual(createLiteralLinePrefilter('context', 'hello world', false), null)
+    assert.notEqual(createLiteralLinePrefilter('tool_calls', 'demo', false), null)
+    assert.notEqual(createLiteralLinePrefilter('session_log', 'custom/event', false), null)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('literal raw-line prefilter skips JSON.parse for non-matching lines', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-search-log-'))
+  const originalParse = JSON.parse
+  try {
+    const events = [{ type: 'session/title', seq: 0, data: { title: 'Prefilter title' } }]
+    for (let seq = 1; seq <= 20; seq += 1) {
+      events.push({ type: 'assistant/message', seq, data: { message: { content: [{ type: 'text', text: 'ordinary padding line ' + seq }] } } })
+    }
+    const path = writeFrames(directory, 'prefilter', events.map((event) => frame(line(event))))
+    let parses = 0
+    JSON.parse = (...args) => {
+      parses += 1
+      return originalParse(...args)
+    }
+    const literal = scanLogFile(path, { mode: 'context', pattern: 'zzzNoMatch', maxMatches: 5 })
+    const literalParses = parses
+    assert.equal(literal.count, 0)
+    assert.equal(literalParses, 1, 'only the session/title line is parsed; non-matching assistant lines are skipped')
+
+    parses = 0
+    const regex = scanLogFile(path, { mode: 'context', pattern: 'zzzNoMatch', regex: true, maxMatches: 5 })
+    assert.equal(regex.count, 0)
+    assert.equal(parses, events.length, 'regex mode parses every type-matching line because the pattern is arbitrary')
+  } finally {
+    JSON.parse = originalParse
+    rmSync(directory, { recursive: true, force: true })
+  }
 })

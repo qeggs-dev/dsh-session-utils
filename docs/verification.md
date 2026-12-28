@@ -37,6 +37,7 @@
 - 提权：完全权限的会话直接写；把某个会话切到 workspace-write / read-only 后，四种写工具
   每次都会先弹一次审批（`approval=never` 时自动拒绝并报「未获批准」）。
 - 会话搜索回归：`session_search` 对拼接 zstd 日志的每种 `mode` 结果与「逐事件 `collectChunks` + `findAll`」逐条一致；被单行拆到不同 zstd 帧/批次的 JSONL 仍能解析；达到 `max_scan`/会话预算后不会解码后面的损坏帧；大日志在受限 worker 堆（如 64 MB）下返回全部会话结果。
+- 正则开关回归：`session_search` 默认按字面文本匹配（`.`、`*`、`(` 等按字面处理，`([` 不报错），返回 `regex: false`；传 `regex: true` 恢复正则语义（非法正则报错），返回 `regex: true`；`case_sensitive` 在两种模式下都生效；字面模式启用原始行预过滤后结果与完整解析逐条一致（含转义字符、短语与跨字段匹配的回退），且预过滤确实跳过了不相关行的 `JSON.parse`。管理面板搜索页「正则表达式」开关默认未勾选，默认请求体带 `regex: false`，勾选后才发送 `regex: true`；UI 搜索接口默认文本模式 200、`regex: true` 时非法正则 400。
 - ToolView：**刷新页面**后工具调用不再显示通用的「工具调用」行，而是各自的中英双语标题与本次调用的操作描述（`description`）。例如用目的「查找发布计划相关讨论」调用 `session_search({ pattern: "needle", mode: "context", description: "查找发布计划相关讨论" })`，折叠行应显示 `搜索会话 · 查找发布计划相关讨论`，不出现 `needle`、正则、模式或目标 id；调用 `session_model` / `session_compact` 后也只显示目的，不出现等级变化或压缩计数。
   点击行可展开格式化输入/输出，原始参数值、消息正文、结果字段只在该处可见；执行中/失败时状态与颜色正确，失败行保留目的描述（错误色）而不是把首条错误当摘要，展开输出仍含完整错误；缺少描述的调用显示「未提供操作描述」。`session_search` 也使用本插件视图；控制台没有 `already has an entry` 等 slot 冲突错误。
 - Client：**刷新页面**后，`conversation.input.left` 的 occupants 里应出现 `session-utils-id-copy`；

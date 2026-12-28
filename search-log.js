@@ -18,7 +18,7 @@
 import { readFileSync } from 'node:fs'
 import { zstdDecompressSync } from 'node:zlib'
 
-import { collectChunks, compilePattern, findAll } from './search.js'
+import { collectChunks, compileMatcher, escapeRegExp, findAll } from './search.js'
 
 /** Zstandard frame magic number (little-endian). */
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
@@ -49,6 +49,41 @@ const PREFILTER_TYPES = {
 const PREFILTERS = Object.freeze(Object.fromEntries(
   Object.entries(PREFILTER_TYPES).map(([mode, types]) => [mode, new RegExp(`"type"\\s*:\\s*"(?:${types})"`)])
 ))
+
+/** Matches the title marker so title metadata is always parsed. */
+const TITLE_MARKER = /"type"\s*:\s*"session\/title"/
+
+/**
+ * Build a conservative raw-line literal prefilter for normal text search.
+ *
+ * A literal query that contains no JSON-escaped characters (quotes, backslashes
+ * or control characters) appears verbatim in the raw JSONL line whenever it
+ * occurs inside a single decoded text value. Modes whose projected chunk joins
+ * separate fields (tool_calls joins name + arguments with a space; session_log
+ * prefixes the type and uses the serialized data JSON) additionally reject
+ * whitespace (and braces for session_log) so a match spanning a join boundary
+ * always falls back to parsing the line. Returning null disables the prefilter.
+ *
+ * @param {string} mode - search mode.
+ * @param {string} needle - literal search text.
+ * @param {boolean} caseSensitive - whether case must match exactly.
+ * @returns {{ needle: string, regex: RegExp } | null}
+ */
+export function createLiteralLinePrefilter(mode, needle, caseSensitive) {
+  if (typeof needle !== 'string' || needle.length === 0) return null
+  if (mode !== 'session_log' && !(mode in PREFILTER_TYPES)) return null
+  for (const char of needle) {
+    const code = char.codePointAt(0)
+    if (code < 0x20 || code === 0x7f) return null
+    if (char === '"' || char === '\\') return null
+  }
+  if ((mode === 'tool_calls' || mode === 'session_log') && /\s/u.test(needle)) return null
+  if (mode === 'session_log' && /[{}]/u.test(needle)) return null
+  return {
+    needle,
+    regex: new RegExp(escapeRegExp(needle), caseSensitive === true ? '' : 'i')
+  }
+}
 
 /**
  * Decompress one concatenated-Zstandard buffer in bounded batches, yielding
@@ -123,17 +158,22 @@ function* decompressBatches(buffer, shouldStop) {
  * Scan one on-disk Session log for a pattern.
  *
  * @param {string} path - on-disk concatenated-zstd JSONL log.
- * @param {{ mode: string, pattern?: string, regex?: RegExp, caseSensitive?: boolean, maxMatches: number, shouldStop?: () => boolean }} options
- *   scan settings; `regex` may carry a precompiled global expression.
+ * @param {{ mode: string, pattern: string, regex?: boolean, caseSensitive?: boolean, maxMatches: number, shouldStop?: () => boolean }} options
+ *   scan settings; `regex` defaults to false (literal text search).
  * @returns {{ title?: string, count: number, matches: object[], aborted: boolean }}
  *   matches in log order (oldest first), capped at `maxMatches`.
  */
 export function scanLogFile(path, options) {
-  const regex = options.regex ?? compilePattern(options.pattern, options.caseSensitive === true)
   const mode = options.mode
+  const caseSensitive = options.caseSensitive === true
+  const matcher = compileMatcher(options.pattern, { regex: options.regex === true, caseSensitive })
+  const regex = matcher.regex
   const maxMatches = options.maxMatches
   const shouldStop = options.shouldStop ?? (() => false)
   const filter = PREFILTERS[mode] ?? null
+  const literalPrefilter = matcher.literal === null
+    ? null
+    : createLiteralLinePrefilter(mode, matcher.literal.needle, caseSensitive)
   const buffer = readFileSync(path)
   if (shouldStop()) return { count: 0, matches: [], aborted: true }
   let title
@@ -178,6 +218,9 @@ export function scanLogFile(path, options) {
   const parseLine = (line) => {
     if (line.length === 0) return undefined
     if (filter !== null && !filter.test(line)) return undefined
+    if (literalPrefilter !== null && !TITLE_MARKER.test(line) && !literalPrefilter.regex.test(line)) {
+      return undefined
+    }
     try {
       return JSON.parse(line)
     } catch {

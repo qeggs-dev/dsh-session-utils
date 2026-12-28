@@ -55,6 +55,7 @@
   | `non_user_input` | 其他消息 | 其他会话/插件发来的非用户消息 |
   | `session_log` | 整个会话日志 | 所有事件类型及原始数据（默认，最广） |
 
+- 搜索方式：默认按普通文本（字面子串）搜索；勾选 **正则表达式** 后 `pattern` 按正则解析（请求体 `regex: true`）。`区分大小写`、`包含已归档会话`、`包含子代理会话` 固定发送对应布尔值。
 - 选择范围后会显示一行范围说明；工作区范围支持全部工作区与逐个工作区。
 - 结果按会话分组：显示总匹配数、已显示条数、会话数、耗时、扫描预算/截断/未读取提示；每组列出标题、工作区、会话 ID、匹配数以及匹配的事件类型、角色、序号与片段。点击会话标题通过 `ctx.uiWorkspace.openSession` 打开会话。
 - UI 每次最多显示前 50 条匹配（`limit: 50`）；`total` 仍统计所有匹配，超出时提示仅显示前 N 条。页面发出的请求带页面令牌（`x-dsh-session-utils`），校验浏览器准入、Origin 与令牌；这是用户在界面里手动执行的只读操作，不经过 Agent 工具审批，也不写会话日志。
@@ -64,8 +65,8 @@
 搜索框的 Host 入口，复用 `session_search` 的只读核心 `runSessionSearch()`，不是第二套搜索逻辑；流式（有界批次解压、类型前置过滤、预算提前停止）与 worker 堆上限对工具和搜索框同时生效。
 
 - 鉴权：先 `GET /session-utils/api/token`（浏览器准入）取页面令牌；POST 必须带 `x-dsh-session-utils`，且 Origin 须为同源/桌面页或省略。禁止来源返回 403。
-- 请求 JSON：`pattern`（必填非空正则）、可选 `mode`（8 种枚举之一，默认 `session_log`）、`workspace_id`、`case_sensitive`、`include_archived`、`include_subagents`、`limit`、`max_sessions`、`max_scan`、`concurrency`。
-- 响应：与 `session_search` 结果相同（`ok`、`total`、`returned`、`truncated`、`sessions` 等）；空 pattern、非法 mode/JSON、非法正则、未知工作区返回 400 与可读 `error`。该接口不注册给模型，只是 UI 的只读传输层。
+- 请求 JSON：`pattern`（必填非空文本）、可选 `regex`（默认 false；为 true 时 `pattern` 是正则表达式）、`mode`（8 种枚举之一，默认 `session_log`）、`workspace_id`、`case_sensitive`、`include_archived`、`include_subagents`、`limit`、`max_sessions`、`max_scan`、`concurrency`。
+- 响应：与 `session_search` 结果相同（`ok`、`pattern`、`mode`、`regex`、`total`、`returned`、`truncated`、`sessions` 等）；空 pattern、非法 mode/JSON、`regex: true` 时的非法正则、未知工作区返回 400 与可读 `error`（默认文本模式下 `([` 等输入按字面处理，不会报非法正则）。该接口不注册给模型，只是 UI 的只读传输层。
 
 ### Host UI 接口：会话管理详情 / 模型目录 / 操作
 

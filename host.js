@@ -41,7 +41,7 @@ import { availableParallelism, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { SEARCH_MODES, compilePattern, findAll, isSearchMode, iterateChunks, resolveSlice } from './search.js'
+import { SEARCH_MODES, compileMatcher, findAll, isSearchMode, iterateChunks, resolveSlice } from './search.js'
 import { scanLogFile } from './search-log.js'
 import { LOCAL_NAMESPACE, PROVIDER_OPERATIONS, createSessionProviderRegistry, expandCallerSessionRefs, splitNamespacedRef } from './providers.js'
 import { createZip, readZip } from './archive.js'
@@ -4197,7 +4197,7 @@ export function apply(ctx, config = {}) {
   registerTool(ctx.tools, {
     name: 'session_search',
     description:
-      '用正则表达式搜索会话内容，返回**所有**匹配（不是只返回第一处）。' +
+      '搜索会话内容，返回**所有**匹配（不是只返回第一处）。默认按普通文本（字面子串）搜索，`regex: true` 时才把 pattern 当正则表达式解析。' +
       'mode 选择搜索范围：title（仅标题）/ context（助手输出与工具结果）/ thinking（思考块）/ tool_calls（工具调用）/ ' +
       'user_input（人类输入）/ context_inject（注入的上下文）/ non_user_input（其它非人类消息，如别的会话发来的消息）/ ' +
       'session_log（整个 session log：所有事件类型 + 原始 JSON）。' +
@@ -4213,7 +4213,11 @@ export function apply(ctx, config = {}) {
       properties: {
         pattern: {
           type: 'string',
-          description: '正则表达式（搜到的每个匹配都会返回；大小写默认不敏感）。'
+          description: '要搜索的文本；默认按字面子串匹配（. * + 等不是元字符），regex: true 时才作为正则表达式解析。大小写默认不敏感。'
+        },
+        regex: {
+          type: 'boolean',
+          description: '是否把 pattern 当正则表达式解释；默认 false（关闭），关闭时按普通文本搜索，输入中的元字符按字面匹配。'
         },
         mode: {
           type: 'string',
@@ -4274,11 +4278,12 @@ export function apply(ctx, config = {}) {
       schema: {
         type: 'object',
         additionalProperties: false,
-        required: ['ok', 'pattern', 'mode', 'total', 'returned', 'truncated', 'range', 'capped', 'stoppedEarly', 'scanned', 'unreadable', 'durationMs', 'workers', 'sessions'],
+        required: ['ok', 'pattern', 'mode', 'regex', 'total', 'returned', 'truncated', 'range', 'capped', 'stoppedEarly', 'scanned', 'unreadable', 'durationMs', 'workers', 'sessions'],
         properties: {
           ok: { type: 'boolean' },
           pattern: { type: 'string' },
           mode: { type: 'string' },
+          regex: { type: 'boolean' },
           total: { type: 'integer' },
           returned: { type: 'integer' },
           truncated: { type: 'boolean' },
@@ -4348,7 +4353,10 @@ export function apply(ctx, config = {}) {
    * @returns {Promise<object>} grouped matches and scan metadata.
    */
   async function runSessionSearch(input, signal) {
-      const regex = compilePattern(typeof input.pattern === 'string' ? input.pattern : '', input.case_sensitive === true)
+      const patternText = typeof input.pattern === 'string' ? input.pattern : ''
+      const regexMode = input.regex === true
+      const matcher = compileMatcher(patternText, { regex: regexMode, caseSensitive: input.case_sensitive === true })
+      const regex = matcher.regex
       const mode = isSearchMode(input.mode) ? input.mode : 'session_log'
       const limit = Math.min(positiveInteger(input.limit, DEFAULT_SEARCH_MATCHES), MAX_SEARCH_MATCHES)
       const maxSessions = Math.min(positiveInteger(input.max_sessions, DEFAULT_SCAN_SESSIONS), MAX_SCAN_SESSIONS)
@@ -4409,7 +4417,8 @@ export function apply(ctx, config = {}) {
         const fromWorkers = await scanInWorkers(jobs, {
           concurrency,
           mode,
-          pattern: typeof input.pattern === 'string' ? input.pattern : '',
+          pattern: patternText,
+          regex: regexMode,
           caseSensitive: input.case_sensitive === true,
           maxMatches: sessionCap,
           signal,
@@ -4446,7 +4455,9 @@ export function apply(ctx, config = {}) {
             try {
               const result = scanLogFile(location.path, {
                 mode,
-                regex,
+                pattern: patternText,
+                regex: regexMode,
+                caseSensitive: input.case_sensitive === true,
                 maxMatches: sessionCap,
                 shouldStop
               })
@@ -4578,8 +4589,9 @@ export function apply(ctx, config = {}) {
 
       return {
         ok: true,
-        pattern: typeof input.pattern === 'string' ? input.pattern : '',
+        pattern: patternText,
         mode,
+        regex: regexMode,
         total,
         returned: window.length,
         truncated: total > window.length,
@@ -10284,7 +10296,7 @@ export function apply(ctx, config = {}) {
         }
         const pattern = typeof body.pattern === 'string' ? body.pattern : ''
         if (pattern.length === 0) {
-          sendSettingsJson(response, 400, { error: 'pattern must be a non-empty regular expression.' })
+          sendSettingsJson(response, 400, { error: 'pattern must be non-empty search text or a regular expression.' })
           return
         }
         if (body.mode !== undefined && !isSearchMode(body.mode)) {
@@ -10302,6 +10314,7 @@ export function apply(ctx, config = {}) {
             ? { workspace_id: body.workspace_id.trim() }
             : {}),
           case_sensitive: body.case_sensitive === true,
+          regex: body.regex === true,
           include_archived: body.include_archived === true,
           include_subagents: body.include_subagents === true
         }

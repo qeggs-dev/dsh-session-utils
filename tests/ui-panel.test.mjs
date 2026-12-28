@@ -1325,7 +1325,7 @@ test('SessionSearchView exposes all eight scopes, sends chosen filters and rende
   ]
   const instance = mount(ui.SessionSearchView, { t: undefined, actions, workspaces }, reactRuntime)
   let tree = instance.tree
-  assert.match(textOf(tree), /选择搜索范围，再输入正则表达式/)
+  assert.match(textOf(tree), /默认按普通文本搜索/)
   let scopes = uiSelect(tree, ui, '搜索范围')
   assert.ok(scopes, 'search scope uses the custom rounded select')
   assert.equal(scopes.props.value, 'session_log')
@@ -1345,10 +1345,11 @@ test('SessionSearchView exposes all eight scopes, sends chosen filters and rende
   workspaceSelect.props.onChange('ws-b')
   tree = instance.rerender()
   let checks = all(tree, (node) => node.type === 'input' && node.props.type === 'checkbox')
-  assert.equal(checks.length, 3)
-  checks[0].props.onChange({ target: { checked: true } })
+  assert.equal(checks.length, 4)
+  assert.equal(checks[0].props.checked, false, 'regex mode is off by default')
   checks[1].props.onChange({ target: { checked: true } })
   checks[2].props.onChange({ target: { checked: true } })
+  checks[3].props.onChange({ target: { checked: true } })
   tree = instance.rerender()
   let input = all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0]
   input.props.onChange({ target: { value: 'TODO|FIXME' } })
@@ -1359,6 +1360,7 @@ test('SessionSearchView exposes all eight scopes, sends chosen filters and rende
   assert.deepEqual(payloads, [{
     pattern: 'TODO|FIXME',
     mode: 'title',
+    regex: false,
     case_sensitive: true,
     include_archived: true,
     include_subagents: true,
@@ -1416,7 +1418,7 @@ test('SessionSearchView exposes all eight scopes, sends chosen filters and rende
   tree = instance.rerender()
   assert.equal(all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0].props.value, '')
   assert.equal(all(tree, (node) => node.props?.['data-su-search-results'] === 'true').length, 0)
-  assert.match(textOf(tree), /选择搜索范围，再输入正则表达式/)
+  assert.match(textOf(tree), /默认按普通文本搜索/)
   instance.unmount()
 })
 
@@ -1442,7 +1444,7 @@ test('SessionSearchView validates empty input, reports failures and clears remov
   all(tree, (node) => node.type === 'form' && node.props.role === 'search')[0].props.onSubmit({ preventDefault() {} })
   tree = instance.rerender()
   assert.equal(payloads.length, 0)
-  assert.match(textOf(tree), /请输入要搜索的正则表达式。/)
+  assert.match(textOf(tree), /请输入要搜索的文本。/)
   assert.equal(button(tree, '搜索').props.disabled, true)
 
   // Invalid regex errors come from the Host and surface verbatim in the alert.
@@ -1489,6 +1491,44 @@ test('SessionSearchView validates empty input, reports failures and clears remov
   workspaceSelect = uiSelect(tree, ui, '工作区范围')
   assert.equal(workspaceSelect.props.value, '')
   assert.equal(all(tree, (node) => node.props?.['data-su-search-results'] === 'true').length, 0)
+  instance.unmount()
+})
+
+test('SessionSearchView regex switch is off by default and sends regex true only after it is enabled', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const payloads = []
+  const actions = {
+    searchSessions(payload) {
+      payloads.push(plain(payload))
+      return Promise.resolve({ ok: true, total: 0, returned: 0, truncated: false, durationMs: 1, sessions: [] })
+    },
+    openSession() { return true }
+  }
+  const instance = mount(ui.SessionSearchView, { t: undefined, actions, workspaces: [] }, reactRuntime)
+  let tree = instance.tree
+  assert.match(textOf(tree), /正则表达式/)
+  assert.match(textOf(tree), /开启「正则表达式」后可用/)
+  let checks = all(tree, (node) => node.type === 'input' && node.props.type === 'checkbox')
+  const regexCheck = checks[0]
+  assert.equal(regexCheck.props.checked, false)
+  let input = all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0]
+  input.props.onChange({ target: { value: 'TODO|FIXME' } })
+  tree = instance.rerender()
+  all(tree, (node) => node.type === 'form' && node.props.role === 'search')[0].props.onSubmit({ preventDefault() {} })
+  await flush()
+  tree = instance.rerender()
+  assert.equal(payloads[0].regex, false, 'default search sends regex off')
+  input = all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0]
+  regexCheck.props.onChange({ target: { checked: true } })
+  tree = instance.rerender()
+  input = all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0]
+  input.props.onChange({ target: { value: 'TODO|FIXME' } })
+  tree = instance.rerender()
+  all(tree, (node) => node.type === 'form' && node.props.role === 'search')[0].props.onSubmit({ preventDefault() {} })
+  await flush()
+  tree = instance.rerender()
+  assert.equal(payloads.at(-1).regex, true, 'enabled switch sends regex on')
+  assert.equal(payloads.at(-1).pattern, 'TODO|FIXME')
   instance.unmount()
 })
 

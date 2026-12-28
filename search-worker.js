@@ -23,12 +23,10 @@
 import { parentPort, workerData } from 'node:worker_threads'
 
 import { scanLogFile } from './search-log.js'
-import { compilePattern } from './search.js'
 
-const { jobs, mode, pattern, caseSensitive, maxMatches, control } = workerData
+const { jobs, mode, pattern, regex, caseSensitive, maxMatches, control } = workerData
 const stopView = control instanceof SharedArrayBuffer ? new Int32Array(control) : undefined
 const stopRequested = () => stopView !== undefined && Atomics.load(stopView, 0) !== 0
-const regex = compilePattern(pattern, caseSensitive === true)
 
 let aborted = false
 for (const job of jobs) {
@@ -39,7 +37,9 @@ for (const job of jobs) {
   try {
     const result = scanLogFile(job.path, {
       mode,
-      regex,
+      pattern,
+      regex: regex === true,
+      caseSensitive: caseSensitive === true,
       maxMatches,
       shouldStop: stopRequested
     })

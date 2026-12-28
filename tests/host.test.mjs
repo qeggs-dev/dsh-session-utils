@@ -931,6 +931,33 @@ test('session_search finds matches in the requested bucket', async () => {
   assert.deepEqual(thinking.sessions, [])
 })
 
+test('session_search treats pattern as literal text by default and regex only when asked', async () => {
+  const h = harness()
+  h.addSession('session-literal', {
+    events: [
+      { type: 'assistant/message', seq: 1, data: { message: { content: [{ type: 'text', text: 'literal x.y match' }] } } },
+      { type: 'assistant/message', seq: 2, data: { message: { content: [{ type: 'text', text: 'regex xzy match' }] } } }
+    ]
+  })
+  const search = h.tools.get('session_search')
+
+  const literal = await search.execute({ description: 'test', pattern: 'x.y', mode: 'context' }, h.exec)
+  assert.equal(literal.regex, false)
+  assert.equal(literal.total, 1)
+  assert.equal(literal.sessions[0].matches[0].match, 'x.y')
+
+  const regex = await search.execute({ description: 'test', pattern: 'x.y', mode: 'context', regex: true }, h.exec)
+  assert.equal(regex.regex, true)
+  assert.equal(regex.total, 2)
+
+  const bracket = await search.execute({ description: 'test', pattern: 'x[y', mode: 'context' }, h.exec)
+  assert.equal(bracket.total, 0, 'unbalanced brackets are ordinary text when regex is off')
+  await assert.rejects(
+    () => search.execute({ description: 'test', pattern: 'x[y', mode: 'context', regex: true }, h.exec),
+    /Invalid regular expression/
+  )
+})
+
 test('session_search scans concurrently and reports the duration', async () => {
   const h = harness()
   const search = h.tools.get('session_search')
@@ -995,14 +1022,14 @@ test('session_search session_log covers every event type and reports bounds', as
   const log = await search.execute({ description: 'test', pattern: 'turn/start', mode: 'session_log' }, h.exec)
   assert.equal(log.total, 1)
 
-  const bounded = await search.execute({ description: 'test', pattern: '.', mode: 'session_log', limit: 2 }, h.exec)
+  const bounded = await search.execute({ description: 'test', pattern: '.', mode: 'session_log', regex: true, limit: 2 }, h.exec)
   assert.equal(bounded.returned, 2)
   assert.ok(bounded.total > bounded.returned)
   assert.equal(bounded.truncated, true)
   assert.equal(bounded.scanned, 1)
 
-  await assert.rejects(() => search.execute({ description: 'test', pattern: '([' }, h.exec), /Invalid regular expression/)
-  await assert.rejects(() => search.execute({ description: 'test', pattern: '' }, h.exec), /non-empty regular expression/)
+  await assert.rejects(() => search.execute({ description: 'test', pattern: '([', regex: true }, h.exec), /Invalid regular expression/)
+  await assert.rejects(() => search.execute({ description: 'test', pattern: '' }, h.exec), /non-empty/)
 })
 
 test('session_search skips archived sessions unless asked', async () => {
@@ -4638,7 +4665,7 @@ test('UI search endpoint reuses every session_search scope and enforces the same
   assert.match(response.payload, /must be a JSON object/)
   response = await callApi(h, route, post({}))
   assert.equal(response.status, 400)
-  assert.match(response.payload, /non-empty regular expression/)
+  assert.match(response.payload, /non-empty search text or a regular expression/)
   response = await callApi(h, route, post({ pattern: 'x', mode: 'bogus' }))
   assert.equal(response.status, 400)
   assert.match(response.payload, /mode must be one of: title, context, thinking, tool_calls, user_input, context_inject, non_user_input, session_log/)
@@ -4646,6 +4673,9 @@ test('UI search endpoint reuses every session_search scope and enforces the same
   assert.equal(response.status, 400)
   assert.match(response.payload, /workspace_id must be a string/)
   response = await callApi(h, route, post({ pattern: '([' }))
+  assert.equal(response.status, 200, 'regex is off by default: regex metacharacters are literal text')
+  assert.equal(JSON.parse(response.payload).regex, false)
+  response = await callApi(h, route, post({ pattern: '([', regex: true }))
   assert.equal(response.status, 400)
   assert.match(response.payload, /Invalid regular expression/)
   response = await callApi(h, route, post({ pattern: 'x', workspace_id: 'ws-missing' }))

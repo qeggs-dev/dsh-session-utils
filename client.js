@@ -755,7 +755,187 @@ window.__ModuleLoader__.load({
       'ui.sessions.archivedBadge': '已归档',
       'ui.sessions.pinnedBadge': '已置顶',
       'ui.sessions.unread': '未读',
-      'ui.sessions.failedBadge': '未读 · 失败'
+      'ui.sessions.failedBadge': '未读 · 失败',
+      'ui.workspaces.archiveAll': '归档全部会话',
+      'ui.workspaces.archiveAllConfirm': '归档这个工作区中的全部未归档会话？仍有活动工作的会话会导致整体拒绝。',
+      'ui.workspaces.archiveAllAction': '全部归档',
+      'ui.workspaces.archiveAllDone': '已归档 {count} 个会话。',
+      'ui.sessions.manage': '管理…',
+      'ui.manage.title': '会话管理',
+      'ui.manage.titleFor': '会话管理 · {title}',
+      'ui.manage.close': '关闭',
+      'ui.manage.loading': '正在加载会话详情…',
+      'ui.manage.loadError': '无法读取会话详情：{message}',
+      'ui.manage.retry': '重试',
+      'ui.manage.refresh': '刷新',
+      'ui.manage.untitled': '未命名会话',
+      'ui.manage.working': '处理中…',
+      'ui.manage.failed': '操作失败：{message}',
+      'ui.manage.tab.overview': '概览',
+      'ui.manage.tab.runtime': '运行',
+      'ui.manage.tab.config': '配置',
+      'ui.manage.tab.organize': '整理',
+      'ui.manage.overview.identity': '基本信息',
+      'ui.manage.overview.stats': '统计',
+      'ui.manage.overview.usage': 'Token 用量',
+      'ui.manage.overview.subagents': '子代理',
+      'ui.manage.overview.recent': '最近事件',
+      'ui.manage.workspace': '工作区',
+      'ui.manage.ungrouped': '未分组',
+      'ui.manage.cwd': '目录',
+      'ui.manage.preset': 'Agent 预设',
+      'ui.manage.model': '模型',
+      'ui.manage.effort': '推理强度',
+      'ui.manage.access': '权限',
+      'ui.manage.origin': '来源',
+      'ui.manage.originSubagent': '子代理',
+      'ui.manage.originSide': '侧边对话',
+      'ui.manage.parent': '父会话',
+      'ui.manage.created': '创建时间',
+      'ui.manage.updatedAt': '更新时间',
+      'ui.manage.pending': '等待交互',
+      'ui.manage.schedules': '活动定时任务',
+      'ui.manage.pending.approval': '审批',
+      'ui.manage.pending.planReview': '计划评审',
+      'ui.manage.pending.question': '提问',
+      'ui.manage.access.readOnly': '只读',
+      'ui.manage.access.workspaceWrite': '工作区写入',
+      'ui.manage.access.dangerFull': '完全权限',
+      'ui.manage.events': '事件',
+      'ui.manage.turns': '回合',
+      'ui.manage.userMessages': '用户消息',
+      'ui.manage.assistantMessages': '助手消息',
+      'ui.manage.toolCalls': '工具调用',
+      'ui.manage.toolResults': '工具结果',
+      'ui.manage.textChars': '文本字符',
+      'ui.manage.tokensTotal': '总 Token',
+      'ui.manage.tokensBreakdown': '输入 {input} · 输出 {output} · 缓存读 {cacheRead} · 缓存写 {cacheWrite}',
+      'ui.manage.usageScope': '{sessions} 个会话 · {readable} 可读 · {unreadable} 不可读',
+      'ui.manage.usageTruncated': '用量统计已截断。',
+      'ui.manage.subagentRunning': '运行中',
+      'ui.manage.subagentArchived': '已归档',
+      'ui.manage.openSubagent': '打开子代理',
+      'ui.manage.noSubagents': '没有子代理会话。',
+      'ui.manage.noRecent': '没有可显示的事件。',
+      'ui.manage.runtime.state': '运行状态',
+      'ui.manage.runtime.running': '正在运行',
+      'ui.manage.runtime.idle': '空闲',
+      'ui.manage.runtime.queueCount': '队列 {count}',
+      'ui.manage.runtime.waitsCount': '等待 {count}',
+      'ui.manage.runtime.pendingInput': '待处理输入：{items}',
+      'ui.manage.runtime.controls': '运行控制',
+      'ui.manage.runtime.cancel': '取消当前回合',
+      'ui.manage.runtime.cancelHint': '保留排队输入，不丢弃待处理项。',
+      'ui.manage.runtime.stop': '停止并清空队列',
+      'ui.manage.runtime.stopHint': '中止当前回合，并丢弃所有排队 / 引导输入。',
+      'ui.manage.runtime.stopConfirm': '确认停止并清空队列？丢弃的排队输入无法恢复。',
+      'ui.manage.runtime.stopConfirmAction': '确认停止',
+      'ui.manage.runtime.cancelConfirm': '取消',
+      'ui.manage.runtime.continue': '继续任务',
+      'ui.manage.runtime.continueHint': '给该会话投递「继续任务」消息。',
+      'ui.manage.runtime.acquiesce': '接受当前结果',
+      'ui.manage.runtime.acquiesceHint': '只接受助手最后提出的内容，不扩大范围。',
+      'ui.manage.runtime.notLoaded': '会话尚未加载，打开后才能在面板里继续或接受结果。',
+      'ui.manage.runtime.waits': '阻塞等待',
+      'ui.manage.runtime.noWaits': '当前没有阻塞等待。',
+      'ui.manage.runtime.waitItem': '{kind} · {id}',
+      'ui.manage.runtime.waitTime': '等待 {ms} ms（已等 {elapsed} ms）',
+      'ui.manage.runtime.endWaits': '结束全部等待',
+      'ui.manage.runtime.endWaitsHint': '等待会正常返回，回合继续执行。',
+      'ui.manage.runtime.queue': '待处理队列',
+      'ui.manage.runtime.queueUnavailable': '当前连接无法读取该会话的队列（会话可能未加载或 Host 不支持）。',
+      'ui.manage.runtime.queueEmpty': '队列为空。',
+      'ui.manage.runtime.queueEmptyText': '（无文本内容）',
+      'ui.manage.runtime.placement.queued': '排队',
+      'ui.manage.runtime.placement.steering': '引导',
+      'ui.manage.runtime.placement.context': '上下文',
+      'ui.manage.runtime.steer': '引导当前回合',
+      'ui.manage.runtime.edit': '编辑',
+      'ui.manage.runtime.remove': '移除',
+      'ui.manage.runtime.save': '保存',
+      'ui.manage.runtime.cancelEdit': '取消',
+      'ui.manage.runtime.editLabel': '待处理输入文本',
+      'ui.manage.runtime.editEmpty': '输入文本不能为空。',
+      'ui.manage.runtime.resume': '恢复队列',
+      'ui.manage.runtime.resumeHint': '唤醒空闲会话按原顺序处理已有队列。',
+      'ui.manage.runtime.cancelSuccess': '已取消当前回合。',
+      'ui.manage.runtime.cancelNone': '会话当前没有运行中的回合。',
+      'ui.manage.runtime.stopSuccess': '已停止并清空队列。',
+      'ui.manage.runtime.continueSuccess': '已发送继续任务消息。',
+      'ui.manage.runtime.acquiesceSuccess': '已发送接受消息。',
+      'ui.manage.runtime.waitSuccess': '已结束 {count} 个等待。',
+      'ui.manage.runtime.waitNone': '没有可结束的等待。',
+      'ui.manage.runtime.queueSuccess': '队列已更新。',
+      'ui.manage.runtime.queueResumeSuccess': '已请求恢复队列。',
+      'ui.manage.config.modelSection': '模型与推理强度',
+      'ui.manage.config.modelUnavailable': '无法读取模型设置：{reason}',
+      'ui.manage.config.modelsLoading': '正在加载模型目录…',
+      'ui.manage.config.modelsError': '无法加载模型目录：{message}',
+      'ui.manage.config.modelsEmpty': '模型目录为空，仍可按当前模型调整推理强度。',
+      'ui.manage.config.provider': '提供方',
+      'ui.manage.config.model': '模型',
+      'ui.manage.config.effort': '推理强度',
+      'ui.manage.config.effortDefault': '跟随模型默认（{effort}）',
+      'ui.manage.config.effortDefaultPlain': '跟随模型默认',
+      'ui.manage.config.noEffort': '该模型不支持推理强度。',
+      'ui.manage.config.applyModel': '应用模型设置',
+      'ui.manage.config.applying': '应用中…',
+      'ui.manage.config.modelChanged': '模型设置已更新。',
+      'ui.manage.config.modelUnchanged': '模型设置没有变化。',
+      'ui.manage.config.accessSection': '会话权限',
+      'ui.manage.config.accessCurrent': '当前权限：{mode}',
+      'ui.manage.config.accessHint': '权限变更会写入会话事件；完全权限下写操作不再逐次审批。',
+      'ui.manage.config.applyAccess': '应用权限',
+      'ui.manage.config.accessConfirm': '确认切换到完全权限？该会话之后的写操作将不再逐次询问。',
+      'ui.manage.config.confirmAccess': '确认切换',
+      'ui.manage.config.accessCancel': '取消',
+      'ui.manage.config.accessChanged': '权限已更新为「{mode}」。',
+      'ui.manage.config.accessUnchanged': '权限没有变化。',
+      'ui.manage.organize.workspaceSection': '工作区归属',
+      'ui.manage.organize.currentWorkspace': '当前工作区：{workspace}',
+      'ui.manage.organize.currentWorkspaceNone': '当前未归属任何工作区',
+      'ui.manage.organize.chooseWorkspace': '选择目标工作区',
+      'ui.manage.organize.move': '移动到该工作区',
+      'ui.manage.organize.ungroup': '移出工作区',
+      'ui.manage.organize.moveHint': '只更改工作区归属，会话目录、历史与日志保持不变。',
+      'ui.manage.organize.moved': '已将会话移动到工作区「{workspace}」。',
+      'ui.manage.organize.moveUnchanged': '会话已经在该工作区。',
+      'ui.manage.organize.ungrouped': '已将会话移出工作区。',
+      'ui.manage.organize.ungroupNone': '会话本来就没有归属工作区。',
+      'ui.manage.organize.orderSection': '工作区手动顺序',
+      'ui.manage.organize.orderPosition': '第 {position} / {total} 位',
+      'ui.manage.organize.orderNone': '未归属工作区，无法调整手动顺序。',
+      'ui.manage.organize.orderSingle': '工作区内只有这一个会话。',
+      'ui.manage.organize.orderHint': '只调整工作区内手动顺序，不改变最近更新排序。',
+      'ui.manage.organize.moveTop': '移到最前',
+      'ui.manage.organize.moveUp': '上移',
+      'ui.manage.organize.moveDown': '下移',
+      'ui.manage.organize.moveBottom': '移到底部',
+      'ui.manage.organize.orderChanged': '已调整工作区内排序。',
+      'ui.manage.organize.orderUnchanged': '顺序没有变化。',
+      'ui.manage.organize.dataSection': '数据操作',
+      'ui.manage.organize.fork': '分叉会话',
+      'ui.manage.organize.forkHint': '复制为一个新会话（保留父子谱系），不修改当前会话。',
+      'ui.manage.organize.forkDisabledArchived': '已归档会话不能分叉。',
+      'ui.manage.organize.forked': '已创建副本会话：{id}',
+      'ui.manage.organize.openFork': '打开副本',
+      'ui.manage.organize.export': '导出为 zip',
+      'ui.manage.organize.exportHint': '导出到所属工作区目录下的 session-<id>.zip。',
+      'ui.manage.organize.exported': '已导出到：{path}（{bytes} 字节，{events} 个事件）',
+      'ui.manage.organize.compact': '压缩上下文',
+      'ui.manage.organize.compactHint': '调用模型总结并替换较早历史；需要启用 session_compact 且 Host 挂载压缩服务。',
+      'ui.manage.organize.compactNotMounted': '压缩工具已启用，但当前 Host 未挂载 compaction 服务。',
+      'ui.manage.organize.compactDisabled': '归档工具 session_compact 默认关闭；在设置 → 会话工具中启用后可在此压缩。',
+      'ui.manage.organize.compacted': '压缩完成：{count} 条历史（约 {tokens} tokens）。',
+      'ui.manage.organize.compactNoop': '没有需要压缩的历史。',
+      'ui.manage.organize.dangerSection': '危险操作',
+      'ui.manage.organize.remove': '永久删除会话',
+      'ui.manage.organize.removeConfirm': '永久删除会同时移除存储的历史与数据，且无法恢复；子代理与 side 后代会一起移除（普通分叉保留）。',
+      'ui.manage.organize.removeConfirmAction': '确认永久删除',
+      'ui.manage.organize.removeDisabled': '永久删除工具 session_remove 默认关闭；在设置 → 会话工具中启用后可在此删除。',
+      'ui.manage.organize.removeUnsupported': '当前 Host 的持久化后端不支持永久删除。',
+      'ui.manage.organize.removed': '已永久删除会话 {id}。',
+      'ui.manage.organize.cancel': '取消'
     }
 
     const PANEL_EN = {
@@ -878,7 +1058,187 @@ window.__ModuleLoader__.load({
       'ui.sessions.archivedBadge': 'Archived',
       'ui.sessions.pinnedBadge': 'Pinned',
       'ui.sessions.unread': 'Unread',
-      'ui.sessions.failedBadge': 'Unread · failed'
+      'ui.sessions.failedBadge': 'Unread · failed',
+      'ui.workspaces.archiveAll': 'Archive all sessions',
+      'ui.workspaces.archiveAllConfirm': 'Archive every unarchived session in this workspace? Active work causes the whole operation to be refused.',
+      'ui.workspaces.archiveAllAction': 'Archive all',
+      'ui.workspaces.archiveAllDone': 'Archived {count} sessions.',
+      'ui.sessions.manage': 'Manage…',
+      'ui.manage.title': 'Session management',
+      'ui.manage.titleFor': 'Session management · {title}',
+      'ui.manage.close': 'Close',
+      'ui.manage.loading': 'Loading session details…',
+      'ui.manage.loadError': 'Could not read session details: {message}',
+      'ui.manage.retry': 'Retry',
+      'ui.manage.refresh': 'Refresh',
+      'ui.manage.untitled': 'Untitled session',
+      'ui.manage.working': 'Working…',
+      'ui.manage.failed': 'Operation failed: {message}',
+      'ui.manage.tab.overview': 'Overview',
+      'ui.manage.tab.runtime': 'Runtime',
+      'ui.manage.tab.config': 'Settings',
+      'ui.manage.tab.organize': 'Organize',
+      'ui.manage.overview.identity': 'Identity',
+      'ui.manage.overview.stats': 'Statistics',
+      'ui.manage.overview.usage': 'Token usage',
+      'ui.manage.overview.subagents': 'Subagents',
+      'ui.manage.overview.recent': 'Recent events',
+      'ui.manage.workspace': 'Workspace',
+      'ui.manage.ungrouped': 'Ungrouped',
+      'ui.manage.cwd': 'Directory',
+      'ui.manage.preset': 'Agent preset',
+      'ui.manage.model': 'Model',
+      'ui.manage.effort': 'Reasoning effort',
+      'ui.manage.access': 'Permission',
+      'ui.manage.origin': 'Origin',
+      'ui.manage.originSubagent': 'Subagent',
+      'ui.manage.originSide': 'Side conversation',
+      'ui.manage.parent': 'Parent session',
+      'ui.manage.created': 'Created',
+      'ui.manage.updatedAt': 'Updated',
+      'ui.manage.pending': 'Pending interaction',
+      'ui.manage.schedules': 'Active schedules',
+      'ui.manage.pending.approval': 'Approval',
+      'ui.manage.pending.planReview': 'Plan review',
+      'ui.manage.pending.question': 'Question',
+      'ui.manage.access.readOnly': 'Read only',
+      'ui.manage.access.workspaceWrite': 'Workspace write',
+      'ui.manage.access.dangerFull': 'Full access',
+      'ui.manage.events': 'Events',
+      'ui.manage.turns': 'Turns',
+      'ui.manage.userMessages': 'User messages',
+      'ui.manage.assistantMessages': 'Assistant messages',
+      'ui.manage.toolCalls': 'Tool calls',
+      'ui.manage.toolResults': 'Tool results',
+      'ui.manage.textChars': 'Text characters',
+      'ui.manage.tokensTotal': 'Total tokens',
+      'ui.manage.tokensBreakdown': 'Input {input} · Output {output} · Cache read {cacheRead} · Cache write {cacheWrite}',
+      'ui.manage.usageScope': '{sessions} sessions · {readable} readable · {unreadable} unreadable',
+      'ui.manage.usageTruncated': 'Usage aggregation was truncated.',
+      'ui.manage.subagentRunning': 'Running',
+      'ui.manage.subagentArchived': 'Archived',
+      'ui.manage.openSubagent': 'Open subagent',
+      'ui.manage.noSubagents': 'No subagent sessions.',
+      'ui.manage.noRecent': 'No events to show.',
+      'ui.manage.runtime.state': 'State',
+      'ui.manage.runtime.running': 'Running',
+      'ui.manage.runtime.idle': 'Idle',
+      'ui.manage.runtime.queueCount': 'Queue {count}',
+      'ui.manage.runtime.waitsCount': 'Waits {count}',
+      'ui.manage.runtime.pendingInput': 'Pending input: {items}',
+      'ui.manage.runtime.controls': 'Run controls',
+      'ui.manage.runtime.cancel': 'Cancel current turn',
+      'ui.manage.runtime.cancelHint': 'Keeps queued input; pending items are not discarded.',
+      'ui.manage.runtime.stop': 'Stop and clear queue',
+      'ui.manage.runtime.stopHint': 'Aborts the current turn and discards every queued or steering input.',
+      'ui.manage.runtime.stopConfirm': 'Stop and clear the queue? Discarded queued input cannot be recovered.',
+      'ui.manage.runtime.stopConfirmAction': 'Stop now',
+      'ui.manage.runtime.cancelConfirm': 'Cancel',
+      'ui.manage.runtime.continue': 'Continue task',
+      'ui.manage.runtime.continueHint': 'Deliver a continue-task message to this session.',
+      'ui.manage.runtime.acquiesce': 'Accept current result',
+      'ui.manage.runtime.acquiesceHint': 'Accepts only what the assistant last raised; widens nothing.',
+      'ui.manage.runtime.notLoaded': 'This session is not loaded; open it first to continue or accept from the panel.',
+      'ui.manage.runtime.waits': 'Blocking waits',
+      'ui.manage.runtime.noWaits': 'No blocking waits right now.',
+      'ui.manage.runtime.waitItem': '{kind} · {id}',
+      'ui.manage.runtime.waitTime': 'Waiting {ms} ms ({elapsed} ms elapsed)',
+      'ui.manage.runtime.endWaits': 'End all waits',
+      'ui.manage.runtime.endWaitsHint': 'Waits return normally and the turn continues.',
+      'ui.manage.runtime.queue': 'Pending queue',
+      'ui.manage.runtime.queueUnavailable': 'The queue cannot be read right now (the session may be unloaded or the Host lacks support).',
+      'ui.manage.runtime.queueEmpty': 'The queue is empty.',
+      'ui.manage.runtime.queueEmptyText': '(no text content)',
+      'ui.manage.runtime.placement.queued': 'Queued',
+      'ui.manage.runtime.placement.steering': 'Steering',
+      'ui.manage.runtime.placement.context': 'Context',
+      'ui.manage.runtime.steer': 'Steer current turn',
+      'ui.manage.runtime.edit': 'Edit',
+      'ui.manage.runtime.remove': 'Remove',
+      'ui.manage.runtime.save': 'Save',
+      'ui.manage.runtime.cancelEdit': 'Cancel',
+      'ui.manage.runtime.editLabel': 'Queued input text',
+      'ui.manage.runtime.editEmpty': 'Input text cannot be blank.',
+      'ui.manage.runtime.resume': 'Resume queue',
+      'ui.manage.runtime.resumeHint': 'Wakes an idle session to consume its existing queue in order.',
+      'ui.manage.runtime.cancelSuccess': 'Cancelled the current turn.',
+      'ui.manage.runtime.cancelNone': 'The session has no running turn.',
+      'ui.manage.runtime.stopSuccess': 'Stopped the session and cleared its queue.',
+      'ui.manage.runtime.continueSuccess': 'Sent the continue-task message.',
+      'ui.manage.runtime.acquiesceSuccess': 'Sent the acceptance message.',
+      'ui.manage.runtime.waitSuccess': 'Ended {count} wait(s).',
+      'ui.manage.runtime.waitNone': 'There are no waits to end.',
+      'ui.manage.runtime.queueSuccess': 'Queue updated.',
+      'ui.manage.runtime.queueResumeSuccess': 'Requested queue resume.',
+      'ui.manage.config.modelSection': 'Model and reasoning effort',
+      'ui.manage.config.modelUnavailable': 'Model settings are unavailable: {reason}',
+      'ui.manage.config.modelsLoading': 'Loading the model catalog…',
+      'ui.manage.config.modelsError': 'Could not load the model catalog: {message}',
+      'ui.manage.config.modelsEmpty': 'The model catalog is empty; reasoning effort can still be adjusted for the current model.',
+      'ui.manage.config.provider': 'Provider',
+      'ui.manage.config.model': 'Model',
+      'ui.manage.config.effort': 'Reasoning effort',
+      'ui.manage.config.effortDefault': 'Model default ({effort})',
+      'ui.manage.config.effortDefaultPlain': 'Model default',
+      'ui.manage.config.noEffort': 'This model does not support reasoning effort.',
+      'ui.manage.config.applyModel': 'Apply model settings',
+      'ui.manage.config.applying': 'Applying…',
+      'ui.manage.config.modelChanged': 'Model settings updated.',
+      'ui.manage.config.modelUnchanged': 'Model settings unchanged.',
+      'ui.manage.config.accessSection': 'Session permission',
+      'ui.manage.config.accessCurrent': 'Current permission: {mode}',
+      'ui.manage.config.accessHint': 'Permission changes are recorded in the session log; full access stops per-write approvals for this session.',
+      'ui.manage.config.applyAccess': 'Apply permission',
+      'ui.manage.config.accessConfirm': 'Switch to full access? Later writes in this session will no longer ask each time.',
+      'ui.manage.config.confirmAccess': 'Switch now',
+      'ui.manage.config.accessCancel': 'Cancel',
+      'ui.manage.config.accessChanged': 'Permission updated to "{mode}".',
+      'ui.manage.config.accessUnchanged': 'Permission unchanged.',
+      'ui.manage.organize.workspaceSection': 'Workspace membership',
+      'ui.manage.organize.currentWorkspace': 'Current workspace: {workspace}',
+      'ui.manage.organize.currentWorkspaceNone': 'Not assigned to any workspace',
+      'ui.manage.organize.chooseWorkspace': 'Choose target workspace',
+      'ui.manage.organize.move': 'Move to this workspace',
+      'ui.manage.organize.ungroup': 'Remove from workspace',
+      'ui.manage.organize.moveHint': 'Only workspace membership changes; directory, history, and logs stay the same.',
+      'ui.manage.organize.moved': 'Moved the session to workspace "{workspace}".',
+      'ui.manage.organize.moveUnchanged': 'The session is already in that workspace.',
+      'ui.manage.organize.ungrouped': 'Removed the session from its workspace.',
+      'ui.manage.organize.ungroupNone': 'The session has no workspace membership.',
+      'ui.manage.organize.orderSection': 'Workspace manual order',
+      'ui.manage.organize.orderPosition': 'Position {position} / {total}',
+      'ui.manage.organize.orderNone': 'Assign the session to a workspace before changing its manual order.',
+      'ui.manage.organize.orderSingle': 'This is the only session in the workspace.',
+      'ui.manage.organize.orderHint': 'Changes manual workspace order only, not the recent-updated list.',
+      'ui.manage.organize.moveTop': 'Move to top',
+      'ui.manage.organize.moveUp': 'Move up',
+      'ui.manage.organize.moveDown': 'Move down',
+      'ui.manage.organize.moveBottom': 'Move to bottom',
+      'ui.manage.organize.orderChanged': 'Workspace order updated.',
+      'ui.manage.organize.orderUnchanged': 'Order unchanged.',
+      'ui.manage.organize.dataSection': 'Data actions',
+      'ui.manage.organize.fork': 'Fork session',
+      'ui.manage.organize.forkHint': 'Copies the session into a new branch (lineage kept) without modifying this one.',
+      'ui.manage.organize.forkDisabledArchived': 'Archived sessions cannot be forked.',
+      'ui.manage.organize.forked': 'Created forked session: {id}',
+      'ui.manage.organize.openFork': 'Open fork',
+      'ui.manage.organize.export': 'Export as zip',
+      'ui.manage.organize.exportHint': 'Exports to session-<id>.zip under the owning workspace directory.',
+      'ui.manage.organize.exported': 'Exported to {path} ({bytes} bytes, {events} events)',
+      'ui.manage.organize.compact': 'Compact context',
+      'ui.manage.organize.compactHint': 'Calls the model to summarize and replace older history; requires session_compact and the Host compaction service.',
+      'ui.manage.organize.compactNotMounted': 'The compaction tool is enabled, but this Host has not mounted the compaction service.',
+      'ui.manage.organize.compactDisabled': 'The archived session_compact tool is off by default; enable it in Settings → Session Utils to compact here.',
+      'ui.manage.organize.compacted': 'Compacted {count} item(s) (~{tokens} tokens).',
+      'ui.manage.organize.compactNoop': 'Nothing needed compaction.',
+      'ui.manage.organize.dangerSection': 'Danger zone',
+      'ui.manage.organize.remove': 'Permanently delete session',
+      'ui.manage.organize.removeConfirm': 'Permanent deletion removes stored history and data and cannot be undone. Subagent and side descendants are also removed (ordinary forks stay).',
+      'ui.manage.organize.removeConfirmAction': 'Delete permanently',
+      'ui.manage.organize.removeDisabled': 'The session_remove tool is off by default; enable it in Settings → Session Utils to delete here.',
+      'ui.manage.organize.removeUnsupported': 'The active persistence backend on this Host does not support permanent deletion.',
+      'ui.manage.organize.removed': 'Permanently removed session {id}.',
+      'ui.manage.organize.cancel': 'Cancel'
     }
 
     /**
@@ -3048,6 +3408,10 @@ window.__ModuleLoader__.load({
     const UI_PANEL_ID = 'session-utils'
     /** Host UI search endpoint; the same read-only core backs session_search. */
     const UI_SEARCH_URL = '/session-utils/api/search'
+    /** Host endpoints backing the session management dialog. */
+    const UI_SESSION_DETAIL_URL = '/session-utils/api/session/detail'
+    const UI_SESSION_MODELS_URL = '/session-utils/api/session/models'
+    const UI_SESSION_ACTION_URL = '/session-utils/api/session/action'
     /** Matches collected per UI search; total still counts every match. */
     const UI_SEARCH_LIMIT = 50
     /** Session rows shown per page in the management tab. */
@@ -3080,7 +3444,7 @@ window.__ModuleLoader__.load({
      * existing one). Rename, delete and reorder use the controller's authorized
      * commands so permissions and the live workspace stream stay authoritative.
      */
-    function createPanelActions(workspaces, openSession, post) {
+    function createPanelActions(workspaces, openSession, post, get) {
       return {
         async createWorkspace(input) {
           const path = typeof input?.path === 'string' ? input.path.trim() : ''
@@ -3114,11 +3478,28 @@ window.__ModuleLoader__.load({
         },
         searchSessions(payload) {
           return post(UI_SEARCH_URL, payload)
+        },
+        archiveAllSessions(workspaceId) {
+          if (typeof workspaces.archiveAllSessions !== 'function') {
+            return Promise.reject(new Error('archiving all workspace sessions is unavailable in this client'))
+          }
+          return workspaces.archiveAllSessions(workspaceId)
+        },
+        sessionDetail(sessionId) {
+          if (typeof get !== 'function') return Promise.reject(new Error('session detail endpoint is unavailable'))
+          return get(UI_SESSION_DETAIL_URL + '?session_id=' + encodeURIComponent(sessionId))
+        },
+        sessionModels() {
+          if (typeof get !== 'function') return Promise.reject(new Error('session model endpoint is unavailable'))
+          return get(UI_SESSION_MODELS_URL)
+        },
+        sessionAction(sessionId, action, payload) {
+          return post(UI_SESSION_ACTION_URL, { ...(payload ?? {}), sessionId, action })
         }
       }
     }
 
-    const UI_PANEL_CSS = "\n.su-console{height:100%;width:100%;min-width:0;box-sizing:border-box;overflow-y:auto;background-color:var(--dsw-alias-bg-base);background-image:radial-gradient(900px 360px at 8% -10%,color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent),transparent 70%);background-repeat:no-repeat;color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.55}\n.su-console *{box-sizing:border-box}\n.su-console [hidden]{display:none!important}\n.su-console-inner{display:flex;flex-direction:column;gap:20px;width:100%;max-width:1040px;min-height:100%;margin:0 auto;padding:32px clamp(24px,4vw,52px) 56px}\n.su-console-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px 20px}\n.su-console-brand{display:flex;align-items:center;gap:14px;min-width:0}\n.su-console-mark{display:flex;flex:none;align-items:center;justify-content:center;width:46px;height:46px;border-radius:14px;background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-foreground,#fff);box-shadow:0 12px 26px -14px color-mix(in srgb,var(--dsw-alias-state-business-primary) 65%,transparent)}\n.su-console-heading{display:flex;flex-direction:column;gap:3px;min-width:0}\n.su-console-title{margin:0;font-size:24px;line-height:30px;font-weight:650;letter-spacing:-.025em}\n.su-console-sub{margin:0;font-size:13px;line-height:1.6;color:var(--dsw-alias-label-secondary)}\n.su-console-meta{display:flex;align-items:center;gap:8px;flex:none}\n.su-console-badge{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)) 80%,transparent);color:var(--dsw-alias-label-secondary);font-size:11.5px;font-weight:500;backdrop-filter:blur(8px)}\n.su-console-badge::before{content:'';width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent)}\n.su-console-tabs{display:inline-flex;align-self:flex-start;align-items:center;gap:4px;padding:4px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:15px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)) 78%,transparent);box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent);backdrop-filter:blur(10px)}\n.su-console-tab{display:inline-flex;align-items:center;gap:7px;min-height:34px;padding:6px 16px;border:0;border-radius:11px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12.5px;font-weight:500;cursor:pointer;transition:background .16s ease,color .16s ease,box-shadow .16s ease}\n.su-console-tab:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}\n.su-console-tab[data-active=\"true\"]{background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary);font-weight:650;box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent)}\n.su-console-tab-icon{display:inline-flex;align-items:center;justify-content:center}\n.su-console button:focus-visible,.su-console input:focus-visible,.su-console select:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}\n.su-ui-view{display:flex;flex-direction:column;gap:16px;min-width:0}\n.su-ui-card{display:flex;flex-direction:column;gap:14px;min-width:0;padding:20px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:18px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent),0 14px 34px -28px color-mix(in srgb,var(--dsw-alias-label-primary) 42%,transparent)}\n.su-ui-add-card,.su-ui-search-hero{background:linear-gradient(145deg,color-mix(in srgb,var(--dsw-alias-state-business-primary) 7%,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base))),var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)) 58%)}\n.su-ui-card-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 16px}\n.su-ui-card-heading{display:flex;align-items:flex-start;gap:10px;min-width:0}\n.su-ui-icon-tile{display:inline-flex;flex:none;align-items:center;justify-content:center;width:34px;height:34px;border-radius:11px;background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary)}\n.su-ui-icon-tile-sm{width:28px;height:28px;border-radius:9px}\n.su-ui-card-title{margin:0;font-size:14px;line-height:1.45;font-weight:650;letter-spacing:-.005em}\n.su-ui-desc{margin:3px 0 0;font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary)}\n.su-ui-muted{font-size:12px;color:var(--dsw-alias-label-secondary)}\n.su-ui-loading{display:inline-flex;align-items:center;gap:8px}\n.su-ui-loading::before{content:'';flex:none;width:13px;height:13px;border-radius:50%;border:2px solid color-mix(in srgb,var(--dsw-alias-label-primary) 16%,transparent);border-top-color:var(--dsw-alias-state-business-primary);animation:su-ui-spin .8s linear infinite}\n@keyframes su-ui-spin{to{transform:rotate(360deg)}}\n.su-ui-notice{display:flex;align-items:flex-start;gap:8px;padding:10px 13px;border:1px solid transparent;border-radius:12px;font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}\n.su-ui-notice[data-tone=\"ok\"]{color:var(--dsw-alias-state-success-primary);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 9%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 24%,transparent)}\n.su-ui-notice[data-tone=\"error\"]{color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 9%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 24%,transparent)}\n.su-ui-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:34px;padding:6px 13px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.28));border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px;font-weight:500;line-height:1.3;white-space:nowrap;cursor:pointer;box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent);transition:background .14s ease,border-color .14s ease,color .14s ease,transform .14s ease,box-shadow .14s ease}\n.su-ui-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);transform:translateY(-1px)}\n.su-ui-btn:active:not(:disabled){transform:translateY(0)}\n.su-ui-btn:disabled{opacity:.46;cursor:default;box-shadow:none}\n.su-ui-btn-primary{border-color:transparent;background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-foreground,#fff);font-weight:650;box-shadow:0 8px 18px -10px color-mix(in srgb,var(--dsw-alias-state-business-primary) 62%,transparent)}\n.su-ui-btn-primary:hover:not(:disabled){background:var(--dsw-alias-state-business-primary);filter:brightness(1.06)}\n.su-ui-btn-danger{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 38%,transparent)}\n.su-ui-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 11%,transparent)}\n.su-ui-btn-sm{min-height:30px;padding:4px 10px;border-radius:9px;font-size:12px}\n.su-ui-icon-btn{flex:none;width:30px;height:30px;min-height:30px;padding:0}\n.su-ui-ws-actions>.su-ui-btn:not(.su-ui-btn-primary),.su-ui-session-actions>.su-ui-btn:not(.su-ui-btn-primary){border-color:transparent;background:transparent;color:var(--dsw-alias-label-secondary);box-shadow:none}\n.su-ui-ws-actions>.su-ui-btn:hover:not(:disabled),.su-ui-session-actions>.su-ui-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}\n.su-ui-ws-actions>.su-ui-btn.su-ui-btn-danger:not(:disabled):hover{color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent)}\n.su-ui-form-row{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto;align-items:end;gap:10px}\n.su-ui-field{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}\n.su-ui-input{width:100%;min-width:0;height:38px;padding:7px 12px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.28));border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:1.3;transition:border-color .14s ease,box-shadow .14s ease,background .14s ease}\n.su-ui-input:hover{border-color:color-mix(in srgb,var(--dsw-alias-label-primary) 24%,transparent)}\n.su-ui-input:focus-visible{box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 14%,transparent)}\n.su-ui-input::placeholder{color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));opacity:.82}\n.su-ui-ws-list{display:flex;flex-direction:column;gap:2px;margin:0 -10px -6px}\n.su-ui-ws{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px 16px;padding:11px 10px;border-radius:13px;transition:background .14s ease}\n.su-ui-ws:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent)}\n.su-ui-ws-icon{display:inline-flex;flex:none;align-items:center;justify-content:center;width:36px;height:36px;border-radius:11px;background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary)}\n.su-ui-ws-main{display:flex;flex:1 1 260px;flex-direction:column;gap:3px;min-width:0}\n.su-ui-ws-title-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-width:0}\n.su-ui-ws-title{font-size:13.5px;font-weight:650;letter-spacing:-.005em;overflow-wrap:anywhere}\n.su-ui-ws-meta{font-size:11.5px;color:var(--dsw-alias-label-secondary);white-space:nowrap}\n.su-ui-path{display:block;max-width:100%;overflow:hidden;color:var(--dsw-alias-label-secondary);font:11.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;text-overflow:ellipsis;white-space:nowrap}\n.su-ui-ws-actions{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:3px;margin-left:auto}\n.su-ui-ws-rename,.su-ui-session-rename{display:flex;flex:1 1 240px;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}\n.su-ui-ws-rename .su-ui-input,.su-ui-session-rename .su-ui-input{flex:1 1 180px;height:30px;min-width:0;max-width:320px;padding:4px 9px;font-size:12.5px}\n.su-ui-confirm,.su-ui-session-confirm{display:flex;flex:1 0 100%;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:10px 12px;border-radius:12px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,transparent);font-size:12px}\n.su-ui-confirm-actions{display:flex;flex-wrap:wrap;gap:6px}\n.su-ui-search-card{gap:16px;padding:22px}\n.su-ui-search-main{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px}\n.su-ui-search-field{display:flex;flex:1 1 320px;flex-direction:column;gap:6px;min-width:0;font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}\n.su-ui-search-box{position:relative;display:flex;align-items:center}\n.su-ui-search-glyph{position:absolute;left:13px;display:flex;color:var(--dsw-alias-label-secondary);pointer-events:none;transition:color .14s ease}\n.su-ui-search-box:focus-within .su-ui-search-glyph{color:var(--dsw-alias-state-business-primary)}\n.su-ui-search-input{width:100%;height:46px;padding:8px 14px 8px 40px;border-radius:14px;font-size:14px;background:var(--dsw-alias-bg-base)}\n.su-ui-search-main>.su-ui-btn-primary{min-height:46px;padding:0 24px;border-radius:14px;font-size:13.5px}\n.su-ui-search-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:10px}\n.su-ui-flags{display:flex;flex-wrap:wrap;gap:8px 18px}\n.su-ui-check{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:pointer}\n.su-ui-check input{width:15px;height:15px;margin:0;accent-color:var(--dsw-alias-state-business-primary)}\n.su-ui-scope-hint{margin:0;padding:7px 11px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 6%,transparent);font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary)}\n.su-ui-results{display:flex;flex-direction:column;gap:12px;min-width:0}\n.su-ui-summary{display:flex;flex-wrap:wrap;align-items:center;gap:5px 14px;padding:10px 13px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.2));border-radius:13px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}\n.su-ui-summary strong{color:var(--dsw-alias-label-primary);font-weight:650}\n.su-ui-result{display:flex;flex-direction:column;gap:10px;min-width:0;padding:15px 16px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:15px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-label-primary) 3%,transparent);transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease}\n.su-ui-result:hover{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 32%,var(--dsw-alias-border-l1,rgba(127,127,127,.22)));box-shadow:0 12px 26px -22px color-mix(in srgb,var(--dsw-alias-label-primary) 38%,transparent);transform:translateY(-1px)}\n.su-ui-result-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;width:100%;padding:2px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}\n.su-ui-result-leading{display:inline-flex;flex:none;align-items:center;justify-content:center;width:32px;height:32px;border-radius:10px;background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary)}\n.su-ui-result-head>.su-ui-result-count{margin-top:2px}\n.su-ui-result-head:hover .su-ui-result-title{color:var(--dsw-alias-state-business-primary)}\n.su-ui-result-title{font-size:13.5px;font-weight:650;letter-spacing:-.005em;overflow-wrap:anywhere;transition:color .14s ease}\n.su-ui-result-meta{display:flex;flex-wrap:wrap;gap:3px 10px;margin-top:3px;font-size:11.5px;color:var(--dsw-alias-label-secondary)}\n.su-ui-result-count{flex:none;padding:3px 9px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));border-radius:999px;font-size:11px;font-weight:500;white-space:nowrap;color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,var(--dsw-alias-label-primary) 3%,transparent)}\n.su-ui-matches{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none}\n.su-ui-match{display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px;padding:7px 9px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent)}\n.su-ui-badge{flex:none;padding:1px 6px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));border-radius:6px;font:10.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--dsw-alias-label-secondary);white-space:nowrap}\n.su-ui-snippet{flex:1 1 220px;min-width:0;font-size:12px;line-height:1.55;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere;white-space:pre-wrap}\n.su-ui-empty-card{align-items:center;justify-content:center;padding:30px 20px;text-align:center}\n.su-ui-empty-icon{display:inline-flex;align-items:center;justify-content:center;width:42px;height:42px;border-radius:13px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent);color:var(--dsw-alias-label-secondary)}\n.su-ui-filter-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:10px}\n.su-ui-session-list{display:flex;flex-direction:column;gap:2px;margin:0 -10px -6px}\n.su-ui-session{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px 14px;padding:11px 10px;border-radius:13px;transition:background .14s ease}\n.su-ui-session:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent)}\n.su-ui-session-avatar{display:inline-flex;flex:none;align-items:center;justify-content:center;width:36px;height:36px;border-radius:11px;background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary);transition:box-shadow .14s ease,background .14s ease,color .14s ease}\n.su-ui-session-avatar[data-running=\"true\"]{box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent)}\n.su-ui-session-avatar[data-archived=\"true\"]{background:color-mix(in srgb,var(--dsw-alias-label-primary) 6%,transparent);color:var(--dsw-alias-label-secondary)}\n.su-ui-session-main{display:flex;flex:1 1 260px;flex-direction:column;gap:3px;min-width:0}\n.su-ui-session-title-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px 8px;min-width:0}\n.su-ui-session-title{font-size:13.5px;font-weight:650;letter-spacing:-.005em;overflow-wrap:anywhere}\n.su-ui-session-rename{flex:1 1 100%}\n.su-ui-session-meta{display:flex;flex-wrap:wrap;gap:2px 8px;min-width:0;font-size:11.5px;color:var(--dsw-alias-label-secondary)}\n.su-ui-session-id{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}\n.su-ui-session-actions{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:3px;margin-left:auto;justify-content:flex-end}\n.su-ui-state{display:inline-flex;align-items:center;padding:1px 8px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:999px;font-size:10.5px;font-weight:500;line-height:1.55;color:var(--dsw-alias-label-secondary);white-space:nowrap}\n.su-ui-state[data-tone=\"running\"]{color:var(--dsw-alias-state-business-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 38%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 7%,transparent)}\n.su-ui-state[data-tone=\"unread\"]{color:var(--dsw-alias-state-business-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 30%,transparent)}\n.su-ui-state[data-tone=\"failed\"]{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 38%,transparent)}\n.su-ui-pager{display:flex;justify-content:center;margin-top:10px}\n\n.su-ui-row-menu{position:relative;flex:none}\n.su-ui-kebab{color:var(--dsw-alias-label-secondary)}\n.su-ui-kebab:hover:not(:disabled){color:var(--dsw-alias-label-primary)}\n.su-ui-menu{position:absolute;right:0;top:calc(100% + 6px);z-index:60;display:flex;flex-direction:column;gap:2px;min-width:170px;padding:5px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.26));border-radius:13px;background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(18px));box-shadow:var(--dsw-elevation-panel,0 16px 38px -20px rgba(0,0,0,.45));animation:su-ui-menu-in .12s ease}\n.su-ui-menu-item{display:flex;align-items:center;width:100%;min-height:32px;padding:6px 10px;border:0;border-radius:9px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px;line-height:1.35;text-align:left;white-space:nowrap;cursor:pointer;transition:background .12s ease,color .12s ease}\n.su-ui-menu-item:hover:not(:disabled),.su-ui-menu-item:focus-visible{background:var(--dsw-alias-interactive-bg-hover)}\n.su-ui-menu-item:disabled{opacity:.42;cursor:default}\n.su-ui-menu-item[data-danger=\"true\"]{color:var(--dsw-alias-state-error-primary)}\n.su-ui-menu-item[data-danger=\"true\"]:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent)}\n.su-ui-drag-handle{display:inline-flex;flex:none;align-items:center;justify-content:center;width:20px;height:30px;margin-left:-6px;border-radius:7px;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));cursor:grab;user-select:none;transition:background .12s ease,color .12s ease,opacity .12s ease}\n.su-ui-drag-handle:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}\n.su-ui-drag-handle:active{cursor:grabbing}\n.su-ui-drag-handle[data-disabled=\"true\"]{opacity:.35;cursor:default;pointer-events:none}\n.su-ui-ws[data-su-dragging=\"true\"]{opacity:.52}\n.su-ui-ws[data-su-drop=\"before\"]{box-shadow:inset 0 2px 0 var(--dsw-alias-state-business-primary)}\n.su-ui-ws[data-su-drop=\"after\"]{box-shadow:inset 0 -2px 0 var(--dsw-alias-state-business-primary)}\n.su-ui-select{position:relative;min-width:0;width:100%}\n.su-ui-select-trigger{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;height:38px;padding:7px 10px 7px 12px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.28));border-radius:12px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:1.3;text-align:left;cursor:pointer;transition:border-color .14s ease,background .14s ease,box-shadow .14s ease}\n.su-ui-select-trigger:hover{border-color:color-mix(in srgb,var(--dsw-alias-label-primary) 24%,transparent);background:var(--dsw-alias-interactive-bg-hover)}\n.su-ui-select-trigger[data-open=\"true\"]{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent)}\n.su-ui-select-value{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.su-ui-select-chevron{display:inline-flex;flex:none;color:var(--dsw-alias-label-secondary);transition:transform .16s ease}\n.su-ui-select-trigger[data-open=\"true\"] .su-ui-select-chevron{transform:rotate(180deg)}\n.su-ui-select-menu{position:absolute;top:calc(100% + 6px);left:0;right:0;z-index:50;display:flex;flex-direction:column;gap:2px;max-height:260px;overflow:auto;padding:5px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.26));border-radius:14px;background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(18px));box-shadow:var(--dsw-elevation-panel,0 16px 38px -20px rgba(0,0,0,.45));animation:su-ui-menu-in .12s ease}\n@keyframes su-ui-menu-in{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}\n.su-ui-select-option{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:32px;padding:6px 9px 6px 11px;border:0;border-radius:9px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px;line-height:1.35;text-align:left;cursor:pointer;transition:background .12s ease,color .12s ease}\n.su-ui-select-option:hover,.su-ui-select-option[data-active=\"true\"]{background:var(--dsw-alias-interactive-bg-hover)}\n.su-ui-select-option[aria-selected=\"true\"]{background:var(--dsw-alias-state-business-tertiary,color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent));color:var(--dsw-alias-state-business-primary);font-weight:600}\n.su-ui-select-option-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.su-ui-select-check{display:inline-flex;flex:none;color:var(--dsw-alias-state-business-primary)}\n@media (max-width:767px){\n.su-console-inner{padding:24px 18px 38px}\n.su-console-title{font-size:21px}\n.su-console-tabs{align-self:stretch;justify-content:space-between}\n.su-console-tab{flex:1;justify-content:center;padding-inline:10px}\n.su-ui-card{padding:16px;border-radius:16px}\n.su-ui-search-card{padding:18px}\n.su-ui-form-row,.su-ui-search-controls,.su-ui-filter-grid{grid-template-columns:1fr}\n.su-ui-ws-actions,.su-ui-session-actions{margin-left:0;justify-content:flex-start}\n.su-ui-ws-icon,.su-ui-session-avatar{width:32px;height:32px;border-radius:10px}\n}\n@media (pointer:coarse){\n.su-ui-input,.su-ui-search-input,.su-ui-select-trigger{font-size:16px}\n}\n@media (prefers-reduced-motion:reduce){\n.su-ui-loading::before{animation:none}\n.su-ui-btn,.su-ui-ws,.su-ui-session,.su-ui-result,.su-ui-input,.su-ui-select-trigger,.su-ui-select-chevron,.su-ui-menu,.su-ui-select-menu,.su-console-tab{transition:none!important;animation:none!important}\n.su-ui-btn:hover:not(:disabled),.su-ui-result:hover{transform:none!important}\n}\n"
+    const UI_PANEL_CSS = "\n.su-console{height:100%;width:100%;min-width:0;box-sizing:border-box;overflow-y:auto;background-color:var(--dsw-alias-bg-base);background-image:radial-gradient(900px 360px at 8% -10%,color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent),transparent 70%);background-repeat:no-repeat;color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.55}\n.su-console *{box-sizing:border-box}\n.su-console [hidden]{display:none!important}\n.su-console-inner{display:flex;flex-direction:column;gap:20px;width:100%;max-width:1040px;min-height:100%;margin:0 auto;padding:32px clamp(24px,4vw,52px) 56px}\n.su-console-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px 20px}\n.su-console-brand{display:flex;align-items:center;gap:14px;min-width:0}\n.su-console-mark{display:flex;flex:none;align-items:center;justify-content:center;width:46px;height:46px;border-radius:14px;background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-foreground,#fff);box-shadow:0 12px 26px -14px color-mix(in srgb,var(--dsw-alias-state-business-primary) 65%,transparent)}\n.su-console-heading{display:flex;flex-direction:column;gap:3px;min-width:0}\n.su-console-title{margin:0;font-size:24px;line-height:30px;font-weight:650;letter-spacing:-.025em}\n.su-console-sub{margin:0;font-size:13px;line-height:1.6;color:var(--dsw-alias-label-secondary)}\n.su-console-meta{display:flex;align-items:center;gap:8px;flex:none}\n.su-console-badge{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)) 80%,transparent);color:var(--dsw-alias-label-secondary);font-size:11.5px;font-weight:500;backdrop-filter:blur(8px)}\n.su-console-badge::before{content:'';width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent)}\n.su-console-tabs{display:inline-flex;align-self:flex-start;align-items:center;gap:4px;padding:4px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:15px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)) 78%,transparent);box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent);backdrop-filter:blur(10px)}\n.su-console-tab{display:inline-flex;align-items:center;gap:7px;min-height:34px;padding:6px 16px;border:0;border-radius:11px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12.5px;font-weight:500;cursor:pointer;transition:background .16s ease,color .16s ease,box-shadow .16s ease}\n.su-console-tab:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}\n.su-console-tab[data-active=\"true\"]{background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary);font-weight:650;box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent)}\n.su-console-tab-icon{display:inline-flex;align-items:center;justify-content:center}\n.su-console button:focus-visible,.su-console input:focus-visible,.su-console select:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}\n.su-ui-view{display:flex;flex-direction:column;gap:16px;min-width:0}\n.su-ui-card{display:flex;flex-direction:column;gap:14px;min-width:0;padding:20px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:18px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent),0 14px 34px -28px color-mix(in srgb,var(--dsw-alias-label-primary) 42%,transparent)}\n.su-ui-add-card,.su-ui-search-hero{background:linear-gradient(145deg,color-mix(in srgb,var(--dsw-alias-state-business-primary) 7%,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base))),var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)) 58%)}\n.su-ui-card-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 16px}\n.su-ui-card-heading{display:flex;align-items:flex-start;gap:10px;min-width:0}\n.su-ui-icon-tile{display:inline-flex;flex:none;align-items:center;justify-content:center;width:34px;height:34px;border-radius:11px;background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary)}\n.su-ui-icon-tile-sm{width:28px;height:28px;border-radius:9px}\n.su-ui-card-title{margin:0;font-size:14px;line-height:1.45;font-weight:650;letter-spacing:-.005em}\n.su-ui-desc{margin:3px 0 0;font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary)}\n.su-ui-muted{font-size:12px;color:var(--dsw-alias-label-secondary)}\n.su-ui-loading{display:inline-flex;align-items:center;gap:8px}\n.su-ui-loading::before{content:'';flex:none;width:13px;height:13px;border-radius:50%;border:2px solid color-mix(in srgb,var(--dsw-alias-label-primary) 16%,transparent);border-top-color:var(--dsw-alias-state-business-primary);animation:su-ui-spin .8s linear infinite}\n@keyframes su-ui-spin{to{transform:rotate(360deg)}}\n.su-ui-notice{display:flex;align-items:flex-start;gap:8px;padding:10px 13px;border:1px solid transparent;border-radius:12px;font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}\n.su-ui-notice[data-tone=\"ok\"]{color:var(--dsw-alias-state-success-primary);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 9%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 24%,transparent)}\n.su-ui-notice[data-tone=\"error\"]{color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 9%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 24%,transparent)}\n.su-ui-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:34px;padding:6px 13px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.28));border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px;font-weight:500;line-height:1.3;white-space:nowrap;cursor:pointer;box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent);transition:background .14s ease,border-color .14s ease,color .14s ease,transform .14s ease,box-shadow .14s ease}\n.su-ui-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);transform:translateY(-1px)}\n.su-ui-btn:active:not(:disabled){transform:translateY(0)}\n.su-ui-btn:disabled{opacity:.46;cursor:default;box-shadow:none}\n.su-ui-btn-primary{border-color:transparent;background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-foreground,#fff);font-weight:650;box-shadow:0 8px 18px -10px color-mix(in srgb,var(--dsw-alias-state-business-primary) 62%,transparent)}\n.su-ui-btn-primary:hover:not(:disabled){background:var(--dsw-alias-state-business-primary);filter:brightness(1.06)}\n.su-ui-btn-danger{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 38%,transparent)}\n.su-ui-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 11%,transparent)}\n.su-ui-btn-sm{min-height:30px;padding:4px 10px;border-radius:9px;font-size:12px}\n.su-ui-icon-btn{flex:none;width:30px;height:30px;min-height:30px;padding:0}\n.su-ui-ws-actions>.su-ui-btn:not(.su-ui-btn-primary),.su-ui-session-actions>.su-ui-btn:not(.su-ui-btn-primary){border-color:transparent;background:transparent;color:var(--dsw-alias-label-secondary);box-shadow:none}\n.su-ui-ws-actions>.su-ui-btn:hover:not(:disabled),.su-ui-session-actions>.su-ui-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}\n.su-ui-ws-actions>.su-ui-btn.su-ui-btn-danger:not(:disabled):hover{color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent)}\n.su-ui-form-row{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto;align-items:end;gap:10px}\n.su-ui-field{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}\n.su-ui-input{width:100%;min-width:0;height:38px;padding:7px 12px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.28));border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:1.3;transition:border-color .14s ease,box-shadow .14s ease,background .14s ease}\n.su-ui-input:hover{border-color:color-mix(in srgb,var(--dsw-alias-label-primary) 24%,transparent)}\n.su-ui-input:focus-visible{box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 14%,transparent)}\n.su-ui-input::placeholder{color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));opacity:.82}\n.su-ui-ws-list{display:flex;flex-direction:column;gap:2px;margin:0 -10px -6px}\n.su-ui-ws{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px 16px;padding:11px 10px;border-radius:13px;transition:background .14s ease}\n.su-ui-ws:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent)}\n.su-ui-ws-icon{display:inline-flex;flex:none;align-items:center;justify-content:center;width:36px;height:36px;border-radius:11px;background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary)}\n.su-ui-ws-main{display:flex;flex:1 1 260px;flex-direction:column;gap:3px;min-width:0}\n.su-ui-ws-title-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-width:0}\n.su-ui-ws-title{font-size:13.5px;font-weight:650;letter-spacing:-.005em;overflow-wrap:anywhere}\n.su-ui-ws-meta{font-size:11.5px;color:var(--dsw-alias-label-secondary);white-space:nowrap}\n.su-ui-path{display:block;max-width:100%;overflow:hidden;color:var(--dsw-alias-label-secondary);font:11.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;text-overflow:ellipsis;white-space:nowrap}\n.su-ui-ws-actions{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:3px;margin-left:auto}\n.su-ui-ws-rename,.su-ui-session-rename{display:flex;flex:1 1 240px;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}\n.su-ui-ws-rename .su-ui-input,.su-ui-session-rename .su-ui-input{flex:1 1 180px;height:30px;min-width:0;max-width:320px;padding:4px 9px;font-size:12.5px}\n.su-ui-confirm,.su-ui-session-confirm{display:flex;flex:1 0 100%;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:10px 12px;border-radius:12px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,transparent);font-size:12px}\n.su-ui-confirm-actions{display:flex;flex-wrap:wrap;gap:6px}\n.su-ui-search-card{gap:16px;padding:22px}\n.su-ui-search-main{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px}\n.su-ui-search-field{display:flex;flex:1 1 320px;flex-direction:column;gap:6px;min-width:0;font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}\n.su-ui-search-box{position:relative;display:flex;align-items:center}\n.su-ui-search-glyph{position:absolute;left:13px;display:flex;color:var(--dsw-alias-label-secondary);pointer-events:none;transition:color .14s ease}\n.su-ui-search-box:focus-within .su-ui-search-glyph{color:var(--dsw-alias-state-business-primary)}\n.su-ui-search-input{width:100%;height:46px;padding:8px 14px 8px 40px;border-radius:14px;font-size:14px;background:var(--dsw-alias-bg-base)}\n.su-ui-search-main>.su-ui-btn-primary{min-height:46px;padding:0 24px;border-radius:14px;font-size:13.5px}\n.su-ui-search-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:10px}\n.su-ui-flags{display:flex;flex-wrap:wrap;gap:8px 18px}\n.su-ui-check{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:pointer}\n.su-ui-check input{width:15px;height:15px;margin:0;accent-color:var(--dsw-alias-state-business-primary)}\n.su-ui-scope-hint{margin:0;padding:7px 11px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 6%,transparent);font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary)}\n.su-ui-results{display:flex;flex-direction:column;gap:12px;min-width:0}\n.su-ui-summary{display:flex;flex-wrap:wrap;align-items:center;gap:5px 14px;padding:10px 13px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.2));border-radius:13px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}\n.su-ui-summary strong{color:var(--dsw-alias-label-primary);font-weight:650}\n.su-ui-result{display:flex;flex-direction:column;gap:10px;min-width:0;padding:15px 16px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:15px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-label-primary) 3%,transparent);transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease}\n.su-ui-result:hover{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 32%,var(--dsw-alias-border-l1,rgba(127,127,127,.22)));box-shadow:0 12px 26px -22px color-mix(in srgb,var(--dsw-alias-label-primary) 38%,transparent);transform:translateY(-1px)}\n.su-ui-result-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;width:100%;padding:2px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}\n.su-ui-result-leading{display:inline-flex;flex:none;align-items:center;justify-content:center;width:32px;height:32px;border-radius:10px;background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary)}\n.su-ui-result-head>.su-ui-result-count{margin-top:2px}\n.su-ui-result-head:hover .su-ui-result-title{color:var(--dsw-alias-state-business-primary)}\n.su-ui-result-title{font-size:13.5px;font-weight:650;letter-spacing:-.005em;overflow-wrap:anywhere;transition:color .14s ease}\n.su-ui-result-meta{display:flex;flex-wrap:wrap;gap:3px 10px;margin-top:3px;font-size:11.5px;color:var(--dsw-alias-label-secondary)}\n.su-ui-result-count{flex:none;padding:3px 9px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));border-radius:999px;font-size:11px;font-weight:500;white-space:nowrap;color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,var(--dsw-alias-label-primary) 3%,transparent)}\n.su-ui-matches{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none}\n.su-ui-match{display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px;padding:7px 9px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent)}\n.su-ui-badge{flex:none;padding:1px 6px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));border-radius:6px;font:10.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--dsw-alias-label-secondary);white-space:nowrap}\n.su-ui-snippet{flex:1 1 220px;min-width:0;font-size:12px;line-height:1.55;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere;white-space:pre-wrap}\n.su-ui-empty-card{align-items:center;justify-content:center;padding:30px 20px;text-align:center}\n.su-ui-empty-icon{display:inline-flex;align-items:center;justify-content:center;width:42px;height:42px;border-radius:13px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent);color:var(--dsw-alias-label-secondary)}\n.su-ui-filter-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:10px}\n.su-ui-session-list{display:flex;flex-direction:column;gap:2px;margin:0 -10px -6px}\n.su-ui-session{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px 14px;padding:11px 10px;border-radius:13px;transition:background .14s ease}\n.su-ui-session:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent)}\n.su-ui-session-avatar{display:inline-flex;flex:none;align-items:center;justify-content:center;width:36px;height:36px;border-radius:11px;background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary);transition:box-shadow .14s ease,background .14s ease,color .14s ease}\n.su-ui-session-avatar[data-running=\"true\"]{box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent)}\n.su-ui-session-avatar[data-archived=\"true\"]{background:color-mix(in srgb,var(--dsw-alias-label-primary) 6%,transparent);color:var(--dsw-alias-label-secondary)}\n.su-ui-session-main{display:flex;flex:1 1 260px;flex-direction:column;gap:3px;min-width:0}\n.su-ui-session-title-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px 8px;min-width:0}\n.su-ui-session-title{font-size:13.5px;font-weight:650;letter-spacing:-.005em;overflow-wrap:anywhere}\n.su-ui-session-rename{flex:1 1 100%}\n.su-ui-session-meta{display:flex;flex-wrap:wrap;gap:2px 8px;min-width:0;font-size:11.5px;color:var(--dsw-alias-label-secondary)}\n.su-ui-session-id{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}\n.su-ui-session-actions{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:3px;margin-left:auto;justify-content:flex-end}\n.su-ui-state{display:inline-flex;align-items:center;padding:1px 8px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:999px;font-size:10.5px;font-weight:500;line-height:1.55;color:var(--dsw-alias-label-secondary);white-space:nowrap}\n.su-ui-state[data-tone=\"running\"]{color:var(--dsw-alias-state-business-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 38%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 7%,transparent)}\n.su-ui-state[data-tone=\"unread\"]{color:var(--dsw-alias-state-business-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 30%,transparent)}\n.su-ui-state[data-tone=\"failed\"]{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 38%,transparent)}\n.su-ui-pager{display:flex;justify-content:center;margin-top:10px}\n\n.su-ui-row-menu{position:relative;flex:none}\n.su-ui-kebab{color:var(--dsw-alias-label-secondary)}\n.su-ui-kebab:hover:not(:disabled){color:var(--dsw-alias-label-primary)}\n.su-ui-menu{position:absolute;right:0;top:calc(100% + 6px);z-index:60;display:flex;flex-direction:column;gap:2px;min-width:170px;padding:5px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.26));border-radius:13px;background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(18px));box-shadow:var(--dsw-elevation-panel,0 16px 38px -20px rgba(0,0,0,.45));animation:su-ui-menu-in .12s ease}\n.su-ui-menu-item{display:flex;align-items:center;width:100%;min-height:32px;padding:6px 10px;border:0;border-radius:9px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px;line-height:1.35;text-align:left;white-space:nowrap;cursor:pointer;transition:background .12s ease,color .12s ease}\n.su-ui-menu-item:hover:not(:disabled),.su-ui-menu-item:focus-visible{background:var(--dsw-alias-interactive-bg-hover)}\n.su-ui-menu-item:disabled{opacity:.42;cursor:default}\n.su-ui-menu-item[data-danger=\"true\"]{color:var(--dsw-alias-state-error-primary)}\n.su-ui-menu-item[data-danger=\"true\"]:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent)}\n.su-ui-drag-handle{display:inline-flex;flex:none;align-items:center;justify-content:center;width:20px;height:30px;margin-left:-6px;border-radius:7px;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));cursor:grab;user-select:none;transition:background .12s ease,color .12s ease,opacity .12s ease}\n.su-ui-drag-handle:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}\n.su-ui-drag-handle:active{cursor:grabbing}\n.su-ui-drag-handle[data-disabled=\"true\"]{opacity:.35;cursor:default;pointer-events:none}\n.su-ui-ws[data-su-dragging=\"true\"]{opacity:.52}\n.su-ui-ws[data-su-drop=\"before\"]{box-shadow:inset 0 2px 0 var(--dsw-alias-state-business-primary)}\n.su-ui-ws[data-su-drop=\"after\"]{box-shadow:inset 0 -2px 0 var(--dsw-alias-state-business-primary)}\n.su-ui-select{position:relative;min-width:0;width:100%}\n.su-ui-select-trigger{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;height:38px;padding:7px 10px 7px 12px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.28));border-radius:12px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:1.3;text-align:left;cursor:pointer;transition:border-color .14s ease,background .14s ease,box-shadow .14s ease}\n.su-ui-select-trigger:hover{border-color:color-mix(in srgb,var(--dsw-alias-label-primary) 24%,transparent);background:var(--dsw-alias-interactive-bg-hover)}\n.su-ui-select-trigger[data-open=\"true\"]{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent)}\n.su-ui-select-value{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.su-ui-select-chevron{display:inline-flex;flex:none;color:var(--dsw-alias-label-secondary);transition:transform .16s ease}\n.su-ui-select-trigger[data-open=\"true\"] .su-ui-select-chevron{transform:rotate(180deg)}\n.su-ui-select-menu{position:absolute;top:calc(100% + 6px);left:0;right:0;z-index:50;display:flex;flex-direction:column;gap:2px;max-height:260px;overflow:auto;padding:5px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.26));border-radius:14px;background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(18px));box-shadow:var(--dsw-elevation-panel,0 16px 38px -20px rgba(0,0,0,.45));animation:su-ui-menu-in .12s ease}\n@keyframes su-ui-menu-in{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}\n.su-ui-select-option{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:32px;padding:6px 9px 6px 11px;border:0;border-radius:9px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px;line-height:1.35;text-align:left;cursor:pointer;transition:background .12s ease,color .12s ease}\n.su-ui-select-option:hover,.su-ui-select-option[data-active=\"true\"]{background:var(--dsw-alias-interactive-bg-hover)}\n.su-ui-select-option[aria-selected=\"true\"]{background:var(--dsw-alias-state-business-tertiary,color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent));color:var(--dsw-alias-state-business-primary);font-weight:600}\n.su-ui-select-option-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.su-ui-select-check{display:inline-flex;flex:none;color:var(--dsw-alias-state-business-primary)}\n\n.su-ui-modal-backdrop{position:fixed;inset:0;z-index:120;display:flex;align-items:center;justify-content:center;padding:24px;background:color-mix(in srgb,#000000 38%,transparent);backdrop-filter:blur(2px)}\n.su-ui-modal{display:flex;flex-direction:column;gap:14px;width:min(880px,100%);max-height:min(86vh,860px);overflow:auto;padding:20px 22px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.26));border-radius:20px;background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(18px));box-shadow:var(--dsw-elevation-panel,0 24px 60px -24px rgba(0,0,0,.45));color:var(--dsw-alias-label-primary);animation:su-ui-menu-in .14s ease}\n.su-ui-manage-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}\n.su-ui-manage-heading{display:flex;align-items:center;gap:12px;min-width:0}\n.su-ui-manage-titles{display:flex;flex-direction:column;gap:2px;min-width:0}\n.su-ui-manage-title{margin:0;font-size:16px;line-height:1.4;font-weight:650;letter-spacing:-.015em;overflow-wrap:anywhere}\n.su-ui-manage-head-actions{display:flex;flex:none;align-items:center;gap:6px}\n.su-ui-manage-tabs{align-self:flex-start;display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px;padding:4px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:13px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)) 78%,transparent)}\n.su-ui-manage-tab{display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:6px 14px;border:0;border-radius:10px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12.5px;font-weight:500;cursor:pointer;transition:background .14s ease,color .14s ease}\n.su-ui-manage-tab:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}\n.su-ui-manage-tab[data-active=\"true\"]{background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary);font-weight:650}\n.su-ui-manage-body{display:flex;flex-direction:column;gap:12px;min-width:0}\n.su-ui-manage-stack{display:flex;flex-direction:column;gap:12px;min-width:0}\n.su-ui-manage-section{display:flex;flex-direction:column;gap:8px;min-width:0;padding:12px 14px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:14px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)) 86%,transparent)}\n.su-ui-manage-section-title{display:flex;align-items:center;gap:7px;margin:0;font-size:12.5px;font-weight:650;letter-spacing:.01em;color:var(--dsw-alias-label-primary)}\n.su-ui-manage-section-title::before{content:'';flex:none;width:3px;height:12px;border-radius:999px;background:var(--dsw-alias-state-business-primary)}\n.su-ui-manage-meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px 18px}\n.su-ui-manage-meta-row{display:flex;flex-direction:column;gap:2px;min-width:0}\n.su-ui-manage-meta-label{font-size:11px;color:var(--dsw-alias-label-secondary)}\n.su-ui-manage-meta-value{font-size:12.5px;line-height:1.5;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}\n.su-ui-manage-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:8px}\n.su-ui-manage-stat{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 3%,transparent)}\n.su-ui-manage-stat-label{font-size:11px;color:var(--dsw-alias-label-secondary)}\n.su-ui-manage-stat-value{font-size:14px;font-weight:650;color:var(--dsw-alias-label-primary)}\n.su-ui-manage-usage{display:flex;flex-direction:column;gap:4px;font-size:12px}\n.su-ui-manage-metric{display:flex;align-items:baseline;justify-content:space-between;gap:10px;font-size:12px}\n.su-ui-manage-metric strong{font-size:14px;font-weight:650}\n.su-ui-manage-list{display:flex;flex-direction:column;gap:6px;min-width:0}\n.su-ui-manage-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0;padding:8px 10px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent)}\n.su-ui-manage-row-main{display:flex;flex-direction:column;gap:2px;min-width:0}\n.su-ui-manage-row-title{font-size:12.5px;font-weight:600;overflow-wrap:anywhere}\n.su-ui-manage-row-badges{display:flex;flex:none;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px}\n.su-ui-manage-events{display:flex;flex-direction:column;gap:5px;margin:0;padding:0;list-style:none}\n.su-ui-manage-event{display:flex;align-items:flex-start;gap:8px;padding:6px 8px;border-radius:9px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 3%,transparent);font-size:12px}\n.su-ui-manage-badges{display:flex;flex-wrap:wrap;align-items:center;gap:6px}\n.su-ui-manage-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}\n.su-ui-manage-action-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}\n.su-ui-manage-form{display:flex;flex-direction:column;gap:10px}\n.su-ui-manage-form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;align-items:end}\n.su-ui-manage-form-note{align-self:end;margin:0 0 9px}\n.su-ui-queue-item{display:flex;flex-direction:column;gap:6px;min-width:0;padding:9px 10px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:11px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 3%,transparent)}\n.su-ui-queue-head{display:flex;align-items:center;gap:8px;min-width:0}\n.su-ui-queue-text{font-size:12.5px;line-height:1.5;overflow-wrap:anywhere;white-space:pre-wrap}\n.su-ui-queue-edit{display:flex;flex-wrap:wrap;align-items:center;gap:6px}\n.su-ui-queue-edit .su-ui-input{flex:1 1 200px;min-width:0;height:32px}\n.su-ui-queue-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px}\n.su-ui-danger-zone{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 32%,var(--dsw-alias-border-l1,rgba(127,127,127,.22)));background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 5%,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)))}\n.su-ui-danger-zone .su-ui-manage-section-title::before{background:var(--dsw-alias-state-error-primary)}\n@media (max-width:767px){\n.su-console-inner{padding:24px 18px 38px}\n.su-console-title{font-size:21px}\n.su-console-tabs{align-self:stretch;justify-content:space-between}\n.su-console-tab{flex:1;justify-content:center;padding-inline:10px}\n.su-ui-card{padding:16px;border-radius:16px}\n.su-ui-search-card{padding:18px}\n.su-ui-form-row,.su-ui-search-controls,.su-ui-filter-grid{grid-template-columns:1fr}\n.su-ui-ws-actions,.su-ui-session-actions{margin-left:0;justify-content:flex-start}\n.su-ui-ws-icon,.su-ui-session-avatar{width:32px;height:32px;border-radius:10px}\n}\n@media (pointer:coarse){\n.su-ui-input,.su-ui-search-input,.su-ui-select-trigger{font-size:16px}\n}\n@media (prefers-reduced-motion:reduce){\n.su-ui-loading::before{animation:none}\n.su-ui-btn,.su-ui-ws,.su-ui-session,.su-ui-result,.su-ui-input,.su-ui-select-trigger,.su-ui-select-chevron,.su-ui-menu,.su-ui-select-menu,.su-console-tab{transition:none!important;animation:none!important}\n.su-ui-btn:hover:not(:disabled),.su-ui-result:hover{transform:none!important}\n}\n@media (max-width:767px){\n.su-ui-modal-backdrop{padding:12px}\n.su-ui-modal{max-height:92vh;padding:16px;border-radius:16px}\n.su-ui-manage-tabs{align-self:stretch}\n.su-ui-manage-tab{flex:1}\n.su-ui-manage-row{align-items:flex-start;flex-wrap:wrap}\n.su-ui-manage-meta{grid-template-columns:1fr}\n}\n@media (prefers-reduced-motion:reduce){\n.su-ui-modal,.su-ui-manage-tab{animation:none!important;transition:none!important}\n}\n"
 
 
     /** Sidebar glyph for the Session Utils panel: two list rows and a magnifier. */
@@ -3413,6 +3794,7 @@ window.__ModuleLoader__.load({
       const [editing, setEditing] = React.useState(false)
       const [draft, setDraft] = React.useState(title)
       const [confirming, setConfirming] = React.useState(false)
+      const [confirmingAll, setConfirmingAll] = React.useState(false)
       const [pending, setPending] = React.useState('')
       const [error, setError] = React.useState('')
       const busy = pending !== ''
@@ -3421,6 +3803,7 @@ window.__ModuleLoader__.load({
         setDraft(title)
         setError('')
         setConfirming(false)
+        setConfirmingAll(false)
         setEditing(true)
       }
       const cancelRename = () => {
@@ -3489,6 +3872,23 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const archiveAll = async () => {
+        if (busy) return
+        setPending('archiveAll')
+        setError('')
+        try {
+          const archivedIds = await actions.archiveAllSessions(id)
+          setConfirmingAll(false)
+          const count = Array.isArray(archivedIds) ? archivedIds.length : 0
+          props.onNotice('ok', t('ui.workspaces.archiveAllDone', { count }))
+        } catch (failure) {
+          setConfirmingAll(false)
+          setError(t('ui.workspaces.failed', { message: uiErrorMessage(failure) }))
+        } finally {
+          setPending('')
+        }
+      }
+
       const startSession = () => {
         if (busy) return
         if (typeof actions.newSessionInWorkspace !== 'function') {
@@ -3500,13 +3900,18 @@ window.__ModuleLoader__.load({
       }
 
       const canDrag = canReorder && typeof props.onHandleDragStart === 'function'
-      const dragLocked = busy || editing || confirming || props.moving === true
+      const dragLocked = busy || editing || confirming || confirmingAll || props.moving === true
       const menuItems = [
         canStartSession ? { label: t('ui.workspaces.newSession'), disabled: busy, onSelect: startSession } : null,
         canRename ? { label: t('ui.workspaces.rename'), disabled: busy, onSelect: beginRename } : null,
         canReorder ? { label: t('ui.workspaces.up'), disabled: busy || index <= 0, onSelect: moveUp } : null,
         canReorder ? { label: t('ui.workspaces.down'), disabled: busy || index >= items.length - 1, onSelect: moveDown } : null,
-        canDelete ? { label: t('ui.workspaces.delete'), disabled: busy, danger: true, onSelect: () => { setError(''); setEditing(false); setConfirming(true) } } : null
+        typeof actions.archiveAllSessions === 'function' ? {
+          label: t('ui.workspaces.archiveAll'),
+          disabled: busy || (Number(props.sessionCount) || 0) <= 0,
+          onSelect: () => { setError(''); setEditing(false); setConfirming(false); setConfirmingAll(true) }
+        } : null,
+        canDelete ? { label: t('ui.workspaces.delete'), disabled: busy, danger: true, onSelect: () => { setError(''); setEditing(false); setConfirmingAll(false); setConfirming(true) } } : null
       ].filter((item) => item !== null)
 
       return h('div', {
@@ -3569,8 +3974,13 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'su-ui-ws-title' }, title),
                 h('span', { className: 'su-ui-ws-meta' }, t('ui.workspaces.sessions', { count: props.sessionCount ?? 0 }))),
           h('code', { className: 'su-ui-path', title: path }, path)),
-        !editing && !confirming ? h('div', { className: 'su-ui-ws-actions' },
+        !editing && !confirming && !confirmingAll ? h('div', { className: 'su-ui-ws-actions' },
           h(RowMenu, { label: t('ui.row.more'), busy: busy || props.moving === true, items: menuItems })) : null,
+        confirmingAll ? h('div', { className: 'su-ui-confirm', role: 'group', 'aria-label': t('ui.workspaces.archiveAll') },
+          h('span', null, t('ui.workspaces.archiveAllConfirm')),
+          h('div', { className: 'su-ui-confirm-actions' },
+            h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy, onClick: () => { void archiveAll() } }, pending === 'archiveAll' ? t('ui.manage.working') : t('ui.workspaces.archiveAllAction')),
+            h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy, onClick: () => setConfirmingAll(false) }, t('ui.workspaces.cancel')))) : null,
         confirming ? h('div', { className: 'su-ui-confirm', role: 'group', 'aria-label': t('ui.workspaces.delete') },
           h('span', null, t('ui.workspaces.deleteConfirm')),
           h('div', { className: 'su-ui-confirm-actions' },
@@ -3945,6 +4355,720 @@ window.__ModuleLoader__.load({
     }
 
     /** One session row with open, pin, read-state, rename and archive controls. */
+    /** Compact numeric display for management details. */
+    function uiManageCount(value) {
+      const n = Number(value)
+      return Number.isFinite(n) ? n.toLocaleString() : '0'
+    }
+
+    /** Readable local timestamp for management details. */
+    function uiManageTime(value) {
+      if (typeof value !== 'string' || value.length === 0) return ''
+      const date = new Date(value)
+      return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
+    }
+
+    /** Plain text of one queued inbox item, without truncation. */
+    function uiQueueRawText(item) {
+      const content = Array.isArray(item?.content) ? item.content : []
+      const parts = []
+      for (const part of content) {
+        if (part === null || typeof part !== 'object') continue
+        if (typeof part.text === 'string' && part.text.length > 0) parts.push(part.text)
+        else if (typeof part.type === 'string' && part.type.length > 0) parts.push('[' + part.type + ']')
+      }
+      return parts.join(' ').replace(/\s+/g, ' ').trim()
+    }
+
+    /** Short preview of one queued inbox item. */
+    function uiQueueText(item) {
+      const text = uiQueueRawText(item)
+      return text.length > 180 ? text.slice(0, 177) + '…' : text
+    }
+
+    /** Localized label for a sandbox permission mode. */
+    function uiAccessLabel(mode, t) {
+      const key = mode === 'read-only'
+        ? 'ui.manage.access.readOnly'
+        : mode === 'danger-full-access'
+          ? 'ui.manage.access.dangerFull'
+          : 'ui.manage.access.workspaceWrite'
+      return t(key)
+    }
+
+    /** Localized label for one pending interaction kind. */
+    function uiPendingLabel(kind, t) {
+      if (kind === 'approval') return t('ui.manage.pending.approval')
+      if (kind === 'plan-review') return t('ui.manage.pending.planReview')
+      if (kind === 'question') return t('ui.manage.pending.question')
+      return String(kind ?? '')
+    }
+
+    /** Localized label for one queue placement. */
+    function uiPlacementLabel(placement, t) {
+      if (placement === 'steering') return t('ui.manage.runtime.placement.steering')
+      if (placement === 'context') return t('ui.manage.runtime.placement.context')
+      return t('ui.manage.runtime.placement.queued')
+    }
+
+    /**
+     * Session management dialog: everything that is not a one-click row verb.
+     *
+     * Read data comes from the token-protected Host detail endpoint; every
+     * mutation posts to the same panel action endpoint (which re-validates the
+     * target and settings gates). The dialog never opens or switches Sessions
+     * except when the operator explicitly presses an Open button.
+     */
+    function SessionManageDialog(props) {
+      const t = typeof props.t === 'function' ? props.t : fallbackTranslate
+      const session = props.session ?? {}
+      const sessionId = String(session.id ?? session.sessionId ?? props.sessionId ?? '')
+      const actions = props.actions ?? {}
+      const workspaces = Array.isArray(props.workspaces) ? props.workspaces : []
+      const [tab, setTab] = React.useState('overview')
+      const [detail, setDetail] = React.useState(null)
+      const [loading, setLoading] = React.useState(true)
+      const [error, setError] = React.useState('')
+      const [notice, setNotice] = React.useState(null)
+      const [busy, setBusy] = React.useState('')
+      const [reload, setReload] = React.useState(0)
+      const [models, setModels] = React.useState(null)
+      const [modelsLoading, setModelsLoading] = React.useState(false)
+      const [modelsError, setModelsError] = React.useState('')
+      const [providerChoice, setProviderChoice] = React.useState('')
+      const [modelChoice, setModelChoice] = React.useState('')
+      const [effortChoice, setEffortChoice] = React.useState('__default__')
+      const [accessChoice, setAccessChoice] = React.useState('')
+      const [accessConfirm, setAccessConfirm] = React.useState(false)
+      const [moveTarget, setMoveTarget] = React.useState('')
+      const [stopConfirm, setStopConfirm] = React.useState(false)
+      const [removeConfirm, setRemoveConfirm] = React.useState(false)
+      const [editingItemId, setEditingItemId] = React.useState('')
+      const [editDraft, setEditDraft] = React.useState('')
+      const [forkedId, setForkedId] = React.useState('')
+      const modelsRequested = React.useRef(false)
+
+      React.useEffect(() => {
+        let cancelled = false
+        setLoading(true)
+        setError('')
+        if (typeof actions.sessionDetail !== 'function') {
+          setLoading(false)
+          setError(t('ui.manage.failed', { message: 'session detail is unavailable' }))
+          return undefined
+        }
+        Promise.resolve(actions.sessionDetail(sessionId)).then((next) => {
+          if (cancelled) return
+          setDetail(next)
+          setLoading(false)
+          const model = next !== null && next !== undefined ? next.model : undefined
+          if (model !== null && model !== undefined && model.available === true) {
+            setProviderChoice(String(model.provider ?? ''))
+            setModelChoice(String(model.model ?? ''))
+            setEffortChoice(model.source === 'selected' ? String(model.currentEffort ?? '__default__') : '__default__')
+          }
+          const access = next !== null && next !== undefined ? next.access : undefined
+          if (access !== undefined && typeof access.mode === 'string') setAccessChoice(access.mode)
+          if (next !== null && next !== undefined && typeof next.workspaceId === 'string') setMoveTarget(next.workspaceId)
+          setAccessConfirm(false)
+          setRemoveConfirm(false)
+          setStopConfirm(false)
+          setEditingItemId('')
+          setEditDraft('')
+        }, (failure) => {
+          if (cancelled) return
+          setDetail(null)
+          setLoading(false)
+          setError(t('ui.manage.loadError', { message: uiErrorMessage(failure) }))
+        })
+        return () => { cancelled = true }
+      }, [sessionId, reload])
+
+      React.useEffect(() => {
+        if (tab !== 'config' || models !== null || modelsRequested.current) return undefined
+        if (typeof actions.sessionModels !== 'function') return undefined
+        modelsRequested.current = true
+        let cancelled = false
+        setModelsLoading(true)
+        setModelsError('')
+        Promise.resolve(actions.sessionModels()).then((value) => {
+          if (cancelled) return
+          setModels(value !== null && typeof value === 'object' ? value : { providers: [], models: [] })
+          setModelsLoading(false)
+        }, (failure) => {
+          if (cancelled) return
+          setModelsError(uiErrorMessage(failure))
+          setModelsLoading(false)
+          setModels({ providers: [], models: [] })
+        })
+        return () => { cancelled = true }
+      }, [tab, models])
+
+      React.useEffect(() => {
+        if (typeof document === 'undefined' || document === null || typeof document.addEventListener !== 'function') return undefined
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape' && typeof props.onClose === 'function') props.onClose()
+        }
+        document.addEventListener('keydown', onKeyDown)
+        return () => {
+          if (typeof document.removeEventListener === 'function') document.removeEventListener('keydown', onKeyDown)
+        }
+      }, [])
+
+      const modelInfo = detail !== null && detail !== undefined && detail.model !== undefined ? detail.model : null
+      const catalogModels = models !== null && Array.isArray(models.models) ? models.models : []
+      const catalogProviders = models !== null && Array.isArray(models.providers) ? models.providers : []
+      const currentModel = modelInfo !== null && modelInfo.available === true
+        ? { provider: String(modelInfo.provider ?? ''), model: String(modelInfo.model ?? '') }
+        : null
+      const providerIds = []
+      for (const provider of catalogProviders) {
+        if (provider !== null && typeof provider === 'object' && typeof provider.id === 'string' && !providerIds.includes(provider.id)) providerIds.push(provider.id)
+      }
+      for (const model of catalogModels) {
+        if (model !== null && typeof model === 'object' && typeof model.provider === 'string' && !providerIds.includes(model.provider)) providerIds.push(model.provider)
+      }
+      if (currentModel !== null && !providerIds.includes(currentModel.provider)) providerIds.push(currentModel.provider)
+      const providerOptions = providerIds.map((id) => {
+        const found = catalogProviders.find((provider) => provider !== null && provider.id === id)
+        return { value: id, label: found !== undefined && typeof found.name === 'string' && found.name.length > 0 ? found.name : id }
+      })
+      const chosenProvider = providerChoice !== '' ? providerChoice : (currentModel !== null ? currentModel.provider : '')
+      const providerModels = catalogModels.filter((model) => model !== null && model.provider === chosenProvider)
+      const modelOptions = providerModels.map((model) => ({
+        value: model.model,
+        label: typeof model.name === 'string' && model.name.length > 0 && model.name !== model.model ? model.name + ' — ' + model.model : model.model
+      }))
+      if (currentModel !== null && currentModel.provider === chosenProvider && !modelOptions.some((option) => option.value === currentModel.model)) {
+        modelOptions.unshift({ value: currentModel.model, label: currentModel.model })
+      }
+      const chosenModelId = modelChoice !== '' ? modelChoice : (currentModel !== null ? currentModel.model : '')
+      const chosenModelOption = providerModels.find((model) => model !== null && model.model === chosenModelId)
+      const reasoningSupported = chosenModelOption !== undefined
+        ? chosenModelOption.reasoningSupported === true
+        : (modelInfo !== null && modelInfo.reasoningSupported === true)
+      const rawEfforts = chosenModelOption !== undefined && Array.isArray(chosenModelOption.efforts)
+        ? chosenModelOption.efforts
+        : (modelInfo !== null && Array.isArray(modelInfo.supported) ? modelInfo.supported : [])
+      const defaultEffort = chosenModelOption !== undefined
+        ? chosenModelOption.defaultEffort
+        : (modelInfo !== null ? modelInfo.defaultEffort : null)
+      const effortOptions = [{
+        value: '__default__',
+        label: typeof defaultEffort === 'string' && defaultEffort.length > 0
+          ? t('ui.manage.config.effortDefault', { effort: defaultEffort })
+          : t('ui.manage.config.effortDefaultPlain')
+      }].concat(rawEfforts.map((effort) => ({
+        value: effort.id,
+        label: typeof effort.name === 'string' && effort.name.length > 0 && effort.name !== effort.id ? effort.name + ' — ' + effort.id : effort.id
+      })))
+      const isRunning = detail !== null && detail !== undefined && detail.running === true
+      const capabilities = detail !== null && detail !== undefined && detail.capabilities !== null && typeof detail.capabilities === 'object' ? detail.capabilities : {}
+      const archived = detail !== null && detail !== undefined && detail.archived === true
+
+      const notifyParent = (tone, text) => {
+        if (typeof props.onNotice === 'function') props.onNotice(tone, text)
+      }
+
+      const runAction = async (key, actionName, payload, describe) => {
+        if (busy !== '') return null
+        if (typeof actions.sessionAction !== 'function') {
+          setError(t('ui.manage.failed', { message: 'session actions are unavailable' }))
+          return null
+        }
+        setBusy(key)
+        setError('')
+        setNotice(null)
+        try {
+          const result = await actions.sessionAction(sessionId, actionName, payload ?? {})
+          const message = typeof describe === 'function' ? describe(result ?? {}) : ''
+          if (actionName === 'remove') {
+            if (message !== '') notifyParent('ok', message)
+            if (typeof actions.refreshSessions === 'function') {
+              try { await actions.refreshSessions() } catch { /* best effort */ }
+            }
+            if (typeof props.onClose === 'function') props.onClose()
+            return result
+          }
+          if (message !== '') setNotice({ tone: 'ok', text: message })
+          setStopConfirm(false)
+          setAccessConfirm(false)
+          setRemoveConfirm(false)
+          setEditingItemId('')
+          setEditDraft('')
+          if (typeof actions.refreshSessions === 'function') {
+            try { await actions.refreshSessions() } catch { /* best effort */ }
+          }
+          setReload((value) => value + 1)
+          return result
+        } catch (failure) {
+          setError(t('ui.manage.failed', { message: uiErrorMessage(failure) }))
+          return null
+        } finally {
+          setBusy('')
+        }
+      }
+
+      const forkSession = async () => {
+        setForkedId('')
+        const result = await runAction('fork', 'fork', {}, (payload) => t('ui.manage.organize.forked', { id: String(payload.newSessionId ?? '') }))
+        if (result !== null && result !== undefined && typeof result.newSessionId === 'string' && result.newSessionId.length > 0) {
+          setForkedId(result.newSessionId)
+        }
+      }
+      const exportSession = () => runAction('export', 'export', {}, (payload) => t('ui.manage.organize.exported', {
+        path: String(payload.path ?? ''),
+        bytes: uiManageCount(payload.bytes),
+        events: uiManageCount(payload.events)
+      }))
+      const compactSession = () => runAction('compact', 'compact', {}, (payload) => payload.compacted === true
+        ? t('ui.manage.organize.compacted', { count: uiManageCount(payload.shadowedCount), tokens: uiManageCount(payload.shadowedTokenCount) })
+        : t('ui.manage.organize.compactNoop'))
+      const cancelTurn = () => runAction('cancel', 'cancel', {}, (payload) => payload.cancelled === true
+        ? t('ui.manage.runtime.cancelSuccess')
+        : t('ui.manage.runtime.cancelNone'))
+      const stopSession = () => runAction('stop', 'stop', {}, () => t('ui.manage.runtime.stopSuccess'))
+      const continueSession = (mode) => runAction(mode, mode, {}, () => mode === 'continue'
+        ? t('ui.manage.runtime.continueSuccess')
+        : t('ui.manage.runtime.acquiesceSuccess'))
+      const endWaits = () => runAction('jump_wait', 'jump_wait', {}, (payload) => payload.cancelled === true
+        ? t('ui.manage.runtime.waitSuccess', { count: uiManageCount(payload.cancelledCount) })
+        : t('ui.manage.runtime.waitNone'))
+      const queueAction = (operation, itemId, text) => runAction('queue_' + operation, 'queue_update', {
+        queueAction: operation,
+        ...(itemId === undefined ? {} : { itemId }),
+        ...(text === undefined ? {} : { text })
+      }, () => operation === 'resume' ? t('ui.manage.runtime.queueResumeSuccess') : t('ui.manage.runtime.queueSuccess'))
+      const saveQueueEdit = () => {
+        const next = editDraft.trim()
+        if (next.length === 0) {
+          setError(t('ui.manage.runtime.editEmpty'))
+          return
+        }
+        const itemId = editingItemId
+        setEditingItemId('')
+        void queueAction('edit', itemId, next)
+      }
+      const applyModel = async () => {
+        if (modelInfo === null || modelInfo.available !== true) return
+        const payload = { provider: chosenProvider, model: chosenModelId }
+        if (reasoningSupported) payload.reasoning_effort = effortChoice === '__default__' ? null : effortChoice
+        await runAction('model', 'model', payload, (result) => result.changed === true
+          ? t('ui.manage.config.modelChanged')
+          : t('ui.manage.config.modelUnchanged'))
+      }
+      const performAccess = () => runAction('access', 'access', { permission: accessChoice }, (result) => result.changed === true
+        ? t('ui.manage.config.accessChanged', { mode: uiAccessLabel(result.mode, t) })
+        : t('ui.manage.config.accessUnchanged'))
+      const requestAccess = () => {
+        if (detail === null || detail === undefined) return
+        if (accessChoice === detail.access?.mode) {
+          setNotice({ tone: 'ok', text: t('ui.manage.config.accessUnchanged') })
+          return
+        }
+        if (accessChoice === 'danger-full-access') {
+          setAccessConfirm(true)
+          return
+        }
+        void performAccess()
+      }
+      const moveSession = () => runAction('move', 'move', { workspaceId: moveTarget }, (result) => result.unchanged === true
+        ? t('ui.manage.organize.moveUnchanged')
+        : t('ui.manage.organize.moved', { workspace: String(result.workspace ?? '') }))
+      const ungroupSession = () => runAction('ungroup', 'ungroup', {}, (result) => result.changed === true
+        ? t('ui.manage.organize.ungrouped')
+        : t('ui.manage.organize.ungroupNone'))
+      const reorderSession = (direction) => runAction('reorder', 'reorder', { direction }, (result) => result.changed === true
+        ? t('ui.manage.organize.orderChanged')
+        : t('ui.manage.organize.orderUnchanged'))
+      const removeSession = () => runAction('remove', 'remove', {}, () => t('ui.manage.organize.removed', { id: sessionId }))
+      const openSessionById = (id) => {
+        if (typeof actions.openSession !== 'function') return
+        const opened = actions.openSession(id)
+        if (opened === false) setError(t('ui.manage.failed', { message: t('ui.sessions.openFailed') }))
+      }
+
+      const tabButton = (id, label) => h('button', {
+        key: id,
+        type: 'button',
+        role: 'tab',
+        id: 'su-ui-manage-tab-' + id,
+        'aria-controls': 'su-ui-manage-panel-' + id,
+        'aria-selected': tab === id,
+        'data-active': tab === id ? 'true' : 'false',
+        className: 'su-ui-manage-tab',
+        onClick: () => setTab(id)
+      }, label)
+
+      const renderOverview = () => {
+        const stats = detail.stats ?? {}
+        const usage = detail.usage ?? null
+        const metaRows = []
+        metaRows.push([t('ui.manage.workspace'), detail.workspace ?? t('ui.manage.ungrouped')])
+        if (typeof detail.cwd === 'string' && detail.cwd.length > 0) metaRows.push([t('ui.manage.cwd'), detail.cwd])
+        if (typeof detail.agentPreset === 'string' && detail.agentPreset.length > 0) metaRows.push([t('ui.manage.preset'), detail.agentPreset])
+        if (modelInfo !== null && modelInfo.available === true) {
+          metaRows.push([t('ui.manage.model'), String(modelInfo.provider) + ' / ' + String(modelInfo.model)])
+          metaRows.push([t('ui.manage.effort'), modelInfo.currentEffort === null || modelInfo.currentEffort === undefined ? '—' : String(modelInfo.currentEffort)])
+        }
+        metaRows.push([t('ui.manage.access'), uiAccessLabel(detail.access?.mode, t)])
+        if (typeof detail.origin === 'string' && detail.origin.length > 0) {
+          metaRows.push([t('ui.manage.origin'), detail.origin === 'subagent' ? t('ui.manage.originSubagent') : detail.origin === 'side' ? t('ui.manage.originSide') : detail.origin])
+        }
+        if (typeof detail.parentSessionId === 'string' && detail.parentSessionId.length > 0) metaRows.push([t('ui.manage.parent'), detail.parentSessionId])
+        if (typeof detail.createdAt === 'string') metaRows.push([t('ui.manage.created'), uiManageTime(detail.createdAt)])
+        if (typeof detail.updatedAt === 'string') metaRows.push([t('ui.manage.updatedAt'), uiManageTime(detail.updatedAt)])
+        if (typeof detail.pendingInteraction === 'string') metaRows.push([t('ui.manage.pending'), uiPendingLabel(detail.pendingInteraction, t)])
+        if (Array.isArray(detail.schedules) && detail.schedules.length > 0) metaRows.push([t('ui.manage.schedules'), String(detail.schedules.length)])
+        const statCards = [
+          [t('ui.manage.events'), stats.events],
+          [t('ui.manage.turns'), stats.turns],
+          [t('ui.manage.userMessages'), stats.userMessages],
+          [t('ui.manage.assistantMessages'), stats.assistantMessages],
+          [t('ui.manage.toolCalls'), stats.toolCalls],
+          [t('ui.manage.toolResults'), stats.toolResults],
+          [t('ui.manage.textChars'), stats.textChars]
+        ]
+        return h('div', { className: 'su-ui-manage-stack', 'data-su-manage-panel': 'overview' },
+          h('section', { className: 'su-ui-manage-section' },
+            h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.overview.identity')),
+            h('div', { className: 'su-ui-manage-meta' },
+              metaRows.map((row, index) => h('div', { key: 'meta-' + index, className: 'su-ui-manage-meta-row' },
+                h('span', { className: 'su-ui-manage-meta-label' }, row[0]),
+                h('span', { className: 'su-ui-manage-meta-value' }, row[1]))))),
+          h('section', { className: 'su-ui-manage-section' },
+            h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.overview.stats')),
+            h('div', { className: 'su-ui-manage-stats' },
+              statCards.map((card, index) => h('div', { key: 'stat-' + index, className: 'su-ui-manage-stat' },
+                h('span', { className: 'su-ui-manage-stat-label' }, card[0]),
+                h('strong', { className: 'su-ui-manage-stat-value' }, uiManageCount(card[1])))))),
+          h('section', { className: 'su-ui-manage-section' },
+            h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.overview.usage')),
+            usage === null
+              ? h('p', { className: 'su-ui-muted' }, '—')
+              : h('div', { className: 'su-ui-manage-usage' },
+                  h('div', { className: 'su-ui-manage-metric' },
+                    h('span', null, t('ui.manage.tokensTotal')),
+                    h('strong', null, uiManageCount(usage.totals?.totalTokens))),
+                  h('p', { className: 'su-ui-muted' }, t('ui.manage.tokensBreakdown', {
+                    input: uiManageCount(usage.totals?.inputTokens),
+                    output: uiManageCount(usage.totals?.outputTokens),
+                    cacheRead: uiManageCount(usage.totals?.cacheReadTokens),
+                    cacheWrite: uiManageCount(usage.totals?.cacheWriteTokens)
+                  })),
+                  h('p', { className: 'su-ui-muted' }, t('ui.manage.usageScope', {
+                    sessions: uiManageCount(usage.scope?.sessions),
+                    readable: uiManageCount(usage.scope?.readable),
+                    unreadable: uiManageCount(usage.scope?.unreadable)
+                  })),
+                  usage.scope?.truncated === true ? h('p', { className: 'su-ui-muted' }, t('ui.manage.usageTruncated')) : null)),
+          h('section', { className: 'su-ui-manage-section' },
+            h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.overview.subagents')),
+            Array.isArray(detail.subagents) && detail.subagents.length > 0
+              ? h('div', { className: 'su-ui-manage-list' }, detail.subagents.map((subagent) => h('div', { key: subagent.sessionId, className: 'su-ui-manage-row', 'data-su-manage-subagent': subagent.sessionId },
+                  h('div', { className: 'su-ui-manage-row-main' },
+                    h('span', { className: 'su-ui-manage-row-title' }, subagent.title ?? subagent.label ?? subagent.name ?? subagent.sessionId),
+                    h('span', { className: 'su-ui-session-id', title: subagent.sessionId }, subagent.sessionId)),
+                  h('div', { className: 'su-ui-manage-row-badges' },
+                    subagent.running === true ? h('span', { className: 'su-ui-state', 'data-tone': 'running' }, t('ui.manage.subagentRunning')) : null,
+                    subagent.archived === true ? h('span', { className: 'su-ui-state' }, t('ui.manage.subagentArchived')) : null,
+                    h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', onClick: () => openSessionById(subagent.sessionId) }, t('ui.manage.openSubagent'))))))
+              : h('p', { className: 'su-ui-muted' }, t('ui.manage.noSubagents'))),
+          h('section', { className: 'su-ui-manage-section' },
+            h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.overview.recent')),
+            Array.isArray(detail.recentSteps) && detail.recentSteps.length > 0
+              ? h('ul', { className: 'su-ui-manage-events' }, detail.recentSteps.map((step, index) => h('li', { key: 'step-' + index, className: 'su-ui-manage-event' },
+                  h('span', { className: 'su-ui-badge' }, step.type ?? 'event'),
+                  h('span', { className: 'su-ui-snippet' }, step.summary ?? ''))))
+              : h('p', { className: 'su-ui-muted' }, t('ui.manage.noRecent'))))
+      }
+
+      const renderRuntime = () => {
+        const queue = detail.queue ?? { available: false, queue: [], pendingInput: [], running: false }
+        const queueItems = Array.isArray(queue.queue) ? queue.queue : []
+        const waits = Array.isArray(detail.waits) ? detail.waits : []
+        const pendingInput = Array.isArray(queue.pendingInput) ? queue.pendingInput : []
+        return h('div', { className: 'su-ui-manage-stack', 'data-su-manage-panel': 'runtime' },
+          h('section', { className: 'su-ui-manage-section' },
+            h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.runtime.state')),
+            h('div', { className: 'su-ui-manage-badges' },
+              h('span', { className: 'su-ui-state', 'data-tone': isRunning ? 'running' : '' }, isRunning ? t('ui.manage.runtime.running') : t('ui.manage.runtime.idle')),
+              h('span', { className: 'su-ui-state' }, t('ui.manage.runtime.queueCount', { count: uiManageCount(queueItems.length) })),
+              h('span', { className: 'su-ui-state' }, t('ui.manage.runtime.waitsCount', { count: uiManageCount(waits.length) })),
+              archived ? h('span', { className: 'su-ui-state' }, t('ui.sessions.archivedBadge')) : null),
+            pendingInput.length > 0 ? h('p', { className: 'su-ui-muted' }, t('ui.manage.runtime.pendingInput', { items: pendingInput.join(', ') })) : null),
+          h('section', { className: 'su-ui-manage-section' },
+            h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.runtime.controls')),
+            h('div', { className: 'su-ui-manage-actions' },
+              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || !isRunning, title: t('ui.manage.runtime.cancelHint'), onClick: () => { void cancelTurn() } }, busy === 'cancel' ? t('ui.manage.working') : t('ui.manage.runtime.cancel')),
+              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-danger', disabled: busy !== '' || !isRunning, title: t('ui.manage.runtime.stopHint'), onClick: () => setStopConfirm(true) }, busy === 'stop' ? t('ui.manage.working') : t('ui.manage.runtime.stop')),
+              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || archived || detail.live !== true || typeof actions.sessionAction !== 'function', title: t('ui.manage.runtime.continueHint'), onClick: () => { void continueSession('continue') } }, busy === 'continue' ? t('ui.manage.working') : t('ui.manage.runtime.continue')),
+              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || archived || detail.live !== true || typeof actions.sessionAction !== 'function', title: t('ui.manage.runtime.acquiesceHint'), onClick: () => { void continueSession('acquiesce') } }, busy === 'acquiesce' ? t('ui.manage.working') : t('ui.manage.runtime.acquiesce'))),
+            stopConfirm
+              ? h('div', { className: 'su-ui-confirm', role: 'group' },
+                  h('span', null, t('ui.manage.runtime.stopConfirm')),
+                  h('div', { className: 'su-ui-confirm-actions' },
+                    h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-danger', disabled: busy !== '', onClick: () => { void stopSession() } }, t('ui.manage.runtime.stopConfirmAction')),
+                    h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '', onClick: () => setStopConfirm(false) }, t('ui.manage.runtime.cancelConfirm'))))
+              : null,
+            detail.live !== true ? h('p', { className: 'su-ui-muted' }, t('ui.manage.runtime.notLoaded')) : null,
+            h('p', { className: 'su-ui-muted' }, t('ui.manage.runtime.cancelHint')),
+            h('p', { className: 'su-ui-muted' }, t('ui.manage.runtime.stopHint'))),
+          h('section', { className: 'su-ui-manage-section' },
+            h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.runtime.waits')),
+            waits.length === 0
+              ? h('p', { className: 'su-ui-muted' }, t('ui.manage.runtime.noWaits'))
+              : h('div', { className: 'su-ui-manage-list' }, waits.map((wait, index) => h('div', { key: 'wait-' + index, className: 'su-ui-manage-row' },
+                  h('div', { className: 'su-ui-manage-row-main' },
+                    h('span', { className: 'su-ui-manage-row-title' }, t('ui.manage.runtime.waitItem', { kind: wait.kind ?? 'wait', id: wait.id ?? '' })),
+                    typeof wait.requestedMs === 'number'
+                      ? h('span', { className: 'su-ui-muted' }, t('ui.manage.runtime.waitTime', { ms: uiManageCount(wait.requestedMs), elapsed: uiManageCount(wait.elapsedMs ?? 0) }))
+                      : null)))),
+            h('div', { className: 'su-ui-manage-actions' },
+              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || waits.length === 0, title: t('ui.manage.runtime.endWaitsHint'), onClick: () => { void endWaits() } }, busy === 'jump_wait' ? t('ui.manage.working') : t('ui.manage.runtime.endWaits')),
+              h('span', { className: 'su-ui-muted' }, t('ui.manage.runtime.endWaitsHint')))),
+          h('section', { className: 'su-ui-manage-section' },
+            h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.runtime.queue')),
+            queue.available !== true
+              ? h('p', { className: 'su-ui-muted' }, t('ui.manage.runtime.queueUnavailable'))
+              : queueItems.length === 0
+                ? h('p', { className: 'su-ui-muted' }, t('ui.manage.runtime.queueEmpty'))
+                : h('div', { className: 'su-ui-manage-list' }, queueItems.map((item) => h('div', { key: item.id || String(item.placement), className: 'su-ui-queue-item', 'data-su-queue-item': item.id ?? '' },
+                    h('div', { className: 'su-ui-queue-head' },
+                      h('span', { className: 'su-ui-badge' }, uiPlacementLabel(item.placement, t)),
+                      h('span', { className: 'su-ui-session-id', title: item.id ?? '' }, item.id ?? '')),
+                    editingItemId === item.id
+                      ? h('div', { className: 'su-ui-queue-edit' },
+                          h('input', {
+                            type: 'text',
+                            className: 'su-ui-input',
+                            value: editDraft,
+                            'aria-label': t('ui.manage.runtime.editLabel'),
+                            onChange: (event) => setEditDraft(event.target.value),
+                            onKeyDown: (event) => {
+                              if (event.key === 'Enter') {
+                                event.preventDefault()
+                                saveQueueEdit()
+                              } else if (event.key === 'Escape') {
+                                event.preventDefault()
+                                setEditingItemId('')
+                                setEditDraft('')
+                              }
+                            }
+                          }),
+                          h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy !== '', onClick: saveQueueEdit }, t('ui.manage.runtime.save')),
+                          h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '', onClick: () => { setEditingItemId(''); setEditDraft('') } }, t('ui.manage.runtime.cancelEdit')))
+                      : h('div', { className: 'su-ui-queue-text' }, uiQueueText(item) || t('ui.manage.runtime.queueEmptyText')),
+                    editingItemId === item.id
+                      ? null
+                      : h('div', { className: 'su-ui-queue-actions' },
+                          h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '', onClick: () => { void queueAction('steer', item.id) } }, t('ui.manage.runtime.steer')),
+                          h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '', onClick: () => { setEditingItemId(item.id); setEditDraft(uiQueueRawText(item)) } }, t('ui.manage.runtime.edit')),
+                          h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-danger', disabled: busy !== '', onClick: () => { void queueAction('remove', item.id) } }, t('ui.manage.runtime.remove')))))),
+            queue.available === true && queueItems.length > 0
+              ? h('div', { className: 'su-ui-manage-actions' },
+                  h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || isRunning, title: t('ui.manage.runtime.resumeHint'), onClick: () => { void queueAction('resume') } }, busy === 'queue_resume' ? t('ui.manage.working') : t('ui.manage.runtime.resume')),
+                  h('span', { className: 'su-ui-muted' }, t('ui.manage.runtime.resumeHint')))
+              : null))
+      }
+
+      const renderConfig = () => {
+        const modes = Array.isArray(detail.access?.modes) ? detail.access.modes : ['read-only', 'workspace-write', 'danger-full-access']
+        const accessOptions = modes.map((mode) => ({ value: mode, label: uiAccessLabel(mode, t) }))
+        return h('div', { className: 'su-ui-manage-stack', 'data-su-manage-panel': 'config' },
+          h('section', { className: 'su-ui-manage-section' },
+            h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.config.modelSection')),
+            modelInfo === null || modelInfo.available !== true
+              ? h('div', { className: 'su-ui-notice', 'data-tone': 'error', role: 'alert' }, t('ui.manage.config.modelUnavailable', { reason: String(modelInfo?.reason ?? '—') }))
+              : h('div', { className: 'su-ui-manage-form' },
+                  modelsLoading ? h('p', { className: 'su-ui-muted su-ui-loading', role: 'status' }, t('ui.manage.config.modelsLoading')) : null,
+                  modelsError !== '' ? h('div', { className: 'su-ui-notice', 'data-tone': 'error', role: 'alert' }, t('ui.manage.config.modelsError', { message: modelsError })) : null,
+                  h('div', { className: 'su-ui-manage-form-grid' },
+                    h('div', { className: 'su-ui-field' },
+                      h('span', null, t('ui.manage.config.provider')),
+                      h(UiSelect, {
+                        value: chosenProvider,
+                        'aria-label': t('ui.manage.config.provider'),
+                        options: providerOptions.length > 0 ? providerOptions : [{ value: chosenProvider, label: chosenProvider }],
+                        onChange: (next) => {
+                          setProviderChoice(next)
+                          const candidates = catalogModels.filter((model) => model !== null && model.provider === next)
+                          const nextModel = candidates.some((model) => model.model === chosenModelId)
+                            ? chosenModelId
+                            : (candidates.length > 0 ? candidates[0].model : '')
+                          setModelChoice(nextModel)
+                          setEffortChoice('__default__')
+                        }
+                      })),
+                    h('div', { className: 'su-ui-field' },
+                      h('span', null, t('ui.manage.config.model')),
+                      h(UiSelect, {
+                        value: chosenModelId,
+                        'aria-label': t('ui.manage.config.model'),
+                        options: modelOptions.length > 0 ? modelOptions : [{ value: chosenModelId, label: chosenModelId }],
+                        onChange: (next) => {
+                          if (next !== chosenModelId) setEffortChoice('__default__')
+                          setModelChoice(next)
+                        }
+                      })),
+                    reasoningSupported
+                      ? h('div', { className: 'su-ui-field' },
+                          h('span', null, t('ui.manage.config.effort')),
+                          h(UiSelect, {
+                            value: effortChoice,
+                            'aria-label': t('ui.manage.config.effort'),
+                            options: effortOptions,
+                            onChange: (next) => setEffortChoice(next)
+                          }))
+                      : h('p', { className: 'su-ui-muted su-ui-manage-form-note' }, t('ui.manage.config.noEffort'))),
+                  models !== null && catalogModels.length === 0 ? h('p', { className: 'su-ui-muted' }, t('ui.manage.config.modelsEmpty')) : null,
+                  h('div', { className: 'su-ui-manage-actions' },
+                    h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy !== '', onClick: () => { void applyModel() } }, busy === 'model' ? t('ui.manage.config.applying') : t('ui.manage.config.applyModel')),
+                    h('span', { className: 'su-ui-muted' }, t('ui.manage.config.modelChanged') + ' / ' + t('ui.manage.config.modelUnchanged'))))),
+          h('section', { className: 'su-ui-manage-section' },
+            h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.config.accessSection')),
+            h('p', { className: 'su-ui-muted' }, t('ui.manage.config.accessCurrent', { mode: uiAccessLabel(detail.access?.mode, t) })),
+            h('div', { className: 'su-ui-manage-form' },
+              h('div', { className: 'su-ui-field' },
+                h('span', null, t('ui.manage.access')),
+                h(UiSelect, {
+                  value: accessChoice,
+                  'aria-label': t('ui.manage.access'),
+                  options: accessOptions,
+                  onChange: (next) => { setAccessChoice(next); setAccessConfirm(false) }
+                })),
+              h('p', { className: 'su-ui-muted' }, t('ui.manage.config.accessHint')),
+              accessConfirm
+                ? h('div', { className: 'su-ui-confirm', role: 'group' },
+                    h('span', null, t('ui.manage.config.accessConfirm')),
+                    h('div', { className: 'su-ui-confirm-actions' },
+                      h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-danger', disabled: busy !== '', onClick: () => { void performAccess() } }, t('ui.manage.config.confirmAccess')),
+                      h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '', onClick: () => setAccessConfirm(false) }, t('ui.manage.config.accessCancel'))))
+                : h('div', { className: 'su-ui-manage-actions' },
+                    h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy !== '' || accessChoice === '', onClick: requestAccess }, busy === 'access' ? t('ui.manage.working') : t('ui.manage.config.applyAccess'))))))
+      }
+
+      const renderOrganize = () => {
+        const workspaceOptions = [{ value: '', label: t('ui.manage.organize.chooseWorkspace') }]
+        for (const workspace of workspaces) {
+          const id = uiWorkspaceId(workspace)
+          if (id === '' || workspaceOptions.some((option) => option.value === id)) continue
+          const title = String(workspace.title ?? '') || id
+          const path = String(workspace.path ?? '')
+          workspaceOptions.push({ value: id, label: path === '' ? title : title + ' — ' + path })
+        }
+        if (typeof detail.workspaceId === 'string' && detail.workspaceId.length > 0 && !workspaceOptions.some((option) => option.value === detail.workspaceId)) {
+          workspaceOptions.push({ value: detail.workspaceId, label: detail.workspace ?? detail.workspaceId })
+        }
+        const orderIndex = typeof detail.orderIndex === 'number' ? detail.orderIndex : -1
+        const orderTotal = typeof detail.orderTotal === 'number' ? detail.orderTotal : 0
+        const canMove = detail.workspaceId !== undefined && orderTotal > 1
+        return h('div', { className: 'su-ui-manage-stack', 'data-su-manage-panel': 'organize' },
+          h('section', { className: 'su-ui-manage-section' },
+            h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.organize.workspaceSection')),
+            h('p', { className: 'su-ui-muted' }, detail.workspaceId ? t('ui.manage.organize.currentWorkspace', { workspace: String(detail.workspace ?? detail.workspaceId) }) : t('ui.manage.organize.currentWorkspaceNone')),
+            h('div', { className: 'su-ui-manage-form' },
+              h('div', { className: 'su-ui-field' },
+                h('span', null, t('ui.manage.organize.chooseWorkspace')),
+                h(UiSelect, {
+                  value: moveTarget,
+                  'aria-label': t('ui.manage.organize.chooseWorkspace'),
+                  options: workspaceOptions,
+                  onChange: (next) => setMoveTarget(next)
+                })),
+              h('p', { className: 'su-ui-muted' }, t('ui.manage.organize.moveHint')),
+              h('div', { className: 'su-ui-manage-actions' },
+                h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy !== '' || moveTarget === '' || moveTarget === detail.workspaceId || archived || detail.origin === 'subagent', onClick: () => { void moveSession() } }, busy === 'move' ? t('ui.manage.working') : t('ui.manage.organize.move')),
+                h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || typeof detail.workspaceId !== 'string' || detail.workspaceId.length === 0 || detail.origin === 'subagent', onClick: () => { void ungroupSession() } }, busy === 'ungroup' ? t('ui.manage.working') : t('ui.manage.organize.ungroup'))))),
+          h('section', { className: 'su-ui-manage-section' },
+            h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.organize.orderSection')),
+            typeof detail.workspaceId !== 'string' || detail.workspaceId.length === 0
+              ? h('p', { className: 'su-ui-muted' }, t('ui.manage.organize.orderNone'))
+              : orderTotal <= 1
+                ? h('p', { className: 'su-ui-muted' }, t('ui.manage.organize.orderSingle'))
+                : h('div', null,
+                    h('p', { className: 'su-ui-muted' }, t('ui.manage.organize.orderPosition', { position: uiManageCount(orderIndex + 1), total: uiManageCount(orderTotal) }) + ' · ' + t('ui.manage.organize.orderHint')),
+                    h('div', { className: 'su-ui-manage-actions' },
+                      h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || !canMove || orderIndex <= 0, onClick: () => { void reorderSession('top') } }, t('ui.manage.organize.moveTop')),
+                      h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || !canMove || orderIndex <= 0, onClick: () => { void reorderSession('up') } }, t('ui.manage.organize.moveUp')),
+                      h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || !canMove || orderIndex < 0 || orderIndex >= orderTotal - 1, onClick: () => { void reorderSession('down') } }, t('ui.manage.organize.moveDown')),
+                      h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || !canMove || orderIndex < 0 || orderIndex >= orderTotal - 1, onClick: () => { void reorderSession('bottom') } }, t('ui.manage.organize.moveBottom'))))),
+          h('section', { className: 'su-ui-manage-section' },
+            h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.organize.dataSection')),
+            h('div', { className: 'su-ui-manage-action-row' },
+              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || archived || detail.origin === 'subagent', onClick: () => { void forkSession() } }, busy === 'fork' ? t('ui.manage.working') : t('ui.manage.organize.fork')),
+              h('span', { className: 'su-ui-muted' }, archived ? t('ui.manage.organize.forkDisabledArchived') : t('ui.manage.organize.forkHint')),
+              forkedId !== '' ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', onClick: () => openSessionById(forkedId) }, t('ui.manage.organize.openFork') + ' · ' + forkedId) : null),
+            h('div', { className: 'su-ui-manage-action-row' },
+              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '', onClick: () => { void exportSession() } }, busy === 'export' ? t('ui.manage.working') : t('ui.manage.organize.export')),
+              h('span', { className: 'su-ui-muted' }, t('ui.manage.organize.exportHint'))),
+            capabilities.compactEnabled === true
+              ? capabilities.compactionMounted === true
+                ? h('div', { className: 'su-ui-manage-action-row' },
+                    h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || isRunning || detail.origin === 'subagent', onClick: () => { void compactSession() } }, busy === 'compact' ? t('ui.manage.working') : t('ui.manage.organize.compact')),
+                    h('span', { className: 'su-ui-muted' }, t('ui.manage.organize.compactHint')))
+                : h('p', { className: 'su-ui-muted' }, t('ui.manage.organize.compactNotMounted'))
+              : h('p', { className: 'su-ui-muted' }, t('ui.manage.organize.compactDisabled'))),
+          h('section', { className: 'su-ui-manage-section su-ui-danger-zone' },
+            h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.organize.dangerSection')),
+            capabilities.removeEnabled !== true
+              ? h('p', { className: 'su-ui-muted' }, t('ui.manage.organize.removeDisabled'))
+              : capabilities.removeSupported !== true
+                ? h('p', { className: 'su-ui-muted' }, t('ui.manage.organize.removeUnsupported'))
+                : removeConfirm
+                  ? h('div', { className: 'su-ui-confirm', role: 'group' },
+                      h('span', null, t('ui.manage.organize.removeConfirm')),
+                      h('div', { className: 'su-ui-confirm-actions' },
+                        h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-danger', disabled: busy !== '', onClick: () => { void removeSession() } }, busy === 'remove' ? t('ui.manage.working') : t('ui.manage.organize.removeConfirmAction')),
+                        h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '', onClick: () => setRemoveConfirm(false) }, t('ui.manage.organize.cancel'))))
+                  : h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-danger', disabled: busy !== '', onClick: () => setRemoveConfirm(true) }, t('ui.manage.organize.remove'))))
+      }
+
+      const title = detail !== null && detail !== undefined && typeof detail.title === 'string' && detail.title.length > 0
+        ? detail.title
+        : (uiSessionTitle(session, t) || t('ui.manage.untitled'))
+      const canShowBody = detail !== null && detail !== undefined
+      return h('div', {
+        className: 'su-ui-modal-backdrop',
+        onMouseDown: (event) => {
+          if (event !== undefined && event.target === event.currentTarget && typeof props.onClose === 'function') props.onClose()
+        }
+      },
+        h('div', {
+          className: 'su-ui-modal',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-labelledby': 'su-ui-manage-title',
+          'data-su-manage-dialog': sessionId
+        },
+          h('div', { className: 'su-ui-manage-head' },
+            h('div', { className: 'su-ui-manage-heading' },
+              h('span', { className: 'su-ui-session-avatar', 'aria-hidden': true, 'data-running': isRunning ? 'true' : 'false', 'data-archived': archived ? 'true' : 'false' }, h(UiIconChat)),
+              h('div', { className: 'su-ui-manage-titles' },
+                h('h2', { id: 'su-ui-manage-title', className: 'su-ui-manage-title' }, t('ui.manage.titleFor', { title })),
+                h('span', { className: 'su-ui-session-id', title: sessionId }, sessionId))),
+            h('div', { className: 'su-ui-manage-head-actions' },
+              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: loading || busy !== '', onClick: () => setReload((value) => value + 1) }, t('ui.manage.refresh')),
+              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-icon-btn', 'aria-label': t('ui.manage.close'), title: t('ui.manage.close'), onClick: () => { if (typeof props.onClose === 'function') props.onClose() } }, '×'))),
+          error !== '' ? h('div', { className: 'su-ui-notice', 'data-tone': 'error', role: 'alert' }, error) : null,
+          notice !== null ? h('div', { className: 'su-ui-notice', 'data-tone': notice.tone, role: notice.tone === 'error' ? 'alert' : 'status' }, notice.text) : null,
+          !canShowBody && loading
+            ? h('div', { className: 'su-ui-muted su-ui-loading', role: 'status' }, t('ui.manage.loading'))
+            : !canShowBody
+              ? h('div', { className: 'su-ui-manage-body' },
+                  h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', onClick: () => setReload((value) => value + 1) }, t('ui.manage.retry')))
+              : h('div', { className: 'su-ui-manage-body' },
+                  h('div', { className: 'su-ui-manage-tabs', role: 'tablist', 'aria-label': t('ui.manage.title') },
+                    tabButton('overview', t('ui.manage.tab.overview')),
+                    tabButton('runtime', t('ui.manage.tab.runtime')),
+                    tabButton('config', t('ui.manage.tab.config')),
+                    tabButton('organize', t('ui.manage.tab.organize'))),
+                  h('div', { role: 'tabpanel', id: 'su-ui-manage-panel-overview', 'aria-labelledby': 'su-ui-manage-tab-overview', hidden: tab !== 'overview' }, tab === 'overview' ? renderOverview() : null),
+                  h('div', { role: 'tabpanel', id: 'su-ui-manage-panel-runtime', 'aria-labelledby': 'su-ui-manage-tab-runtime', hidden: tab !== 'runtime' }, tab === 'runtime' ? renderRuntime() : null),
+                  h('div', { role: 'tabpanel', id: 'su-ui-manage-panel-config', 'aria-labelledby': 'su-ui-manage-tab-config', hidden: tab !== 'config' }, tab === 'config' ? renderConfig() : null),
+                  h('div', { role: 'tabpanel', id: 'su-ui-manage-panel-organize', 'aria-labelledby': 'su-ui-manage-tab-organize', hidden: tab !== 'organize' }, tab === 'organize' ? renderOrganize() : null))))
+    }
+
     function SessionRow(props) {
       const t = typeof props.t === 'function' ? props.t : fallbackTranslate
       const session = props.session ?? {}
@@ -4137,6 +5261,7 @@ window.__ModuleLoader__.load({
             busy,
             items: [
               { label: t('ui.sessions.open'), disabled: archived, onSelect: open },
+              typeof props.onManage === 'function' ? { label: t('ui.sessions.manage'), onSelect: props.onManage } : null,
               !archived && canPin ? { label: pinned ? t('ui.sessions.unpin') : t('ui.sessions.pin'), onSelect: () => { void togglePin() } } : null,
               !archived && canMark && typeof actions.markSession === 'function' ? { label: unread ? t('ui.sessions.markRead') : t('ui.sessions.markUnread'), onSelect: () => { void toggleRead() } } : null,
               canRename && typeof actions.renameSession === 'function' ? { label: t('ui.sessions.rename'), onSelect: beginRename } : null,
@@ -4184,6 +5309,7 @@ window.__ModuleLoader__.load({
       const [includeSubagents, setIncludeSubagents] = React.useState(false)
       const [visibleCount, setVisibleCount] = React.useState(UI_SESSION_PAGE)
       const [notice, setNotice] = React.useState(null)
+      const [manageId, setManageId] = React.useState('')
       const notify = (tone, text) => setNotice({ tone, text })
 
       React.useEffect(() => {
@@ -4310,7 +5436,8 @@ window.__ModuleLoader__.load({
                         pinned: pinnedRank.has(id),
                         status,
                         useSessionAccess: props.useSessionAccess,
-                        onNotice: notify
+                        onNotice: notify,
+                        onManage: typeof actions.sessionDetail === 'function' ? () => setManageId(id) : undefined
                       }))
                   }),
                   remaining > 0
@@ -4320,8 +5447,16 @@ window.__ModuleLoader__.load({
                           className: 'su-ui-btn su-ui-btn-sm',
                           onClick: () => setVisibleCount((current) => current + UI_SESSION_PAGE)
                         }, t('ui.sessions.showMore', { count: Math.min(UI_SESSION_PAGE, remaining) })))
-                    : null))
-      )
+                    : null)),
+        manageId === '' ? null : h(SessionManageDialog, {
+          t,
+          sessionId: manageId,
+          session: rows.find((row) => String(row.id ?? row.sessionId ?? '') === manageId) ?? { id: manageId },
+          actions,
+          workspaces: workspaceItems,
+          onClose: () => setManageId(''),
+          onNotice: notify
+        }))
     }
 
     /** Root of the Session Utils global panel, opened from its sidebar icon. */
@@ -4502,7 +5637,8 @@ window.__ModuleLoader__.load({
               ui.openSession(sessionId)
               return true
             },
-            (url, body) => apiPost(url, body)
+            (url, body) => apiPost(url, body),
+            (url) => apiGet(url)
           )
           /** Resolve an optional Client UI bridge at call time. */
           const bridge = (method) => {
@@ -4511,6 +5647,12 @@ window.__ModuleLoader__.load({
             return (...args) => ui[method](...args)
           }
           Object.assign(actions, {
+            refreshSessions() {
+              const sessions = ctx.get('sessions')
+              return sessions !== undefined && typeof sessions.refresh === 'function'
+                ? Promise.resolve(sessions.refresh())
+                : Promise.resolve()
+            },
             newSessionInWorkspace(workspaceId) {
               const start = bridge('startSession')
               if (start === undefined) return false
@@ -4641,7 +5783,11 @@ window.__ModuleLoader__.load({
         USAGE_ZH,
         USAGE_EN,
         UiSelect,
-        RowMenu
+        RowMenu,
+        SessionManageDialog,
+        UI_SESSION_DETAIL_URL,
+        UI_SESSION_MODELS_URL,
+        UI_SESSION_ACTION_URL
       }
     })
     Object.defineProperty(plugin, '__sessionUtilsToolviewTest', {

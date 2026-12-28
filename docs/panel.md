@@ -11,6 +11,7 @@
 - **新建会话**：调用 `ctx.uiWorkspace.startSession(workspaceId)` 打开该工作区的空白会话，与侧栏新建按钮同一条路径；需要该工作区上的 `session/create`。
 - **重命名**：行内编辑，非空白；允许与其他工作区同名（DSH 0.4）。Enter 保存、Escape 取消；空白标题留在行内报错，不发请求。
 - **拖动排序与菜单**：每行左侧有点阵拖拽手柄，按住手柄拖到另一行可在其上半区（之前）或下半区（之后）插入，通过 `ctx.workspaces.insertBefore(id, beforeId)` 持久化工作区顺序；拖到原位置不调用接口。右侧三点按钮展开主题化菜单，包含 **新建会话 / 重命名 / 上移 / 下移 / 删除**（首尾方向禁用）。菜单与下拉均支持点击外部或 Escape 关闭，拖拽时显示前后插入线与拖动行降低透明度。
+- **归档全部会话**：右侧菜单还提供「归档全部会话」；行内确认后调用 `ctx.workspaces.archiveAllSessions(workspaceId)`，只归档该工作区中未归档的会话，遇到活动工作会整体拒绝并显示原因。
 - **删除**：先显示行内确认，明确只注销工作区、目录与会话日志均保留；确认后调用 `ctx.workspaces.delete(workspaceId)`。删除后属于原工作区的会话变为未分组。
 - 权限：创建表单由 `useRemoteAccess('workspace/create')` 门控；行内新建会话、重命名、排序、删除分别由 `useWorkspaceAccess(id, 'session/create' | 'workspace/rename' | 'workspace/insertBefore' | 'workspace/delete')` 门控。
 - 所有写操作走 DSH 官方 Workspace Controller，因此侧栏、其他窗口和本面板会同步更新；失败时显示 Host 返回的可读消息，不吞异常。
@@ -28,6 +29,15 @@
   - **归档 / 取消归档**：`ctx.uiWorkspace.archiveSession / unarchiveSession`。归档活跃会话时 Host 抛出 `workspace/session-active`，行内显示警告并提供 **停止并归档** 与 **取消**；确认后再次调用 `archiveSession(id, { stopActivity: true })`，与官方管理器的两步确认语义一致。
 - 权限动作：`session/rename`、`workspace/pinSession` / `workspace/unpinSession`、`workspace/archiveSession` / `workspace/unarchiveSession`、`sessionStatus/mark` 分别由 `useSessionAccess(id, action)` 门控；被拒绝的按钮不渲染。打开可见会话不额外要求写权限。
 - 状态徽章：运行中、未读、未读 · 失败、已置顶、已归档。失败徽章仅在未读完成 turn 失败时出现（宿主阅读状态的能力边界见 `ui-session-status` 文档）。
+
+## 会话管理弹窗
+
+会话行右侧三点菜单在存在详情接口时多出 **管理…**，打开居中的主题化弹窗（`role="dialog"`，支持点击遮罩、关闭按钮与 Esc 关闭；窄屏自动铺满）。弹窗顶部显示会话标题与 ID，可刷新；标签页切换时保持表单状态，数据来自 `GET /session-utils/api/session/detail`，操作统一发到 `POST /session-utils/api/session/action`，四个分区如下：
+
+- **概览**：工作区、目录、Agent 预设、当前模型与推理强度、权限、来源 / 父会话 / 创建与更新时间 / 等待交互 / 活动定时任务；事件、回合、用户与助手消息、工具调用与结果、字符数统计；主会话 + 全部后代的 Token 用量（总量、输入/输出/缓存读/缓存写、会话数、截断提示）；直接子代理列表（运行中/归档徽章，可打开子代理）；最近 6 条事件摘要。
+- **运行**：当前运行状态、队列与等待数量、待处理输入类型；**取消当前回合**（保留队列）、**停止并清空队列**（行内二次确认）、**继续任务**、**接受当前结果**、**结束全部等待**；阻塞等待列表；待处理队列逐项显示位置与文本，支持 **引导当前回合 / 编辑 / 移除**，空闲且队列非空时可 **恢复队列**。会话未加载时继续/接受按钮禁用并说明原因；归档会话不能继续。
+- **配置**：从模型目录（Provider / 模型 / 推理强度）选择并应用，支持「跟随模型默认」清除显式覆盖；模型目录按需加载并短暂缓存。会话权限可切换 `read-only` / `workspace-write` / `danger-full-access`；升级到完全权限必须再点一次行内确认。权限变更写入 `sandbox/mode` 事件。
+- **整理**：所属工作区显示与 **移动到该工作区 / 移出工作区**（只改工作区归属，不迁移目录，目录不同的旧 Host 迁移请用 `session_move` 工具）；工作区手动顺序的 **移到最前 / 上移 / 下移 / 移到底部**；**分叉会话**（显示副本 ID 与打开按钮）、**导出为 zip**（默认写到所属工作区目录下的 `session-<id>.zip`）；**压缩上下文** 仅在设置启用 `session_compact` 且 Host 挂载压缩服务时可用；**永久删除会话** 仅在设置启用 `session_remove` 且持久化后端支持删除时出现，必须二次确认，成功后面板刷新并关闭弹窗。两个高危工具默认关闭时只显示说明文字，不提供按钮。
 
 ## 搜索会话
 
@@ -56,6 +66,20 @@
 - 鉴权：先 `GET /session-utils/api/token`（浏览器准入）取页面令牌；POST 必须带 `x-dsh-session-utils`，且 Origin 须为同源/桌面页或省略。禁止来源返回 403。
 - 请求 JSON：`pattern`（必填非空正则）、可选 `mode`（8 种枚举之一，默认 `session_log`）、`workspace_id`、`case_sensitive`、`include_archived`、`include_subagents`、`limit`、`max_sessions`、`max_scan`、`concurrency`。
 - 响应：与 `session_search` 结果相同（`ok`、`total`、`returned`、`truncated`、`sessions` 等）；空 pattern、非法 mode/JSON、非法正则、未知工作区返回 400 与可读 `error`。该接口不注册给模型，只是 UI 的只读传输层。
+
+### Host UI 接口：会话管理详情 / 模型目录 / 操作
+
+三个接口都需要浏览器准入与 Origin 检查（令牌来自 `GET /session-utils/api/token`，请求头带 `x-dsh-session-utils`）；缺令牌或错误令牌返回 403，错误方法 405。它们是用户手动操作面板的传输层，不注册给模型，也不弹出 Agent 工具审批。
+
+- `GET /session-utils/api/session/detail?session_id=<id>`：返回会话标题、工作区与目录、归档/置顶/运行/加载/未读/失败状态、来源/父会话/preset、统计、事件类型计数、最近事件摘要、模型状态（provider/model/currentEffort/source/defaultEffort/supported）、权限模式、队列（available/queue/pendingInput）、活动等待、直接子代理、Token 用量（总量与范围）、工作区手动顺序、活动定时任务及能力开关（`fork`、`compactEnabled`、`compactionMounted`、`removeEnabled`、`removeSupported`、`exportEnabled`）。缺 `session_id` 400；未知会话 404。读取不会激活冷会话 Agent：模型选择、权限与预设来自 Session 投影，事件/统计来自日志或 live store。
+- `GET /session-utils/api/session/models`：返回 `providers` 与 `models`（provider、providerName、model、name、description），每个模型附带 `reasoningSupported`、`defaultEffort` 与 `efforts`（id/name/description）；按 Provider 目录短暂缓存，单个 Provider 目录读取失败只省略该 Provider 的模型。
+- `POST /session-utils/api/session/action`：JSON `{ sessionId, action, ... }`。`action` 支持：
+  - `cancel`：`sessionController.cancel`（保留队列）；`stop`：`agent.cancel({ kind: 'user' })` 并等待空闲（最多 30 秒，丢弃排队工作）；`continue` / `acquiesce`：向已加载会话投递继续/接受消息（未加载 409，归档拒绝）。
+  - `jump_wait`：结束该会话全部阻塞等待，返回取消数量与等待列表；`queue_update`：`queueAction` 为 `edit`（`itemId` + 非空 `text`）/ `remove` / `steer` / `resume`，对应 `updateQueue` / `resumeQueue`。
+  - `move`（`workspaceId`）：仅修改 DSH 0.4 工作区记账归属，失败会回滚旧归属；目录不同且非 environment 的旧 Host 返回 409 并指向 `session_move` 工具。`ungroup`：从所属工作区 detach；`reorder`（`direction`：`up`/`down`/`top`/`bottom`）：调整工作区内手动顺序，原位返回 `changed:false`。
+  - `access`（`permission`）：校验枚举后向 live Session 或恢复的 Agent 追加 `sandbox/mode`，同权限返回 `changed:false`；`model`（`provider`/`model`/`reasoning_effort`，`null` 清除显式覆盖）：与 `session_model` 同一套模型目录校验与选择计划，校验目录可用性、写入后回读确认；无变化返回 `changed:false`。
+  - `fork`：调用 `sessionController.fork` 创建副本；`export`：把 header + 事件写成 `session-<id>.zip`（可传 `path`/`overwrite`），默认位于所属工作区目录；`compact`：仅当 `session_compact` 已在设置启用且 Host 挂载 `compaction.compactNow` 时执行（运行中拒绝，409）；`remove`：仅当 `session_remove` 已启用、Host 暴露 `deleteSession` 且持久化后端支持删除时执行。
+  - 预期校验失败返回 400/404/409 与可读 `error`，成功返回 200 与对应结果；每次操作只作用于显式 `sessionId`。
 
 ### Host UI 接口：`GET /session-utils/api/usage`
 

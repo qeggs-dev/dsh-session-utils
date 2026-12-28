@@ -451,6 +451,11 @@ function harness(options = {}) {
       async resolveCallConfig(config) {
         state.calls.push({ kind: 'resolveCallConfig', config })
         return config
+      },
+      async listModels(provider) {
+        state.calls.push({ kind: 'listModels', provider })
+        if (typeof options.listModels === 'function') return options.listModels(provider)
+        return (options.models ?? []).filter((model) => model.provider === provider)
       }
     },
     agentDefaultModel: {
@@ -5685,4 +5690,416 @@ test('toggling the archived group registers and unregisters session_compact and 
   assert.equal(h.tools.get('session_compact'), undefined, 'disabling unregisters it again')
   assert.equal(local.capabilities.includes('compact'), false)
   assert.equal(typeof local.provider.compact, 'function', 'the provider method stays available for a later enable')
+})
+
+
+// ── management panel Host API ─────────────────────────────────────────────
+
+/** Normalize values across the VM-like host fixtures. */
+const plain = (value) => JSON.parse(JSON.stringify(value))
+
+/** Auth headers accepted by token-protected panel routes. */
+async function panelAuth(h) {
+  const token = JSON.parse((await callApi(h, '/session-utils/api/token')).payload).token
+  return { 'x-dsh-session-utils': token, 'content-type': 'application/json', origin: 'dsh-app://app' }
+}
+
+/** POST one JSON body to a panel route and parse its JSON payload. */
+async function panelPost(h, path, headers, body) {
+  const response = await callApi(h, path, { method: 'POST', headers, body: JSON.stringify(body) })
+  return { status: response.status, body: response.payload === '' ? {} : JSON.parse(response.payload) }
+}
+
+test('session management panel detail route reports stats, model, access, queue, waits, subagents and capabilities', async () => {
+  let waits = [{ sessionId: 'session-source', kind: 'sleep', id: 'wait-1', requestedMs: 5000, elapsedMs: 120 }]
+  const h = harness({
+    webServer: true,
+    subagentRows: [{
+      kind: 'child', id: 'session-child', parentId: 'session-source',
+      path: 'agent-1', name: 'agent-1', label: 'worker', mode: 'continuable', activity: 'idle', depth: 1
+    }]
+  })
+  h.state.services.waitControl = { active: () => waits, cancel: () => 1 }
+  h.addSession('session-child', {
+    meta: { origin: 'subagent', parentSession: 'session-source' },
+    summary: { parentSessionId: 'session-source', running: true, updatedAt: 2000 }
+  })
+  h.state.summaries.get('session-source').running = true
+  h.state.projectionsValue = {
+    kind: 'sequenced',
+    values: {
+      modelSelection: {
+        lastUsed: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'high' },
+        next: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'high' }
+      },
+      permissions: { currentValue: 'workspace-write' },
+      agentPreset: 'cordis'
+    }
+  }
+  h.state.passiveState = {
+    cursor: 9,
+    active: true,
+    running: true,
+    queue: [
+      { id: 'q-1', placement: 'queued', content: [{ type: 'text', text: 'next input' }] },
+      { id: 'q-2', placement: 'steering', content: [{ type: 'text', text: 'steer input' }] }
+    ],
+    pendingInput: ['queued', 'steering']
+  }
+  const headers = await panelAuth(h)
+  const path = '/session-utils/api/session/detail'
+  const url = path + '?session_id=session-source'
+  const response = await callApi(h, path, { url, headers })
+  assert.equal(response.status, 200)
+  const detail = JSON.parse(response.payload)
+  assert.equal(detail.ok, true)
+  assert.equal(detail.sessionId, 'session-source')
+  assert.equal(detail.title, 'session-source title')
+  assert.equal(detail.workspaceId, 'ws-demo')
+  assert.equal(detail.workspace, 'Demo')
+  assert.equal(detail.running, true)
+  assert.equal(detail.archived, false)
+  assert.equal(detail.pinned, false)
+  assert.equal(detail.agentPreset, 'cordis')
+  assert.equal(detail.stats.events, 5)
+  assert.equal(detail.stats.turns, 1)
+  assert.equal(detail.stats.userMessages, 1)
+  assert.equal(detail.stats.assistantMessages, 1)
+  assert.equal(detail.stats.toolCalls, 0)
+  assert.equal(detail.stats.textChars, 7)
+  assert.equal(detail.model.available, true)
+  assert.equal(detail.model.provider, 'deepseek-official')
+  assert.equal(detail.model.model, 'deepseek-flash')
+  assert.equal(detail.model.currentEffort, 'high')
+  assert.equal(detail.model.source, 'selected')
+  assert.equal(detail.model.supported.length, 5)
+  assert.equal(detail.access.mode, 'workspace-write')
+  assert.deepEqual(detail.access.modes, ['read-only', 'workspace-write', 'danger-full-access'])
+  assert.equal(detail.queue.available, true)
+  assert.equal(detail.queue.queue.length, 2)
+  assert.equal(detail.queue.queue[0].id, 'q-1')
+  assert.equal(detail.queue.queue[0].content[0].text, 'next input')
+  assert.deepEqual(detail.queue.pendingInput, ['queued', 'steering'])
+  assert.equal(detail.queue.running, true)
+  assert.equal(detail.waits.length, 1)
+  assert.equal(detail.waits[0].kind, 'sleep')
+  assert.equal(detail.waits[0].id, 'wait-1')
+  assert.equal(detail.subagents.length, 1)
+  assert.equal(detail.subagents[0].sessionId, 'session-child')
+  assert.equal(detail.subagents[0].path, 'agent-1')
+  assert.equal(detail.subagents[0].running, true)
+  assert.equal(detail.usage.scope.sessions, 2)
+  assert.equal(detail.usage.totals.totalTokens, 0)
+  assert.deepEqual(detail.order, ['session-source', SELF_ID])
+  assert.equal(detail.orderIndex, 0)
+  assert.equal(detail.orderTotal, 2)
+  assert.equal(detail.recentSteps.length, 5)
+  assert.equal(detail.recentSteps[0].type, 'session/title', 'recent steps are newest first')
+  assert.equal(detail.capabilities.fork, true)
+  assert.equal(detail.capabilities.compactEnabled, false)
+  assert.equal(detail.capabilities.compactionMounted, true)
+  assert.equal(detail.capabilities.removeEnabled, false)
+  assert.equal(detail.capabilities.removeSupported, true)
+  assert.equal(detail.capabilities.exportEnabled, true)
+
+  // Capabilities track the archived group and removal tool state.
+  const enabled = await harnessWithDeleteTools({
+    waitControl: { active: () => [], cancel: () => 0 },
+    subagentRows: []
+  })
+  await enableTools(enabled, ['session_compact'])
+  const enabledHeaders = await panelAuth(enabled)
+  const enabledDetail = JSON.parse((await callApi(enabled, path, { url, headers: enabledHeaders })).payload)
+  assert.equal(enabledDetail.capabilities.compactEnabled, true)
+  assert.equal(enabledDetail.capabilities.removeEnabled, true)
+  const missingCompaction = harness({ webServer: true, compaction: false })
+  await enableTools(missingCompaction, ['session_compact'])
+  const missingDetail = JSON.parse((await callApi(missingCompaction, path, { url, headers: await panelAuth(missingCompaction) })).payload)
+  assert.equal(missingDetail.capabilities.compactEnabled, true)
+  assert.equal(missingDetail.capabilities.compactionMounted, false)
+
+  // Authorization, method and parameter guards.
+  assert.equal((await callApi(h, path, { url })).status, 403)
+  assert.equal((await callApi(h, path, { method: 'POST', url })).status, 405)
+  const missing = await callApi(h, path, { url: path, headers })
+  assert.equal(missing.status, 400)
+  assert.match(missing.payload, /session_id is required/)
+  const unknown = await callApi(h, path, { url: path + '?session_id=session-missing', headers })
+  assert.equal(unknown.status, 404)
+  assert.match(unknown.payload, /not found/i)
+})
+
+test('session management panel models route lists providers and models with a short cache', async () => {
+  const h = harness({
+    webServer: true,
+    models: [
+      { provider: 'deepseek-official', id: 'deepseek-flash', name: 'DeepSeek Flash' },
+      { provider: 'deepseek-official', id: 'deepseek-pro', name: 'DeepSeek Pro', description: 'Harder tasks' },
+      { provider: 'other-provider', id: 'other-model', name: 'Other Model' }
+    ]
+  })
+  const headers = await panelAuth(h)
+  const path = '/session-utils/api/session/models'
+  const response = await callApi(h, path, { headers })
+  assert.equal(response.status, 200)
+  const catalog = JSON.parse(response.payload)
+  assert.equal(catalog.ok, true)
+  assert.deepEqual(catalog.providers.map((entry) => entry.id), ['deepseek-official', 'other-provider'])
+  assert.equal(catalog.models.length, 3)
+  assert.equal(catalog.models[0].provider, 'deepseek-official')
+  assert.equal(catalog.models[0].providerName, 'deepseek-official')
+  assert.equal(catalog.models[0].name, 'DeepSeek Flash')
+  assert.equal(catalog.models[1].description, 'Harder tasks')
+  assert.equal(stateListModels(h), 2)
+  await callApi(h, path, { headers })
+  assert.equal(stateListModels(h), 2, 'the second read is served by the short cache')
+  assert.equal((await callApi(h, path)).status, 403)
+  assert.equal((await callApi(h, path, { method: 'POST', headers })).status, 405)
+})
+
+/** Count listModels calls on one harness. */
+function stateListModels(h) {
+  return h.state.calls.filter((call) => call.kind === 'listModels').length
+}
+
+test('session management action route guards input and performs runtime controls and queue updates', async () => {
+  let waits = [{ sessionId: 'session-source', kind: 'sleep', id: 'wait-1' }]
+  const cancelCalls = []
+  const h = harness({ webServer: true })
+  h.state.services.waitControl = {
+    active: () => waits,
+    cancel: (selector, reason) => { cancelCalls.push({ selector, reason }); waits = []; return 1 }
+  }
+  const headers = await panelAuth(h)
+  const path = '/session-utils/api/session/action'
+
+  // cancel (keeps the queue) delegates to sessionController.cancel.
+  h.state.agents.set('session-source', h.agentFor('session-source', 'running'))
+  let out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'cancel' })
+  assert.equal(out.status, 200)
+  assert.equal(out.body.cancelled, true)
+  assert.equal(out.body.accepted, true)
+  assert.equal(out.body.running, true)
+  assert.deepEqual(plain(h.state.calls.find((call) => call.kind === 'cancel').request), { sessionId: 'session-source' })
+  h.setAgentStatus('session-source', 'idle')
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'cancel' })
+  assert.equal(out.body.cancelled, false)
+  assert.equal(out.body.accepted, false)
+
+  // stop clears queued work through agent.cancel({ kind: 'user' }) and waits for idle.
+  h.state.agents.set('session-source', h.agentFor('session-source', 'running'))
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'stop' })
+  assert.equal(out.status, 200)
+  assert.equal(out.body.stopped, true)
+  assert.equal(out.body.running, false)
+  assert.equal(out.body.cancelled, true)
+  const stopped = h.state.calls.find((call) => call.kind === 'agentCancel' && call.id === 'session-source')
+  assert.deepEqual(plain(stopped.cause), { kind: 'user' })
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'stop' })
+  assert.equal(out.body.stopped, false)
+
+  // continue / acquiesce deliver the fixed plugin messages to a loaded Agent.
+  h.state.agents.set('session-source', h.agentFor('session-source', 'idle'))
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'continue' })
+  assert.equal(out.status, 200)
+  assert.equal(out.body.mode, 'continue')
+  assert.match(out.body.messageId, /^[0-9a-f-]+$/)
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'acquiesce' })
+  assert.equal(out.body.mode, 'acquiesce')
+  assert.equal(h.state.delivered.length, 2)
+  assert.match(h.state.delivered[0].message.content[0].text, /<continue_task mode="continue">/)
+  assert.match(h.state.delivered[1].message.content[0].text, /<continue_task mode="acquiesce">/)
+  h.state.archived.add('session-source')
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'continue' })
+  assert.equal(out.status, 400)
+  assert.match(out.body.error, /archived/)
+  h.state.archived.delete('session-source')
+  h.state.agents.delete('session-source')
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'continue' })
+  assert.equal(out.status, 409)
+  assert.match(out.body.error, /not loaded/)
+  h.state.agents.set('session-source', h.agentFor('session-source', 'idle'))
+
+  // queue edit / remove / steer / resume map to sessionController queue calls.
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'queue_update', queueAction: 'edit', itemId: 'q-1', text: 'edited text' })
+  assert.equal(out.status, 200)
+  assert.equal(out.body.accepted, true)
+  let update = h.state.calls.filter((call) => call.kind === 'updateQueue').at(-1).request
+  assert.deepEqual(plain(update), { sessionId: 'session-source', itemId: 'q-1', action: { kind: 'edit', content: [{ type: 'text', text: 'edited text' }] } })
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'queue_update', queueAction: 'remove', itemId: 'q-2' })
+  assert.equal(out.status, 200)
+  update = h.state.calls.filter((call) => call.kind === 'updateQueue').at(-1).request
+  assert.deepEqual(plain(update), { sessionId: 'session-source', itemId: 'q-2', action: { kind: 'remove' } })
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'queue_update', queueAction: 'steer', itemId: 'q-3' })
+  update = h.state.calls.filter((call) => call.kind === 'updateQueue').at(-1).request
+  assert.deepEqual(plain(update), { sessionId: 'session-source', itemId: 'q-3', action: { kind: 'steer' } })
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'queue_update', queueAction: 'resume' })
+  assert.equal(out.status, 200)
+  assert.deepEqual(plain(h.state.calls.find((call) => call.kind === 'resumeQueue').request), { sessionId: 'session-source' })
+  assert.equal((await panelPost(h, path, headers, { sessionId: 'session-source', action: 'queue_update', queueAction: 'remove' })).status, 400)
+  assert.equal((await panelPost(h, path, headers, { sessionId: 'session-source', action: 'queue_update', queueAction: 'edit', itemId: 'q-1', text: '   ' })).status, 400)
+  assert.equal((await panelPost(h, path, headers, { sessionId: 'session-source', action: 'queue_update', queueAction: 'nope' })).status, 400)
+
+  // jump_wait ends active blocking waits and reports them.
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'jump_wait' })
+  assert.equal(out.status, 200)
+  assert.equal(out.body.cancelled, true)
+  assert.equal(out.body.cancelledCount, 1)
+  assert.equal(out.body.waits[0].kind, 'sleep')
+  assert.equal(cancelCalls.length, 1)
+  assert.deepEqual(plain(cancelCalls[0].selector), { sessionId: 'session-source' })
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'jump_wait' })
+  assert.equal(out.body.cancelled, false)
+  assert.equal(out.body.cancelledCount, 0)
+  assert.equal(cancelCalls.length, 1)
+
+  // Unknown actions, invalid bodies and missing sessions are rejected.
+  assert.equal((await panelPost(h, path, headers, { sessionId: 'session-source', action: 'unknown' })).status, 400)
+  const bad = await panelPost(h, path, headers, { sessionId: 'session-source' })
+  assert.equal(bad.status, 400)
+  assert.match(bad.body.error, /action is required/)
+  assert.equal((await panelPost(h, path, headers, { sessionId: 'session-missing', action: 'cancel' })).status, 404)
+  const invalid = await callApi(h, path, { method: 'POST', headers, body: '{' })
+  assert.equal(invalid.status, 400)
+  assert.equal((await callApi(h, path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 403)
+})
+
+test('session management action route changes model, access, workspace membership and manual order', async () => {
+  const h = harness({ webServer: true })
+  const headers = await panelAuth(h)
+  const path = '/session-utils/api/session/action'
+
+  // model: validate, plan, select and verify the target Agent's selection.
+  h.state.modelSelections.set('session-source', { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' })
+  let out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'model', reasoning_effort: 'max' })
+  assert.equal(out.status, 200)
+  assert.equal(out.body.changed, true)
+  assert.equal(out.body.currentEffort, 'max')
+  assert.equal(out.body.previousEffort, 'low')
+  assert.deepEqual(plain(h.state.modelSelections.get('session-source')), { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'max' })
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'model', reasoning_effort: 'max' })
+  assert.equal(out.body.changed, false, 'same effective effort is a no-op')
+  const beforeInvalid = h.state.calls.filter((call) => call.kind === 'modelSelect').length
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'model', reasoning_effort: 'ultra' })
+  assert.equal(out.status, 400)
+  assert.match(out.body.error, /unsupported reasoning effort/)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'modelSelect').length, beforeInvalid)
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'model', provider: 'other-provider', model: 'other-model', reasoning_effort: null })
+  assert.equal(out.status, 200)
+  assert.equal(out.body.changed, true)
+  assert.deepEqual(plain(h.state.modelSelections.get('session-source')), { provider: 'other-provider', model: 'other-model' })
+  assert.equal((await panelPost(h, path, headers, { sessionId: 'session-source', action: 'model' })).status, 400)
+
+  // access: append sandbox/mode to the live Session and avoid same-mode writes.
+  const appendCalls = []
+  h.state.live.set('session-source', {
+    id: 'session-source',
+    append(type, data) { appendCalls.push({ type, data }) }
+  })
+  h.state.projectionsValue = { kind: 'sequenced', values: { permissions: { currentValue: 'workspace-write' } } }
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'access', permission: 'read-only' })
+  assert.equal(out.status, 200)
+  assert.equal(out.body.changed, true)
+  assert.equal(out.body.previousMode, 'workspace-write')
+  assert.deepEqual(plain(appendCalls), [{ type: 'sandbox/mode', data: { mode: 'read-only' } }])
+  h.state.projectionsValue = { kind: 'sequenced', values: { permissions: { currentValue: 'read-only' } } }
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'access', permission: 'read-only' })
+  assert.equal(out.body.changed, false)
+  assert.equal(appendCalls.length, 1)
+  assert.equal((await panelPost(h, path, headers, { sessionId: 'session-source', action: 'access', permission: 'root' })).status, 400)
+
+  // move: membership only on the 0.4 environment shape, with rollback on attach failure.
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'move', workspaceId: 'ws-other' })
+  assert.equal(out.status, 200)
+  assert.equal(out.body.changed, true)
+  assert.equal(out.body.workspaceId, 'ws-other')
+  assert.equal(h.workspaces.find((workspace) => workspace.id === 'ws-other').sessionIds.includes('session-source'), true)
+  assert.equal(h.workspaces.find((workspace) => workspace.id === 'ws-demo').sessionIds.includes('session-source'), false)
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'move', workspaceId: 'ws-other' })
+  assert.equal(out.body.unchanged, true)
+  assert.equal((await panelPost(h, path, headers, { sessionId: 'session-source', action: 'move' })).status, 400)
+  assert.equal((await panelPost(h, path, headers, { sessionId: 'session-source', action: 'move', workspaceId: 'ws-missing' })).status, 404)
+
+  // ungroup detaches membership; repeating it is a no-op.
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'ungroup' })
+  assert.equal(out.status, 200)
+  assert.equal(out.body.changed, true)
+  assert.equal(h.workspaces.some((workspace) => workspace.sessionIds.includes('session-source')), false)
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'ungroup' })
+  assert.equal(out.body.changed, false)
+  assert.equal(out.body.alreadyUngrouped, true)
+
+  // reorder manipulates the workspace manual order without touching data.
+  await h.workspaces.find((workspace) => workspace.id === 'ws-demo').attachSession('session-source')
+  h.addSession('session-third')
+  h.workspaces.find((workspace) => workspace.id === 'ws-demo').sessionIds.push('session-third')
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'reorder', direction: 'down' })
+  assert.equal(out.status, 200)
+  assert.equal(out.body.changed, true)
+  assert.deepEqual(plain(out.body.order), [SELF_ID, 'session-source', 'session-third'])
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'reorder', direction: 'bottom' })
+  assert.equal(out.body.changed, true)
+  assert.deepEqual(plain(out.body.order), [SELF_ID, 'session-third', 'session-source'])
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'reorder', direction: 'down' })
+  assert.equal(out.body.changed, false)
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'reorder', direction: 'top' })
+  assert.equal(out.body.changed, true)
+  assert.deepEqual(plain(out.body.order), ['session-source', SELF_ID, 'session-third'])
+  assert.equal((await panelPost(h, path, headers, { sessionId: 'session-source', action: 'reorder', direction: 'sideways' })).status, 400)
+
+  // fork creates a new Session through the controller.
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'fork' })
+  assert.equal(out.status, 200)
+  assert.equal(out.body.newSessionId, 'session-forked')
+  assert.deepEqual(plain(h.state.calls.find((call) => call.kind === 'fork').request), { sessionId: 'session-source' })
+})
+
+test('session management action route supports export, gated compaction and gated permanent removal', async () => {
+  const h = await harnessWithCompact({ compactNow: async (agent) => ({ compactionId: 'cmp-1', shadowedSeqs: [1, 2], shadowedTokenCount: 9, shadowedRange: { startSeq: 1, endSeq: 2 } }) })
+  const headers = await panelAuth(h)
+  const path = '/session-utils/api/session/action'
+  h.addSession('session-export')
+  h.workspaces.find((workspace) => workspace.id === 'ws-demo').sessionIds.push('session-export')
+
+  // export writes the zip into the owning workspace directory by default.
+  let out = await panelPost(h, path, headers, { sessionId: 'session-export', action: 'export' })
+  assert.equal(out.status, 200)
+  const exported = join(CALLER_CWD, 'session-session-export.zip')
+  assert.equal(out.body.path, exported)
+  assert.equal(existsSync(exported), true)
+  assert.equal(out.body.events, 5)
+  assert.equal(out.body.bytes > 0, true)
+  out = await panelPost(h, path, headers, { sessionId: 'session-export', action: 'export' })
+  assert.equal(out.status, 409)
+  assert.match(out.body.error, /already exists/)
+  rmSync(exported, { force: true })
+
+  // compact is available only because the archived tool was explicitly enabled.
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'compact' })
+  assert.equal(out.status, 200)
+  assert.equal(out.body.compacted, true)
+  assert.equal(out.body.compactionId, 'cmp-1')
+  assert.equal(out.body.shadowedCount, 2)
+  const disabled = harness({ webServer: true })
+  const disabledHeaders = await panelAuth(disabled)
+  out = await panelPost(disabled, path, disabledHeaders, { sessionId: 'session-source', action: 'compact' })
+  assert.equal(out.status, 409)
+  assert.match(out.body.error, /session_compact is disabled/)
+  const unmounted = await harnessWithCompact({ compaction: false })
+  out = await panelPost(unmounted, path, await panelAuth(unmounted), { sessionId: 'session-source', action: 'compact' })
+  assert.equal(out.status, 409)
+  assert.match(out.body.error, /compaction service is not mounted/i)
+
+  // permanent removal is refused until session_remove is explicitly enabled.
+  out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'remove' })
+  assert.equal(out.status, 409)
+  assert.match(out.body.error, /session_remove is disabled/)
+  const deleting = await harnessWithDeleteTools({ deleteSession: (id) => [id, 'session-child'] })
+  deleting.addSession('session-child')
+  out = await panelPost(deleting, path, await panelAuth(deleting), { sessionId: 'session-source', action: 'remove' })
+  assert.equal(out.status, 200)
+  assert.deepEqual(out.body.deletedSessionIds, ['session-source', 'session-child'])
+  const noDelete = await harnessWithDeleteTools({ withoutDeleteSession: true })
+  out = await panelPost(noDelete, path, await panelAuth(noDelete), { sessionId: 'session-source', action: 'remove' })
+  assert.equal(out.status, 409)
 })

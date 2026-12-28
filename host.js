@@ -10322,6 +10322,877 @@ export function apply(ctx, config = {}) {
       }).catch((error) => sendSettingsJson(response, 500, { error: messageOf(error) }))
     })
 
+    // ── Management panel: Session detail, model directory and actions ────────
+
+    const PANEL_ACCESS_MODES = Object.freeze(['read-only', 'workspace-write', 'danger-full-access'])
+    const PANEL_MODEL_CACHE_MS = 30000
+    let panelModelCatalogCache
+
+    /** Read one query-string parameter from a Host request URL. */
+    function panelQuery(request, name) {
+      try {
+        return new URL(request.url ?? '/', 'http://localhost').searchParams.get(name) ?? ''
+      } catch {
+        return ''
+      }
+    }
+
+    /** Validate one session id from the management panel. */
+    function panelSessionId(raw) {
+      const id = typeof raw === 'string' ? raw.trim() : ''
+      if (id.length === 0) throw new Error('session_id is required')
+      if (id.length > 200 || /[\u0000-\u001f\u007f]/u.test(id)) throw new Error('session_id contains invalid characters')
+      return id
+    }
+
+    /** Build an action error carrying the HTTP status the route should answer. */
+    function panelError(message, httpStatus = 400) {
+      const error = new Error(message)
+      error.httpStatus = httpStatus
+      return error
+    }
+
+    /** Resolve one target Session; a missing id becomes 404. */
+    async function panelResolveTarget(sessionId, signal) {
+      try {
+        return await inspectOrSummary(sessionId, signal)
+      } catch (error) {
+        throw panelError(messageOf(error), 404)
+      }
+    }
+
+    /** Read one Session's projection values without loading an Agent. */
+    async function panelProjections(sessionId, signal) {
+      try {
+        const value = await ctx.sessionController.projections({ sessionId }, signal)
+        return value !== null && typeof value === 'object' && value.values !== null && typeof value.values === 'object' ? value.values : {}
+      } catch {
+        return {}
+      }
+    }
+
+    /** Effective permission mode from the projection, log, or Host default. */
+    function panelAccessFrom(found, values) {
+      const projected = values?.permissions
+      if (projected !== null && typeof projected === 'object' && typeof projected.currentValue === 'string' && PANEL_ACCESS_MODES.includes(projected.currentValue)) {
+        return projected.currentValue
+      }
+      const events = Array.isArray(found?.inspection?.events) ? found.inspection.events : []
+      let mode
+      for (const event of events) {
+        if (event?.type === 'sandbox/mode' && typeof event.data?.mode === 'string') mode = event.data.mode
+      }
+      if (typeof mode === 'string') return mode
+      return ctx.sandboxPolicy?.defaultMode ?? 'workspace-write'
+    }
+
+    /** Fold the Session's recorded model selection into readable state. */
+    async function panelModelState(targetId, values) {
+      let selection
+      const projected = values?.modelSelection
+      if (projected !== null && typeof projected === 'object') {
+        if (typeof projected.provider === 'string' && typeof projected.model === 'string') {
+          selection = copyModelSelection(projected)
+        } else {
+          const candidate = projected.next ?? projected.lastUsed
+          if (candidate !== null && candidate !== undefined && typeof candidate.provider === 'string' && typeof candidate.model === 'string') {
+            selection = copyModelSelection(candidate)
+          }
+        }
+      }
+      if (selection === undefined) {
+        const live = ctx.sessions.get(targetId)
+        if (live !== undefined) {
+          try { selection = copyModelSelection(callerSelection(live)) } catch { selection = undefined }
+        }
+      }
+      if (selection === undefined) {
+        try { selection = copyModelSelection(ctx.agentDefaultModel.currentSelection()) } catch { selection = undefined }
+      }
+      if (selection === undefined) return { available: false, reason: 'No model selection is recorded for this Session.' }
+      const llm = ctx.llm
+      if (llm === undefined || llm === null || typeof llm.resolveModelInfo !== 'function') {
+        return { available: false, provider: selection.provider, model: selection.model, reason: 'The LLM registry is unavailable.' }
+      }
+      try {
+        const info = await llm.resolveModelInfo(selection.provider, selection.model)
+        const state = effortState(selection, info)
+        return {
+          available: true,
+          ...state,
+          previousProvider: selection.provider,
+          previousModel: selection.model,
+          previousEffort: state.currentEffort,
+          changed: false
+        }
+      } catch (error) {
+        return { available: false, provider: selection.provider, model: selection.model, reason: messageOf(error) }
+      }
+    }
+
+    /** Read the passive queue and pending-input kinds of one Session. */
+    async function panelQueueState(targetId, signal) {
+      if (typeof ctx.sessionController?.state !== 'function') {
+        return { available: false, queue: [], pendingInput: [], active: false, running: false, cursor: 0 }
+      }
+      try {
+        const state = await ctx.sessionController.state({ sessionId: targetId }, signal)
+        const queue = normalizeSessionQueue(state?.queue)
+        return {
+          available: queue !== null,
+          queue: queue ?? [],
+          pendingInput: normalizePendingInputs(state?.pendingInput),
+          active: state?.active === true,
+          running: state?.running === true,
+          cursor: typeof state?.cursor === 'number' && Number.isFinite(state.cursor) ? state.cursor : 0
+        }
+      } catch (error) {
+        return { available: false, queue: [], pendingInput: [], active: false, running: false, cursor: 0, error: messageOf(error) }
+      }
+    }
+
+    /** Active blocking waits of one Session from the optional wait services. */
+    function panelWaitsState(targetId) {
+      const collect = (list) => (Array.isArray(list) ? list : [])
+        .filter((entry) => entry !== null && typeof entry === 'object' && entry.sessionId === targetId)
+        .map((entry) => ({
+          kind: typeof entry.kind === 'string' ? entry.kind : 'wait',
+          id: String(entry.id ?? ''),
+          ...(typeof entry.jobId === 'string' ? { jobId: entry.jobId } : {}),
+          ...(typeof entry.requestedMs === 'number' ? { requestedMs: entry.requestedMs } : {}),
+          ...(typeof entry.elapsedMs === 'number' ? { elapsedMs: entry.elapsedMs } : {})
+        }))
+      let rows = []
+      try {
+        const control = ctx.get('waitControl')
+        if (control !== undefined && typeof control.active === 'function') rows = collect(control.active())
+      } catch {
+        rows = []
+      }
+      if (rows.length === 0) {
+        try { rows = collect(waitHub.active()) } catch { rows = [] }
+      }
+      return rows
+    }
+
+    /** Read the direct subagent children of one Session for the detail panel. */
+    async function panelSubagents(targetId, signal) {
+      const listed = await ctx.sessionController.list({}, signal).catch(() => ({ items: [] }))
+      const items = Array.isArray(listed?.items) ? listed.items : []
+      const archived = archivedSet()
+      const rowsById = new Map()
+      const subagentsService = ctx.get('subagents')
+      if (subagentsService !== undefined && typeof subagentsService.listDescendants === 'function') {
+        try {
+          const rows = await subagentsService.listDescendants(targetId, signal)
+          for (const row of Array.isArray(rows) ? rows : []) {
+            if (row !== null && typeof row === 'object' && row.parentId === targetId && row.kind === 'child') rowsById.set(row.id, row)
+          }
+        } catch {
+          // Readable identities are best-effort; summaries still render.
+        }
+      }
+      const children = items
+        .filter((summary) => summary !== null && typeof summary === 'object' && summary.parentSessionId === targetId)
+        .sort((left, right) => (Number(right.updatedAt) || 0) - (Number(left.updatedAt) || 0))
+        .slice(0, 60)
+      return Promise.all(children.map(async (summary) => {
+        const title = await titleOfSummary(summary, signal)
+        const row = rowsById.get(summary.sessionId)
+        return {
+          sessionId: summary.sessionId,
+          ...(title === undefined ? {} : { title }),
+          ...(typeof row?.path === 'string' ? { path: row.path } : {}),
+          ...(typeof row?.name === 'string' ? { name: row.name } : {}),
+          ...(typeof row?.label === 'string' ? { label: row.label } : {}),
+          ...(typeof row?.mode === 'string' ? { mode: row.mode } : {}),
+          ...(typeof row?.activity === 'string' ? { activity: row.activity } : {}),
+          running: summary.running === true,
+          live: ctx.sessions.get(summary.sessionId) !== undefined || ctx.agents.get(summary.sessionId) !== undefined,
+          ...(archived.has(summary.sessionId) ? { archived: true } : {}),
+          ...(typeof summary.updatedAt === 'number' ? { updatedAt: new Date(summary.updatedAt).toISOString() } : {})
+        }
+      }))
+    }
+
+    /** Build the complete read-only payload for the session management dialog. */
+    async function panelSessionDetail(sessionId, signal) {
+      const found = await panelResolveTarget(sessionId, signal)
+      const header = found.inspection?.meta ?? {}
+      const events = Array.isArray(found.inspection?.events) ? found.inspection.events : []
+      const owner = ownerOf(sessionId)
+      const order = owner !== undefined && Array.isArray(owner.sessionIds) ? owner.sessionIds.map(String) : []
+      const [statusMap, schedulesBySession, projections, queue, subagents, listed, usage] = await Promise.all([
+        readSessionStatusMap(),
+        readSchedulesBySession(),
+        panelProjections(sessionId, signal),
+        panelQueueState(sessionId, signal),
+        panelSubagents(sessionId, signal),
+        ctx.sessionController.list({}, signal).catch(() => ({ items: [] })),
+        collectSessionUsageTree(sessionId, signal, {
+          forceSubagent: (header.origin ?? found.summary?.origin) === 'subagent',
+          titles: false
+        }).catch(() => null)
+      ])
+      const summary = (Array.isArray(listed?.items) ? listed.items : []).find((item) => item?.sessionId === sessionId) ?? found.summary
+      const model = await panelModelState(sessionId, projections)
+      const flags = readingFlags(statusMap.get(sessionId))
+      const pendingInteraction = pendingInteractionFor(sessionId)
+      const title = titleFromEvents(events) ?? (summary === undefined ? undefined : await titleOfSummary(summary, signal))
+      const parentSessionId = typeof header.parentSession === 'string'
+        ? header.parentSession
+        : (typeof summary?.parentSessionId === 'string' ? summary.parentSessionId : undefined)
+      const origin = typeof header.origin === 'string' ? header.origin : (typeof summary?.origin === 'string' ? summary.origin : undefined)
+      const agentPreset = typeof projections.agentPreset === 'string' ? projections.agentPreset : (typeof header.agentPreset === 'string' ? header.agentPreset : undefined)
+      const eventTypes = {}
+      let assistantMessages = 0
+      let userMessages = 0
+      let toolCalls = 0
+      let toolResults = 0
+      let turns = 0
+      let textChars = 0
+      let firstSeq
+      let lastSeq
+      let firstTime
+      let lastTime
+      for (const event of events) {
+        if (event === null || typeof event !== 'object') continue
+        const type = typeof event.type === 'string' ? event.type : 'unknown'
+        eventTypes[type] = (eventTypes[type] ?? 0) + 1
+        if (typeof event.seq === 'number') {
+          if (firstSeq === undefined) firstSeq = event.seq
+          lastSeq = event.seq
+        }
+        if (typeof event.time === 'number') {
+          if (firstTime === undefined) firstTime = event.time
+          lastTime = event.time
+        }
+        if (type === 'assistant/message') {
+          assistantMessages += 1
+          textChars += textOf(event.data?.message?.content).length
+        } else if (type === 'user/message') {
+          userMessages += 1
+          textChars += textOf(event.data?.content).length
+        } else if (type === 'tool/call') {
+          toolCalls += 1
+        } else if (type === 'tool/result') {
+          toolResults += 1
+        } else if (type === 'turn/end') {
+          turns += 1
+        }
+      }
+      const recentSteps = events.slice(-6).map((event) => ({
+        ...(typeof event?.seq === 'number' ? { seq: event.seq } : {}),
+        type: typeof event?.type === 'string' ? event.type : 'unknown',
+        ...(typeof event?.time === 'number' ? { time: event.time } : {}),
+        summary: summarizeStepEvent(event)
+      }))
+      const recentStepsOrdered = recentSteps.reverse()
+      const persistenceCapabilities = typeof ctx.sessionPersistence?.capabilities === 'function'
+        ? ctx.sessionPersistence.capabilities()
+        : undefined
+      const removeSupported = typeof ctx.workspaceRegistry?.deleteSession === 'function' && persistenceCapabilities?.delete !== false
+      const compaction = ctx.get('compaction')
+      return {
+        ok: true,
+        sessionId,
+        ...(title === undefined ? {} : { title }),
+        ...(owner === undefined ? {} : { workspaceId: String(owner.id), workspace: workspaceName(owner), workspacePath: workspaceDir(owner) }),
+        ...(typeof header.cwd === 'string' ? { cwd: header.cwd } : (typeof summary?.cwd === 'string' ? { cwd: summary.cwd } : {})),
+        archived: archivedSet().has(sessionId),
+        pinned: pinnedIds().includes(sessionId),
+        running: statusOf(sessionId) === 'running' || summary?.running === true,
+        live: ctx.sessions.get(sessionId) !== undefined || ctx.agents.get(sessionId) !== undefined,
+        blank: summary?.blank === true,
+        unread: flags.unread,
+        failed: flags.failed,
+        ...(pendingInteraction === undefined ? {} : { pendingInteraction }),
+        ...(origin === undefined ? {} : { origin }),
+        ...(parentSessionId === undefined ? {} : { parentSessionId }),
+        ...(agentPreset === undefined ? {} : { agentPreset }),
+        ...(typeof summary?.createdAt === 'number'
+          ? { createdAt: new Date(summary.createdAt).toISOString() }
+          : (typeof header.createdAt === 'number' ? { createdAt: new Date(header.createdAt).toISOString() } : {})),
+        ...(typeof summary?.updatedAt === 'number' ? { updatedAt: new Date(summary.updatedAt).toISOString() } : {}),
+        stats: {
+          events: events.length,
+          ...(firstSeq === undefined ? {} : { firstSeq }),
+          ...(lastSeq === undefined ? {} : { lastSeq }),
+          ...(firstTime === undefined ? {} : { firstTime }),
+          ...(lastTime === undefined ? {} : { lastTime }),
+          turns,
+          assistantMessages,
+          userMessages,
+          toolCalls,
+          toolResults,
+          textChars
+        },
+        eventTypes,
+        recentSteps: recentStepsOrdered,
+        model,
+        access: { mode: panelAccessFrom(found, projections), modes: PANEL_ACCESS_MODES },
+        queue,
+        waits: panelWaitsState(sessionId),
+        subagents,
+        usage: usage === null ? null : { totals: usage.totals, scope: usage.scope },
+        schedules: activeScheduleSummaries(schedulesBySession.get(sessionId) ?? [], sessionId),
+        order,
+        orderIndex: order.indexOf(sessionId),
+        orderTotal: order.length,
+        capabilities: {
+          fork: typeof ctx.sessionController?.fork === 'function',
+          compactEnabled: !disabledTools.has('session_compact'),
+          compactionMounted: compaction !== undefined && typeof compaction.compactNow === 'function',
+          removeEnabled: !disabledTools.has('session_remove'),
+          removeSupported,
+          exportEnabled: true
+        }
+      }
+    }
+
+    /** Provider/model directory for the model picker, cached briefly. */
+    async function panelModelCatalog() {
+      const now = Date.now()
+      if (panelModelCatalogCache !== undefined && now - panelModelCatalogCache.at < PANEL_MODEL_CACHE_MS) {
+        return panelModelCatalogCache.value
+      }
+      const llm = ctx.llm
+      if (llm === undefined || llm === null || typeof llm.listProviders !== 'function') {
+        return { providers: [], models: [] }
+      }
+      const providers = (Array.isArray(llm.listProviders()) ? llm.listProviders() : []).map((entry) => ({
+        id: String(entry?.id ?? ''),
+        name: typeof entry?.name === 'string' && entry.name.length > 0 ? entry.name : String(entry?.id ?? '')
+      })).filter((entry) => entry.id.length > 0)
+      const models = []
+      if (typeof llm.listModels === 'function') {
+        await Promise.all(providers.map(async (provider) => {
+          try {
+            const listed = await llm.listModels(provider.id)
+            for (const model of Array.isArray(listed) ? listed : []) {
+              if (model === null || typeof model !== 'object' || typeof model.id !== 'string' || model.id.length === 0) continue
+              models.push({
+                provider: provider.id,
+                providerName: provider.name,
+                model: model.id,
+                name: typeof model.name === 'string' && model.name.length > 0 ? model.name : model.id,
+                ...(typeof model.description === 'string' && model.description.length > 0 ? { description: model.description } : {})
+              })
+            }
+          } catch {
+            // A provider whose directory is unreachable contributes no rows.
+          }
+        }))
+      }
+      const enriched = await Promise.all(models.map(async (model) => {
+        try {
+          const info = await llm.resolveModelInfo(model.provider, model.model)
+          const state = effortState({ provider: model.provider, model: model.model }, info)
+          return {
+            ...model,
+            reasoningSupported: state.reasoningSupported,
+            defaultEffort: state.defaultEffort,
+            efforts: state.supported.map((effort) => ({
+              id: effort.id,
+              name: effort.name,
+              ...(effort.description === undefined ? {} : { description: effort.description })
+            }))
+          }
+        } catch {
+          return { ...model, reasoningSupported: false, defaultEffort: null, efforts: [] }
+        }
+      }))
+      const value = { providers, models: enriched }
+      panelModelCatalogCache = { at: now, value }
+      return value
+    }
+
+    /** Execute one management-panel action on one addressed Session. */
+    async function panelSessionAction(body, signal) {
+      const sessionId = panelSessionId(body?.sessionId)
+      const action = typeof body?.action === 'string' ? body.action.trim() : ''
+      if (action.length === 0) throw panelError('action is required')
+      const found = await panelResolveTarget(sessionId, signal)
+      const header = found.inspection?.meta ?? found.summary ?? {}
+      const headerEvents = Array.isArray(found.inspection?.events) ? found.inspection.events : []
+      const compactDisabledMessage = 'session_compact is disabled in Session Utils settings. Enable it in Settings -> Session Utils -> Tool list before using it from the panel.'
+      const removeDisabledMessage = 'session_remove is disabled in Session Utils settings. Enable it in Settings -> Session Utils -> Tool list before using it from the panel.'
+      if (action === 'cancel') {
+        if (statusOf(sessionId) !== 'running') {
+          return { action, sessionId, cancelled: false, accepted: false, running: false }
+        }
+        let accepted = false
+        try {
+          const value = await ctx.sessionController.cancel({ sessionId })
+          accepted = value?.accepted === true
+        } catch (error) {
+          throw panelError('Cancelling session ' + sessionId + ' failed: ' + messageOf(error), 500)
+        }
+        return { action, sessionId, cancelled: accepted, accepted, running: statusOf(sessionId) === 'running' }
+      }
+      if (action === 'stop') {
+        if (statusOf(sessionId) !== 'running') return { action, sessionId, stopped: false, running: false }
+        const agent = ctx.agents.get(sessionId)
+        if (agent === undefined) return { action, sessionId, stopped: false, running: false }
+        try {
+          agent.cancel({ kind: 'user' })
+        } catch (error) {
+          throw panelError('Stopping session ' + sessionId + ' failed: ' + messageOf(error), 500)
+        }
+        let settled = { matched: false, waitedMs: 0 }
+        try {
+          settled = await waitUntilIdle(sessionId, Math.min(general.waitTimeoutMs, 30000), signal)
+        } catch {
+          settled = { matched: statusOf(sessionId) !== 'running', waitedMs: 0 }
+        }
+        return { action, sessionId, stopped: settled.matched, running: !settled.matched, cancelled: true, waitedMs: settled.waitedMs }
+      }
+      if (action === 'continue' || action === 'acquiesce') {
+        if (archivedSet().has(sessionId)) throw panelError('Session ' + sessionId + ' is archived; unarchive it before continuing.')
+        const agent = ctx.agents.get(sessionId)
+        if (agent === undefined) throw panelError('Session ' + sessionId + ' is not loaded, so the plugin message cannot be delivered; open it first.', 409)
+        const messageId = randomUUID()
+        try {
+          agent.followup({
+            id: messageId,
+            role: 'user',
+            content: [{ type: 'text', text: action === 'continue' ? CONTINUE_MESSAGE : ACQUIESCE_MESSAGE }],
+            source: { kind: 'cordis-host-runner' }
+          })
+        } catch (error) {
+          throw panelError('Delivering the ' + action + ' message to ' + sessionId + ' failed: ' + messageOf(error), 500)
+        }
+        return { action, sessionId, mode: action, messageId }
+      }
+      if (action === 'jump_wait') {
+        const control = ctx.get('waitControl')
+        if (control === undefined || typeof control.cancel !== 'function') {
+          throw panelError('No waitControl service is mounted, so there is nothing to end.', 409)
+        }
+        const before = (typeof control.active === 'function' ? control.active() : [])
+          .filter((entry) => entry !== null && typeof entry === 'object' && entry.sessionId === sessionId)
+        if (before.length === 0) return { action, sessionId, cancelled: false, cancelledCount: 0, waits: [] }
+        let outcome
+        try {
+          outcome = control.cancel({ sessionId }, 'ended from the management panel')
+        } catch (error) {
+          throw panelError('Ending waits of ' + sessionId + ' failed: ' + messageOf(error), 500)
+        }
+        const cancelledCount = typeof outcome === 'number' ? outcome : (outcome?.cancelledCount ?? 0)
+        return {
+          action,
+          sessionId,
+          cancelled: cancelledCount > 0,
+          cancelledCount,
+          waits: before.map((entry) => ({
+            kind: typeof entry.kind === 'string' ? entry.kind : 'wait',
+            id: String(entry.id ?? ''),
+            ...(typeof entry.jobId === 'string' ? { jobId: entry.jobId } : {}),
+            ...(typeof entry.requestedMs === 'number' ? { requestedMs: entry.requestedMs } : {}),
+            ...(typeof entry.elapsedMs === 'number' ? { elapsedMs: entry.elapsedMs } : {})
+          }))
+        }
+      }
+      if (action === 'queue_update') {
+        const queueAction = typeof body?.queueAction === 'string' ? body.queueAction.trim() : ''
+        if (!['edit', 'remove', 'steer', 'resume'].includes(queueAction)) {
+          throw panelError('queueAction must be one of edit, remove, steer, resume')
+        }
+        const itemId = typeof body?.itemId === 'string' ? body.itemId.trim() : ''
+        if (queueAction !== 'resume' && itemId.length === 0) throw panelError('itemId is required for queueAction=' + queueAction)
+        const text = typeof body?.text === 'string' ? body.text : ''
+        if (queueAction === 'edit' && text.trim().length === 0) throw panelError('text must not be empty for queueAction=edit')
+        if (queueAction === 'resume') {
+          if (typeof ctx.sessionController?.resumeQueue !== 'function') {
+            throw panelError('This DSH Host does not support resuming a queued Session (sessionController.resumeQueue is unavailable).', 409)
+          }
+          try { await ctx.sessionController.resumeQueue({ sessionId }) } catch (error) { throw panelError('Resuming the queue of ' + sessionId + ' failed: ' + messageOf(error), 500) }
+          return { action, sessionId, queueAction, accepted: true }
+        }
+        if (typeof ctx.sessionController?.updateQueue !== 'function') {
+          throw panelError('This DSH Host does not support editing a Session queue (sessionController.updateQueue is unavailable).', 409)
+        }
+        const queueChange = queueAction === 'edit'
+          ? { kind: 'edit', content: [{ type: 'text', text }] }
+          : { kind: queueAction }
+        let result
+        try {
+          result = await ctx.sessionController.updateQueue({ sessionId, itemId, action: queueChange })
+        } catch (error) {
+          throw panelError('Updating the queue of ' + sessionId + ' failed: ' + messageOf(error), 500)
+        }
+        return {
+          action,
+          sessionId,
+          queueAction,
+          itemId,
+          accepted: result === null || result === undefined || result.accepted !== false
+        }
+      }
+      if (action === 'move') {
+        const workspaceId = typeof body?.workspaceId === 'string' ? body.workspaceId.trim() : ''
+        if (workspaceId.length === 0) throw panelError('workspaceId is required')
+        if (archivedSet().has(sessionId)) throw panelError('Session ' + sessionId + ' is archived; unarchive it before moving.')
+        if (header.origin === 'subagent') throw panelError('Subagent Sessions are hidden from the workspace list and cannot be moved.')
+        const target = ctx.workspaceRegistry.list().find((workspace) => String(workspace?.id) === workspaceId)
+        if (target === undefined) throw panelError('Workspace ' + workspaceId + ' was not found.', 404)
+        const owner = ownerOf(sessionId)
+        if (owner !== undefined && String(owner.id) === String(target.id)) {
+          return { action, sessionId, moved: false, changed: false, unchanged: true, workspaceId: String(target.id), workspace: workspaceName(target) }
+        }
+        const targetDirectory = workspaceDir(target)
+        const membershipOnly = workspaceUsesEnvironment(ctx.workspaceRegistry, target) ||
+          (typeof header.cwd === 'string' && typeof targetDirectory === 'string' && normalizeDir(header.cwd) === normalizeDir(targetDirectory))
+        if (!membershipOnly) {
+          throw panelError('Moving a Session into a workspace with a different directory is only available through the session_move tool; this panel changes workspace membership for Sessions in the same directory.', 409)
+        }
+        if (typeof target.attachSession !== 'function') {
+          throw panelError('This DSH Host does not support moving Sessions into a workspace (Workspace.attachSession is unavailable).', 409)
+        }
+        if (owner !== undefined && typeof owner.detachSession === 'function') {
+          try { await owner.detachSession(sessionId) } catch (error) { throw panelError('Moving session ' + sessionId + ' failed: ' + messageOf(error), 500) }
+        }
+        try {
+          await target.attachSession(sessionId)
+        } catch (error) {
+          if (owner !== undefined && typeof owner.attachSession === 'function') {
+            try { await owner.attachSession(sessionId) } catch { /* keep the original attach error */ }
+          }
+          throw panelError('Moving session ' + sessionId + ' failed: ' + messageOf(error), 500)
+        }
+        return { action, sessionId, moved: true, changed: true, workspaceId: String(target.id), workspace: workspaceName(target) }
+      }
+      if (action === 'ungroup') {
+        if (header.origin === 'subagent') throw panelError('Subagent Sessions are hidden from the workspace list and cannot be ungrouped.')
+        const owner = ownerOf(sessionId)
+        if (owner === undefined) return { action, sessionId, changed: false, alreadyUngrouped: true }
+        if (typeof owner.detachSession !== 'function') {
+          throw panelError('This DSH Host does not support detaching Sessions from a workspace (Workspace.detachSession is unavailable).', 409)
+        }
+        try { await owner.detachSession(sessionId) } catch (error) { throw panelError('Ungrouping session ' + sessionId + ' failed: ' + messageOf(error), 500) }
+        return { action, sessionId, changed: true, workspaceId: String(owner.id), previousWorkspace: workspaceName(owner) }
+      }
+      if (action === 'reorder') {
+        const direction = typeof body?.direction === 'string' ? body.direction.trim() : ''
+        if (!['up', 'down', 'top', 'bottom'].includes(direction)) throw panelError('direction must be one of up, down, top, bottom')
+        if (header.origin === 'subagent') throw panelError('Subagent Sessions are hidden from the workspace list and cannot be reordered.')
+        const owner = ownerOf(sessionId)
+        if (owner === undefined) throw panelError('Session ' + sessionId + ' is not accounted by any workspace; move it into a workspace first.')
+        if (typeof owner.insertSessionBefore !== 'function') {
+          throw panelError('This DSH Host does not support reordering Sessions within a workspace (Workspace.insertSessionBefore is unavailable).', 409)
+        }
+        const order = Array.isArray(owner.sessionIds) ? owner.sessionIds.map(String) : []
+        const current = order.indexOf(sessionId)
+        if (current < 0) throw panelError('Session ' + sessionId + ' is not in the workspace order.')
+        let beforeId
+        if (direction === 'up') {
+          if (current <= 0) return { action, sessionId, direction, changed: false, workspaceId: String(owner.id), workspace: workspaceName(owner), order, orderIndex: current, orderTotal: order.length }
+          beforeId = order[current - 1]
+        } else if (direction === 'down') {
+          if (current >= order.length - 1) return { action, sessionId, direction, changed: false, workspaceId: String(owner.id), workspace: workspaceName(owner), order, orderIndex: current, orderTotal: order.length }
+          beforeId = current + 2 < order.length ? order[current + 2] : undefined
+        } else if (direction === 'top') {
+          if (current <= 0) return { action, sessionId, direction, changed: false, workspaceId: String(owner.id), workspace: workspaceName(owner), order, orderIndex: current, orderTotal: order.length }
+          beforeId = order[0]
+        } else {
+          if (current >= order.length - 1) return { action, sessionId, direction, changed: false, workspaceId: String(owner.id), workspace: workspaceName(owner), order, orderIndex: current, orderTotal: order.length }
+          beforeId = undefined
+        }
+        try {
+          await owner.insertSessionBefore(sessionId, beforeId)
+        } catch (error) {
+          throw panelError('Reordering session ' + sessionId + ' failed: ' + messageOf(error), 500)
+        }
+        const nextOrder = Array.isArray(owner.sessionIds) ? owner.sessionIds.map(String) : order
+        return {
+          action,
+          sessionId,
+          direction,
+          changed: true,
+          workspaceId: String(owner.id),
+          workspace: workspaceName(owner),
+          ...(beforeId === undefined ? {} : { beforeSessionId: beforeId }),
+          order: nextOrder,
+          orderIndex: nextOrder.indexOf(sessionId),
+          orderTotal: nextOrder.length
+        }
+      }
+      if (action === 'access') {
+        const mode = typeof body?.permission === 'string' ? body.permission.trim() : ''
+        if (!PANEL_ACCESS_MODES.includes(mode)) throw panelError('permission must be one of read-only, workspace-write, danger-full-access')
+        const projections = await panelProjections(sessionId, signal)
+        const previousMode = panelAccessFrom(found, projections)
+        if (previousMode === mode) return { action, sessionId, previousMode, mode, changed: false }
+        const live = ctx.sessions.get(sessionId)
+        if (live !== undefined && typeof live.append === 'function') {
+          live.append('sandbox/mode', { mode })
+        } else {
+          let resolved
+          try {
+            resolved = await ctx.sessionController.resolveAgent(sessionId)
+          } catch (error) {
+            throw panelError('Session ' + sessionId + ' could not be loaded to change its access: ' + messageOf(error), 409)
+          }
+          if (resolved === undefined || resolved === null || 'error' in resolved || resolved.agent === undefined || typeof resolved.agent.session?.append !== 'function') {
+            throw panelError('Session ' + sessionId + ' could not be loaded to change its access: ' + (resolved?.error?.message ?? 'its Agent could not be resumed'), 409)
+          }
+          resolved.agent.session.append('sandbox/mode', { mode })
+        }
+        return { action, sessionId, previousMode, mode, changed: true }
+      }
+      if (action === 'model') {
+        const request = normalizeModelRequest({
+          ...(body?.provider === undefined ? {} : { provider: body.provider }),
+          ...(body?.model === undefined ? {} : { model: body.model }),
+          ...(body?.reasoning_effort === undefined ? {} : { reasoning_effort: body.reasoning_effort })
+        })
+        if (request.mode !== 'set') throw panelError('provider, model, or reasoning_effort is required')
+        let agent = ctx.agents.get(sessionId)
+        if (agent === undefined || agent === null || typeof agent.model?.current !== 'function' || typeof agent.model?.select !== 'function') {
+          let resolved
+          try {
+            resolved = await ctx.sessionController.resolveAgent(sessionId)
+          } catch (error) {
+            throw panelError('Session ' + sessionId + ' could not be loaded to change its model settings: ' + messageOf(error), 409)
+          }
+          if (resolved === undefined || resolved === null || 'error' in resolved || resolved.agent === undefined) {
+            throw panelError('Session ' + sessionId + ' could not be loaded to change its model settings: ' + (resolved?.error?.message ?? 'its Agent could not be resumed'), 409)
+          }
+          agent = resolved.agent
+        }
+        if (agent === undefined || agent === null || typeof agent.model?.current !== 'function' || typeof agent.model?.select !== 'function') {
+          throw panelError('Session ' + sessionId + ' exposes no model selection API.', 409)
+        }
+        const rawCurrent = agent.model.current()
+        if (rawCurrent === null || rawCurrent === undefined || typeof rawCurrent.provider !== 'string' || typeof rawCurrent.model !== 'string') {
+          throw panelError('Session ' + sessionId + ' has no model selected yet.', 409)
+        }
+        const current = copyModelSelection(rawCurrent)
+        const llm = ctx.llm
+        if (llm === undefined || llm === null || typeof llm.resolveModelInfo !== 'function') {
+          throw panelError('The LLM registry is unavailable, so model settings cannot be changed now.', 409)
+        }
+        const provider = request.provider ?? current.provider
+        const model = request.model ?? current.model
+        const routeChanged = provider !== current.provider || model !== current.model
+        if (typeof llm.isModelInCatalog === 'function') {
+          let available
+          try {
+            available = await llm.isModelInCatalog(provider, model)
+          } catch (error) {
+            throw panelError('Could not check the provider catalog for "' + provider + '/' + model + '": ' + messageOf(error), 500)
+          }
+          if (available !== true) throw panelError('Model "' + provider + '/' + model + '" is not currently available in the provider catalog.')
+        }
+        let targetInfo
+        try {
+          targetInfo = await llm.resolveModelInfo(provider, model)
+        } catch (error) {
+          throw panelError('Could not read the model catalogue entry for "' + provider + '/' + model + '": ' + messageOf(error))
+        }
+        let oldInfo
+        if (!routeChanged) {
+          oldInfo = targetInfo
+        } else {
+          try { oldInfo = await llm.resolveModelInfo(current.provider, current.model) } catch { oldInfo = undefined }
+        }
+        const previousState = oldInfo === undefined
+          ? { currentEffort: current.reasoningEffort ?? null }
+          : effortState(current, oldInfo)
+        const plan = planModelSelection(current, request, targetInfo)
+        if (!plan.changed) {
+          return {
+            action,
+            sessionId,
+            changed: false,
+            ...effortState(current, targetInfo),
+            previousProvider: current.provider,
+            previousModel: current.model,
+            previousEffort: previousState.currentEffort
+          }
+        }
+        try {
+          agent.model.select(plan.selection)
+        } catch (error) {
+          throw panelError('Setting model settings for session ' + sessionId + ' failed: ' + messageOf(error), 500)
+        }
+        const recordedRaw = agent.model.current()
+        const recorded = recordedRaw !== null && recordedRaw !== undefined && typeof recordedRaw.provider === 'string' && typeof recordedRaw.model === 'string'
+          ? copyModelSelection(recordedRaw)
+          : undefined
+        if (recorded === undefined || !sameModelSelection(recorded, plan.selection)) {
+          throw panelError('Setting model settings for session ' + sessionId + ' did not take effect.', 500)
+        }
+        return {
+          action,
+          sessionId,
+          changed: true,
+          ...effortState(recorded, targetInfo),
+          previousProvider: current.provider,
+          previousModel: current.model,
+          previousEffort: previousState.currentEffort
+        }
+      }
+      if (action === 'fork') {
+        if (archivedSet().has(sessionId)) throw panelError('Session ' + sessionId + ' is archived; unarchive it before copying.')
+        if (header.origin === 'subagent') throw panelError('Subagent Sessions cannot be forked into ordinary Sessions from this panel.')
+        let result
+        try {
+          result = await ctx.sessionController.fork({ sessionId })
+        } catch (error) {
+          throw panelError('Forking session ' + sessionId + ' failed: ' + messageOf(error), 500)
+        }
+        const created = typeof result?.sessionId === 'string' ? result.sessionId : String(result?.sessionId ?? '')
+        if (created.length === 0) throw panelError('sessionController.fork returned no session id.', 500)
+        return { action, sessionId, newSessionId: created, sourceSessionId: sessionId }
+      }
+      if (action === 'compact') {
+        if (disabledTools.has('session_compact')) throw panelError(compactDisabledMessage, 409)
+        const compaction = ctx.get('compaction')
+        if (compaction === undefined || typeof compaction.compactNow !== 'function') {
+          throw panelError('Compaction failed: The compaction service is not mounted on this Host.', 409)
+        }
+        if (header.origin === 'subagent') {
+          throw panelError('Subagent Sessions cannot be compacted from this panel.', 409)
+        }
+        if (statusOf(sessionId) === 'running') {
+          throw panelError('Session ' + sessionId + ' is running; wait until it is idle before compacting.', 409)
+        }
+        let agent = ctx.agents.get(sessionId)
+        if (agent === undefined || agent === null || agent.session === undefined || typeof agent.runMaintenance !== 'function') {
+          let resolved
+          try {
+            resolved = await ctx.sessionController.resolveAgent(sessionId)
+          } catch (error) {
+            throw panelError('Session ' + sessionId + ' could not be loaded for compaction: ' + messageOf(error), 409)
+          }
+          if (resolved === undefined || resolved === null || 'error' in resolved || resolved.agent === undefined) {
+            throw panelError('Session ' + sessionId + ' could not be loaded for compaction: ' + (resolved?.error?.message ?? 'its Agent could not be resumed'), 409)
+          }
+          agent = resolved.agent
+        }
+        let rawResult
+        try {
+          rawResult = await compaction.compactNow(agent, signal)
+        } catch (error) {
+          throw panelError(compactionErrorMessage(error, signal?.aborted === true), 500)
+        }
+        try {
+          return { action, sessionId, ...summarizeCompaction(sessionId, rawResult) }
+        } catch (error) {
+          throw panelError(compactionErrorMessage(error, false), 500)
+        }
+      }
+      if (action === 'remove') {
+        if (disabledTools.has('session_remove')) throw panelError(removeDisabledMessage, 409)
+        if (typeof ctx.workspaceRegistry?.deleteSession !== 'function') {
+          throw panelError('This DSH Host cannot permanently remove Sessions: workspaceRegistry.deleteSession is unavailable.', 409)
+        }
+        const persistenceCapabilities = typeof ctx.sessionPersistence?.capabilities === 'function'
+          ? ctx.sessionPersistence.capabilities()
+          : undefined
+        if (persistenceCapabilities?.delete === false) {
+          throw panelError('This DSH Host cannot permanently remove Sessions: the active session persistence backend does not support deletion.', 409)
+        }
+        let deleted
+        try {
+          deleted = await ctx.workspaceRegistry.deleteSession(sessionId)
+        } catch (error) {
+          const liveInThisHost = ctx.agents.get(sessionId) !== undefined || ctx.sessions.get(sessionId) !== undefined
+          const mapped = sessionRemoveErrorMessage(sessionId, error, liveInThisHost)
+          if (mapped !== undefined) throw panelError(mapped, 409)
+          throw panelError('Permanently removing session ' + sessionId + ' failed: ' + messageOf(error), 500)
+        }
+        const deletedSessionIds = Array.isArray(deleted) ? [...deleted] : [sessionId]
+        return { action, sessionId, deletedSessionIds }
+      }
+      if (action === 'export') {
+        const events = headerEvents
+        const owner = ownerOf(sessionId)
+        const baseDir = owner !== undefined ? workspaceDir(owner) : (typeof header.cwd === 'string' ? header.cwd : undefined)
+        if (typeof baseDir !== 'string' || baseDir.length === 0) {
+          throw panelError('This Session has no workspace directory to export into.', 409)
+        }
+        const requestedPath = typeof body?.path === 'string' ? body.path.trim() : ''
+        const targetPath = requestedPath.length === 0
+          ? join(baseDir, 'session-' + sessionId + '.zip')
+          : (isAbsolute(requestedPath) ? requestedPath : join(baseDir, requestedPath))
+        if (body?.overwrite !== true && existsSync(targetPath)) {
+          throw panelError('File ' + targetPath + ' already exists; pass overwrite=true to replace it.', 409)
+        }
+        const manifest = {
+          format: 'dsh-session-utils/session-export',
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          header: found.inspection?.meta ?? {},
+          title: titleFromEvents(events),
+          events
+        }
+        const archive = createZip([{ name: 'session.json', data: Buffer.from(JSON.stringify(manifest), 'utf8') }])
+        try {
+          mkdirSync(dirname(targetPath), { recursive: true })
+          writeFileSync(targetPath, archive)
+        } catch (error) {
+          throw panelError('Exporting session ' + sessionId + ' failed: ' + messageOf(error), 500)
+        }
+        return { action, sessionId, path: targetPath, bytes: archive.length, events: events.length }
+      }
+      throw panelError('Unknown action: ' + action)
+    }
+
+    route('/session-utils/api/session/detail', (request, response) => {
+      if (request.method !== 'GET') return response.writeHead(405).end()
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request) || denyToken(request, response)) return sendSettingsJson(response, 403, { error: 'forbidden' })
+      let sessionId
+      try {
+        sessionId = panelSessionId(panelQuery(request, 'session_id'))
+      } catch (error) {
+        return sendSettingsJson(response, 400, { error: messageOf(error) })
+      }
+      const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(60000) : undefined
+      panelSessionDetail(sessionId, signal).then(
+        (detail) => sendSettingsJson(response, 200, detail),
+        (error) => sendSettingsJson(response, error.httpStatus ?? 500, { error: messageOf(error) })
+      )
+    })
+
+    route('/session-utils/api/session/models', (request, response) => {
+      if (request.method !== 'GET') return response.writeHead(405).end()
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request) || denyToken(request, response)) return sendSettingsJson(response, 403, { error: 'forbidden' })
+      panelModelCatalog().then(
+        (catalog) => sendSettingsJson(response, 200, { ok: true, ...catalog }),
+        (error) => sendSettingsJson(response, 500, { error: messageOf(error) })
+      )
+    })
+
+    route('/session-utils/api/session/action', (request, response) => {
+      if (request.method !== 'POST') return response.writeHead(405).end()
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request) || denyToken(request, response)) return sendSettingsJson(response, 403, { error: 'forbidden' })
+      readSettingsBody(request).then(async (text) => {
+        let body
+        try {
+          body = JSON.parse(text)
+        } catch {
+          return sendSettingsJson(response, 400, { error: 'invalid JSON body' })
+        }
+        if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+          return sendSettingsJson(response, 400, { error: 'action request must be a JSON object' })
+        }
+        const timeoutMs = body.action === 'compact' ? 180000 : body.action === 'stop' ? 45000 : 60000
+        const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined
+        try {
+          const result = await panelSessionAction(body, signal)
+          sendSettingsJson(response, 200, { ok: true, ...result })
+        } catch (error) {
+          sendSettingsJson(response, error.httpStatus ?? 400, { error: messageOf(error) })
+        }
+      }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
+    })
+
+
     route('/session-utils/api/providers/remove', (request, response) => {
       if (request.method !== 'POST') {
         response.writeHead(405).end()

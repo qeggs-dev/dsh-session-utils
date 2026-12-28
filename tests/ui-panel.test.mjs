@@ -2051,3 +2051,509 @@ test('tool management group switches batch enable, batch approval and collapse r
   assert.equal(all(inst.tree, (node) => node.props?.['data-tool-row'] !== undefined).length, 0, 'collapse all hides every row')
   inst.unmount()
 })
+
+
+// ── session management dialog ─────────────────────────────────────────────
+
+/** Example Host detail payload for SessionManageDialog tests. */
+function sampleManageDetail(overrides = {}) {
+  return {
+    ok: true,
+    sessionId: 's-1',
+    title: 'My Session',
+    workspaceId: 'ws-a',
+    workspace: 'Alpha',
+    cwd: '/alpha',
+    archived: false,
+    pinned: false,
+    running: true,
+    live: true,
+    blank: false,
+    unread: false,
+    failed: false,
+    agentPreset: 'standard',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-02T00:00:00.000Z',
+    stats: { events: 5, turns: 1, assistantMessages: 1, userMessages: 1, toolCalls: 2, toolResults: 1, textChars: 7 },
+    eventTypes: { 'session/title': 1 },
+    recentSteps: [{ type: 'session/title', summary: 'My Session' }],
+    model: {
+      available: true,
+      provider: 'deepseek-official',
+      model: 'deepseek-flash',
+      currentEffort: 'high',
+      source: 'selected',
+      defaultEffort: 'high',
+      reasoningSupported: true,
+      supported: [
+        { id: 'low', name: 'Low', current: false },
+        { id: 'high', name: 'High', current: true },
+        { id: 'max', name: 'Max', current: false }
+      ]
+    },
+    access: { mode: 'workspace-write', modes: ['read-only', 'workspace-write', 'danger-full-access'] },
+    queue: {
+      available: true,
+      queue: [
+        { id: 'q-1', placement: 'queued', content: [{ type: 'text', text: 'next input' }] },
+        { id: 'q-2', placement: 'steering', content: [{ type: 'text', text: 'steer input' }] }
+      ],
+      pendingInput: ['queued'],
+      active: true,
+      running: true,
+      cursor: 9
+    },
+    waits: [{ kind: 'sleep', id: 'wait-1', requestedMs: 5000, elapsedMs: 120 }],
+    subagents: [{ sessionId: 's-child', title: 'Child', path: 'agent-1', running: true }],
+    usage: {
+      totals: { totalTokens: 1234, inputTokens: 1000, outputTokens: 200, cacheReadTokens: 30, cacheWriteTokens: 4 },
+      scope: { sessions: 2, readable: 2, unreadable: 0 }
+    },
+    schedules: [],
+    order: ['s-1', 's-2'],
+    orderIndex: 0,
+    orderTotal: 2,
+    capabilities: { fork: true, compactEnabled: false, compactionMounted: true, removeEnabled: false, removeSupported: true, exportEnabled: true },
+    ...overrides
+  }
+}
+
+/** Mount SessionManageDialog with a fake action layer and settle its initial detail load. */
+async function mountManageDialog(ui, reactRuntime, options = {}) {
+  const calls = []
+  const detail = options.detail ?? sampleManageDetail()
+  const actions = {
+    async sessionDetail(id) {
+      calls.push(['detail', id])
+      if (typeof options.detailFn === 'function') return options.detailFn(id)
+      return detail
+    },
+    async sessionModels() {
+      calls.push(['models'])
+      return options.models ?? { providers: [], models: [] }
+    },
+    async sessionAction(sessionId, action, payload) {
+      calls.push(['action', action, payload])
+      if (typeof options.actionResult === 'function') return options.actionResult(sessionId, action, payload)
+      return {
+        ok: true,
+        changed: true,
+        cancelled: true,
+        stopped: true,
+        compacted: true,
+        shadowedCount: 2,
+        shadowedTokenCount: 5,
+        newSessionId: 's-fork',
+        path: '/alpha/session-s-1.zip',
+        bytes: 1234,
+        events: 5,
+        mode: 'danger-full-access',
+        workspace: 'Beta'
+      }
+    },
+    async refreshSessions() { calls.push(['refresh']) },
+    openSession(id) { calls.push(['open', id]); return true }
+  }
+  const props = {
+    t: undefined,
+    sessionId: 's-1',
+    session: { id: 's-1', title: 'My Session' },
+    actions,
+    workspaces: [
+      { workspaceId: 'ws-a', title: 'Alpha', path: '/alpha' },
+      { workspaceId: 'ws-b', title: 'Beta', path: '/beta' }
+    ],
+    onClose: () => calls.push(['close']),
+    onNotice: (...args) => calls.push(['notice', ...args]),
+    ...(options.props ?? {})
+  }
+  const instance = mount(ui.SessionManageDialog, props, reactRuntime)
+  await flush()
+  await flush()
+  return { instance, tree: instance.rerender(), calls, actions }
+}
+
+/** Let one dialog action + detail reload settle, then rerender. */
+async function settleManage(instance) {
+  await flush()
+  await flush()
+  return instance.rerender()
+}
+
+/** Switch the dialog's inner tab by its label. */
+function openManageTab(instance, label) {
+  const tab = all(instance.tree, (node) => node.props?.role === 'tab' && textOf(node).trim() === label)[0]
+  assert.ok(tab, 'expected manage tab ' + label)
+  tab.props.onClick()
+  return instance.rerender()
+}
+
+test('SessionManageDialog loads details, renders the overview tabs and closes', async () => {
+  const listeners = new Map()
+  const document = {
+    addEventListener(type, listener) { listeners.set(type, listener) },
+    removeEventListener(type) { listeners.delete(type) }
+  }
+  const { ui, reactRuntime } = await loadClient({ document })
+  const { instance, tree, calls } = await mountManageDialog(ui, reactRuntime)
+  assert.deepEqual(plain(calls[0]), ['detail', 's-1'])
+  const dialog = all(tree, (node) => node.props?.role === 'dialog')[0]
+  assert.ok(dialog)
+  assert.equal(dialog.props['aria-modal'], 'true')
+  assert.equal(dialog.props['data-su-manage-dialog'], 's-1')
+  assert.match(textOf(tree), /会话管理 · My Session/)
+  assert.match(textOf(tree), /s-1/)
+  assert.deepEqual(all(tree, (node) => node.props?.role === 'tab').map((node) => textOf(node).trim()), ['概览', '运行', '配置', '整理'])
+  const overview = textOf(all(tree, (node) => node.props?.['data-su-manage-panel'] === 'overview')[0])
+  assert.match(overview, /Alpha/)
+  assert.match(overview, /standard/)
+  assert.match(overview, /deepseek-official \/ deepseek-flash/)
+  assert.match(overview, /工作区写入/)
+  assert.match(overview, /新?用户消息|用户消息/)
+  assert.match(overview, /1[,.\s]?234/)
+  assert.match(overview, /Child/)
+  assert.match(overview, /session\/title/)
+  assert.match(textOf(tree), /会话已加载|最近事件|事件/)
+  // Button close and backdrop click both call onClose; Escape is wired through document.
+  button(tree, '关闭').props.onClick()
+  assert.deepEqual(plain(calls.at(-1)), ['close'])
+  const backdrop = all(tree, (node) => typeof node.props?.className === 'string' && node.props.className.includes('su-ui-modal-backdrop'))[0]
+  backdrop.props.onMouseDown({ target: backdrop, currentTarget: backdrop })
+  assert.equal(calls.filter((call) => call[0] === 'close').length, 2)
+  assert.equal(listeners.has('keydown'), true)
+  listeners.get('keydown')({ key: 'Escape' })
+  assert.equal(calls.filter((call) => call[0] === 'close').length, 3)
+  // Opening another tab renders its content; the tab state changes without re-fetching detail.
+  openManageTab(instance, '运行')
+  assert.ok(all(instance.tree, (node) => node.props?.['data-su-manage-panel'] === 'runtime').length === 1)
+  assert.equal(calls.filter((call) => call[0] === 'detail').length, 1)
+  instance.unmount()
+  assert.equal(listeners.has('keydown'), false, 'Escape listener is removed on unmount')
+})
+
+test('SessionManageDialog runtime tab controls turns, waits and the pending queue', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const { instance, calls } = await mountManageDialog(ui, reactRuntime)
+  openManageTab(instance, '运行')
+  let tree = instance.rerender()
+  let runtime = textOf(all(tree, (node) => node.props?.['data-su-manage-panel'] === 'runtime')[0])
+  assert.match(runtime, /正在运行/)
+  assert.match(runtime, /队列 2/)
+  assert.match(runtime, /等待 1/)
+  assert.match(runtime, /next input/)
+  assert.match(runtime, /steer input/)
+  assert.match(runtime, /sleep · wait-1/)
+
+  button(tree, '取消当前回合').props.onClick()
+  tree = await settleManage(instance)
+  assert.deepEqual(plain(calls.filter((call) => call[0] === 'action').at(-1)), ['action', 'cancel', {}])
+  assert.equal(calls.some((call) => call[0] === 'refresh'), true)
+  // Stop requires the inline confirmation before posting.
+  button(tree, '停止并清空队列').props.onClick()
+  tree = instance.rerender()
+  assert.match(textOf(tree), /确认停止并清空队列/)
+  const beforeStop = calls.filter((call) => call[0] === 'action' && call[1] === 'stop').length
+  button(tree, '确认停止').props.onClick()
+  tree = await settleManage(instance)
+  assert.equal(calls.filter((call) => call[0] === 'action' && call[1] === 'stop').length, beforeStop + 1)
+
+  button(tree, '继续任务').props.onClick()
+  tree = await settleManage(instance)
+  assert.deepEqual(plain(calls.filter((call) => call[0] === 'action').at(-1)), ['action', 'continue', {}])
+  button(tree, '接受当前结果').props.onClick()
+  tree = await settleManage(instance)
+  assert.deepEqual(plain(calls.filter((call) => call[0] === 'action').at(-1)), ['action', 'acquiesce', {}])
+  button(tree, '结束全部等待').props.onClick()
+  tree = await settleManage(instance)
+  assert.deepEqual(plain(calls.filter((call) => call[0] === 'action').at(-1)), ['action', 'jump_wait', {}])
+
+  // Queue item edit opens an inline input and saves its replacement text.
+  const item = (id) => all(tree, (node) => node.props?.['data-su-queue-item'] === id)[0]
+  all(item('q-1'), (node) => node.type === 'button' && textOf(node).trim() === '编辑')[0].props.onClick()
+  tree = instance.rerender()
+  const editInput = all(tree, (node) => node.type === 'input' && node.props?.['aria-label'] === '待处理输入文本')[0]
+  assert.ok(editInput)
+  assert.equal(editInput.props.value, 'next input')
+  editInput.props.onChange({ target: { value: '   ' } })
+  tree = instance.rerender()
+  button(tree, '保存').props.onClick()
+  tree = instance.rerender()
+  assert.match(textOf(tree), /输入文本不能为空/)
+  const editInput2 = all(tree, (node) => node.type === 'input' && node.props?.['aria-label'] === '待处理输入文本')[0]
+  editInput2.props.onChange({ target: { value: 'changed text' } })
+  tree = instance.rerender()
+  button(tree, '保存').props.onClick()
+  tree = await settleManage(instance)
+  assert.deepEqual(plain(calls.filter((call) => call[0] === 'action').at(-1)), ['action', 'queue_update', { queueAction: 'edit', itemId: 'q-1', text: 'changed text' }])
+
+  // Steer, remove and resume all go through queue_update with the expected payload.
+  all(item('q-2'), (node) => node.type === 'button' && textOf(node).trim() === '引导当前回合')[0].props.onClick()
+  tree = await settleManage(instance)
+  assert.deepEqual(plain(calls.filter((call) => call[0] === 'action').at(-1)), ['action', 'queue_update', { queueAction: 'steer', itemId: 'q-2' }])
+  all(item('q-2'), (node) => node.type === 'button' && textOf(node).trim() === '移除')[0].props.onClick()
+  tree = await settleManage(instance)
+  assert.deepEqual(plain(calls.filter((call) => call[0] === 'action').at(-1)), ['action', 'queue_update', { queueAction: 'remove', itemId: 'q-2' }])
+  const resumeButtons = all(tree, (node) => node.type === 'button' && textOf(node).trim() === '恢复队列')
+  assert.equal(resumeButtons.length, 1)
+  assert.equal(resumeButtons[0].props.disabled, true, 'resume is disabled while the turn is running')
+})
+
+test('SessionManageDialog config tab updates model and permission with full-access confirmation', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const models = {
+    providers: [{ id: 'deepseek-official', name: 'DeepSeek' }, { id: 'other-provider', name: 'Other' }],
+    models: [
+      { provider: 'deepseek-official', providerName: 'DeepSeek', model: 'deepseek-flash', name: 'Flash', reasoningSupported: true, defaultEffort: 'high', efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }, { id: 'max', name: 'Max' }] },
+      { provider: 'other-provider', providerName: 'Other', model: 'other-model', name: 'Other', reasoningSupported: true, defaultEffort: 'medium', efforts: [{ id: 'low', name: 'Low' }, { id: 'medium', name: 'Medium' }] }
+    ]
+  }
+  const { instance, calls } = await mountManageDialog(ui, reactRuntime, { models })
+  openManageTab(instance, '配置')
+  await flush()
+  await flush()
+  let tree = instance.rerender()
+  assert.equal(calls.filter((call) => call[0] === 'models').length, 1)
+  assert.ok(uiSelect(tree, ui, '提供方'))
+  assert.ok(uiSelect(tree, ui, '模型'))
+  assert.ok(uiSelect(tree, ui, '推理强度'))
+  assert.ok(uiSelect(tree, ui, '权限'))
+  assert.match(textOf(tree), /当前权限：工作区写入/)
+
+  uiSelect(tree, ui, '推理强度').props.onChange('max')
+  tree = instance.rerender()
+  button(tree, '应用模型设置').props.onClick()
+  tree = await settleManage(instance)
+  assert.deepEqual(plain(calls.filter((call) => call[0] === 'action').at(-1)), ['action', 'model', { provider: 'deepseek-official', model: 'deepseek-flash', reasoning_effort: 'max' }])
+  // Effort options refresh after the detail reload; the model catalog is cached in the dialog.
+  await flush()
+  await flush()
+  tree = instance.rerender()
+  await flush()
+  await flush()
+  tree = instance.rerender()
+  assert.equal(calls.filter((call) => call[0] === 'models').length, 1)
+
+  uiSelect(tree, ui, '权限').props.onChange('danger-full-access')
+  tree = instance.rerender()
+  button(tree, '应用权限').props.onClick()
+  tree = instance.rerender()
+  assert.match(textOf(tree), /确认切换到完全权限/)
+  assert.equal(calls.filter((call) => call[0] === 'action' && call[1] === 'access').length, 0)
+  button(tree, '确认切换').props.onClick()
+  tree = await settleManage(instance)
+  assert.deepEqual(plain(calls.filter((call) => call[0] === 'action').at(-1)), ['action', 'access', { permission: 'danger-full-access' }])
+  assert.match(textOf(tree), /权限已更新为「完全权限」/)
+})
+
+test('SessionManageDialog organize tab moves, reorders, forks, exports, compacts and removes', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const base = await mountManageDialog(ui, reactRuntime)
+  // arrange: existing row actions
+  openManageTab(base.instance, '整理')
+  let tree = base.instance.rerender()
+  let organize = textOf(all(tree, (node) => node.props?.['data-su-manage-panel'] === 'organize')[0])
+  assert.match(organize, /Alpha/)
+  assert.match(organize, /第 1 \/ 2 位/)
+  assert.equal(button(tree, '上移').props.disabled, true)
+  assert.equal(button(tree, '下移').props.disabled, false)
+  assert.match(organize, /session_compact 默认关闭/)
+  assert.match(organize, /session_remove 默认关闭/)
+
+  uiSelect(tree, ui, '选择目标工作区').props.onChange('ws-b')
+  tree = base.instance.rerender()
+  button(tree, '移动到该工作区').props.onClick()
+  tree = await settleManage(base.instance)
+  assert.deepEqual(plain(base.calls.filter((call) => call[0] === 'action').at(-1)), ['action', 'move', { workspaceId: 'ws-b' }])
+  assert.match(textOf(tree), /已将会话移动到工作区「Beta」|未命名/)
+
+  button(tree, '移出工作区').props.onClick()
+  tree = await settleManage(base.instance)
+  assert.deepEqual(plain(base.calls.filter((call) => call[0] === 'action').at(-1)), ['action', 'ungroup', {}])
+  button(tree, '下移').props.onClick()
+  tree = await settleManage(base.instance)
+  assert.deepEqual(plain(base.calls.filter((call) => call[0] === 'action').at(-1)), ['action', 'reorder', { direction: 'down' }])
+  button(tree, '分叉会话').props.onClick()
+  tree = await settleManage(base.instance)
+  assert.deepEqual(plain(base.calls.filter((call) => call[0] === 'action').at(-1)), ['action', 'fork', {}])
+  assert.match(textOf(tree), /s-fork|已创建副本会话/)
+  const openFork = all(tree, (node) => node.type === 'button' && textOf(node).includes('打开副本'))[0]
+  assert.ok(openFork)
+  openFork.props.onClick()
+  assert.deepEqual(plain(base.calls.at(-1)), ['open', 's-fork'])
+  button(tree, '导出为 zip').props.onClick()
+  tree = await settleManage(base.instance)
+  assert.deepEqual(plain(base.calls.filter((call) => call[0] === 'action').at(-1)), ['action', 'export', {}])
+  assert.match(textOf(tree), /session-s-1\.zip/)
+
+  // Enabled archived/removal gates reveal compact and the confirmed permanent delete.
+  const enabled = await mountManageDialog(ui, reactRuntime, {
+    detail: sampleManageDetail({
+      capabilities: { fork: true, compactEnabled: true, compactionMounted: true, removeEnabled: true, removeSupported: true, exportEnabled: true }
+    })
+  })
+  openManageTab(enabled.instance, '整理')
+  tree = enabled.instance.rerender()
+  button(tree, '压缩上下文').props.onClick()
+  tree = await settleManage(enabled.instance)
+  assert.deepEqual(plain(enabled.calls.filter((call) => call[0] === 'action').at(-1)), ['action', 'compact', {}])
+  assert.match(textOf(tree), /压缩完成/)
+  button(tree, '永久删除会话').props.onClick()
+  tree = enabled.instance.rerender()
+  assert.match(textOf(tree), /永久删除会同时移除/)
+  button(tree, '确认永久删除').props.onClick()
+  await flush()
+  await flush()
+  assert.deepEqual(plain(enabled.calls.filter((call) => call[0] === 'action').at(-1)), ['action', 'remove', {}])
+  assert.equal(enabled.calls.some((call) => call[0] === 'close'), true, 'removal closes the dialog')
+  assert.equal(enabled.calls.some((call) => call[0] === 'notice' && call[1] === 'ok'), true)
+
+  // Mounted false: compact is shown as unavailable rather than posting.
+  const unmounted = await mountManageDialog(ui, reactRuntime, {
+    detail: sampleManageDetail({
+      capabilities: { fork: true, compactEnabled: true, compactionMounted: false, removeEnabled: false, removeSupported: true, exportEnabled: true }
+    })
+  })
+  openManageTab(unmounted.instance, '整理')
+  const unmountedTree = unmounted.instance.rerender()
+  assert.match(textOf(unmountedTree), /未挂载 compaction 服务/)
+  assert.equal(all(unmountedTree, (node) => node.type === 'button' && textOf(node).trim() === '压缩上下文').length, 0)
+})
+
+test('SessionRow and SessionsView expose the management dialog only with the detail action', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const opened = []
+  const actions = { sessionDetail: async () => sampleManageDetail(), openSession: () => true }
+  const row = mount(ui.SessionRow, {
+    t: undefined,
+    session: { id: 's-1', title: 'My Session' },
+    workspaceTitle: 'Alpha',
+    archived: false,
+    pinned: false,
+    status: {},
+    actions,
+    useSessionAccess: () => true,
+    onNotice: () => {},
+    onManage: () => opened.push('s-1')
+  }, reactRuntime)
+  let tree = row.rerender()
+  assert.ok(menuLabels(menuFor(tree, ui)).includes('管理…'))
+  tree = chooseMenuOption(row, ui, '管理…')
+  assert.deepEqual(opened, ['s-1'])
+  row.unmount()
+
+  const snapshot = {
+    items: [{ workspaceId: 'ws-a', title: 'Alpha', path: '/alpha', sessionIds: ['s-1'] }],
+    archivedSessionIds: [],
+    pinnedSessionIds: [],
+    state: 'ready',
+    error: null
+  }
+  const sessionState = { ids: ['s-1'], byId: { 's-1': { id: 's-1', title: 'My Session', updatedAt: 10 } }, phase: 'ready' }
+  const view = mount(ui.SessionsView, {
+    t: undefined,
+    workspacesSnapshot: snapshot,
+    actions,
+    useWorkspaceAccess: () => true,
+    useSessionAccess: () => true,
+    useSessions: (selector) => selector(sessionState),
+    useSessionStatus: (selector) => selector(new Map()),
+    onNotice: () => {}
+  }, reactRuntime)
+  tree = view.rerender()
+  const rowNode = all(tree, (node) => node.type === ui.SessionRow)[0]
+  assert.equal(typeof rowNode.props.onManage, 'function')
+  rowNode.props.onManage()
+  tree = view.rerender()
+  const dialog = all(tree, (node) => node.type === ui.SessionManageDialog)[0]
+  assert.ok(dialog)
+  assert.equal(dialog.props.sessionId, 's-1')
+  assert.equal(dialog.props.workspaces[0].workspaceId, 'ws-a')
+  view.unmount()
+})
+
+test('WorkspaceRow archives every session through the controller actions with inline confirmation', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const calls = []
+  const notices = []
+  const actions = {
+    async archiveAllSessions(id) { calls.push(['archiveAll', id]); return ['s-1', 's-2'] }
+  }
+  const props = {
+    t: undefined,
+    workspace: { workspaceId: 'ws-a', title: 'Alpha', path: '/alpha' },
+    items: [{ workspaceId: 'ws-a', title: 'Alpha', path: '/alpha' }],
+    index: 0,
+    sessionCount: 2,
+    actions,
+    useWorkspaceAccess: () => true,
+    onNotice: (tone, text) => notices.push({ tone, text })
+  }
+  const instance = mount(ui.WorkspaceRow, props, reactRuntime)
+  let tree = instance.rerender()
+  assert.ok(menuLabels(menuFor(tree, ui)).includes('归档全部会话'))
+  tree = chooseMenuOption(instance, ui, '归档全部会话')
+  assert.match(textOf(tree), /归档这个工作区中的全部未归档会话/)
+  assert.equal(calls.length, 0)
+  button(tree, '全部归档').props.onClick()
+  await flush()
+  tree = instance.rerender()
+  assert.deepEqual(plain(calls), [['archiveAll', 'ws-a']])
+  assert.equal(notices.at(-1).tone, 'ok')
+  assert.match(notices.at(-1).text, /已归档 2 个会话/)
+  assert.equal(all(tree, (node) => node.props?.role === 'menuitem').length, 0)
+  instance.unmount()
+})
+
+test('createPanelActions exposes session detail, model catalog and action endpoints', async () => {
+  const { ui } = await loadClient()
+  const calls = []
+  const workspaces = {
+    async archiveAllSessions(id) { calls.push(['archiveAll', id]); return ['s-1'] }
+  }
+  const gets = []
+  const posts = []
+  const actions = ui.createPanelActions(
+    workspaces,
+    () => true,
+    async (url, body) => { posts.push({ url, body }); return { ok: true } },
+    async (url) => { gets.push(url); return { ok: true, sessionId: 's-1' } }
+  )
+  const detail = await actions.sessionDetail('s-1')
+  assert.equal(detail.sessionId, 's-1')
+  await actions.sessionModels()
+  await actions.sessionAction('s-1', 'model', { reasoning_effort: 'max' })
+  assert.deepEqual(plain(gets), [
+    '/session-utils/api/session/detail?session_id=s-1',
+    '/session-utils/api/session/models'
+  ])
+  assert.deepEqual(plain(posts), [{
+    url: '/session-utils/api/session/action',
+    body: { reasoning_effort: 'max', sessionId: 's-1', action: 'model' }
+  }])
+  assert.deepEqual(plain(await actions.archiveAllSessions('ws-a')), ['s-1'])
+  assert.deepEqual(plain(calls), [['archiveAll', 'ws-a']])
+  // Without get, detail and models reject readably instead of throwing synchronously.
+  const noGet = ui.createPanelActions(workspaces, () => true, async () => ({}))
+  await assert.rejects(() => noGet.sessionDetail('s-1'), /session detail endpoint is unavailable/)
+  await assert.rejects(() => noGet.sessionModels(), /session model endpoint is unavailable/)
+  assert.equal(ui.UI_SESSION_DETAIL_URL, '/session-utils/api/session/detail')
+  assert.equal(ui.UI_SESSION_MODELS_URL, '/session-utils/api/session/models')
+  assert.equal(ui.UI_SESSION_ACTION_URL, '/session-utils/api/session/action')
+})
+
+
+test('management dialog styles and copy cover the new controls in both languages', async () => {
+  const { ui } = await loadClient()
+  const css = ui.UI_PANEL_CSS
+  for (const selector of ['.su-ui-modal-backdrop', '.su-ui-modal', '.su-ui-manage-tabs', '.su-ui-manage-section', '.su-ui-manage-stats', '.su-ui-queue-item', '.su-ui-danger-zone']) {
+    assert.ok(css.includes(selector), 'management style present: ' + selector)
+  }
+  assert.match(css, /\.su-ui-modal\{[^}]*var\(--dsw-specific-menu/)
+  assert.match(css, /\.su-ui-modal\{[^}]*border-radius:20px/)
+  assert.match(css, /\.su-ui-danger-zone\{[^}]*--dsw-alias-state-error-primary/)
+  assert.match(css, /prefers-reduced-motion[\s\S]*\.su-ui-modal/)
+  for (const key of ['ui.manage.title', 'ui.manage.tab.runtime', 'ui.manage.runtime.queue', 'ui.manage.config.modelSection', 'ui.manage.organize.dangerSection', 'ui.sessions.manage', 'ui.workspaces.archiveAll']) {
+    assert.ok(key in ui.UI_PANEL_ZH, 'missing Chinese management key ' + key)
+    assert.ok(key in ui.UI_PANEL_EN, 'missing English management key ' + key)
+  }
+})

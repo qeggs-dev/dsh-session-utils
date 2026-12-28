@@ -40,7 +40,7 @@
   Electron / Node 24 在 worker 构造 zstd 解压上下文期间被 terminate 会触发原生断言
   `init_done_ && "close before init"`（Host 进程 exit 134）。worker 在读帧、切块与任务之间检查停止标志并自然退出；
   `findAll` 也按剩余匹配预算截断，避免 `pattern: "."` 这类通配正则在大文本上生成海量匹配对象。
-- 专属管理面板需要 Client `workspaces` 服务；缺少时不注册入口，工具与设置页不受影响。会话已读/未读按钮依赖可选的 `uiSession:sessionStatus` 服务，缺失时给出不可用提示；归档、置顶与打开依赖 `uiWorkspace`，对应操作在缺失时失败并显示原因。面板不提供删除会话；管理员仍需保留的合成或历史会话只能归档。
+- 专属管理面板需要 Client `workspaces` 服务；缺少时不注册入口，工具与设置页不受影响。会话已读/未读按钮依赖可选的 `uiSession:sessionStatus` 服务，缺失时给出不可用提示；归档、置顶与打开依赖 `uiWorkspace`，对应操作在缺失时失败并显示原因。会话管理弹窗在详情或操作接口不可用时显示可读错误；冷会话不会因打开弹窗而被激活（只读投影/日志），但执行模型、权限、继续或压缩等写操作会按需恢复目标 Agent。面板的永久删除与压缩入口严格跟随设置开关：`session_remove` / `session_compact` 默认关闭时只显示说明不显示按钮；完全权限切换必须行内二次确认；移动仅改工作区记账，旧 Host 的跨目录迁移请用 `session_move`。
 - 管理面板的 UI 搜索接口 `POST /session-utils/api/search` 只读、需页面令牌与浏览器准入，不经过 Agent 工具审批；它与 `session_search` 一样扫描最近活跃的会话（默认 50 个，扫描预算由设置决定），因此不会自动穷举所有历史。面板每次只显示前 50 条匹配，`total` 不受显示条数影响。
 
 - 永久删除：`session_remove` / `session_remove_archived` 仅在 Host 暴露 `workspaceRegistry.deleteSession` 时注册，并且实际删除要求当前会话持久化后端 `capabilities().delete === true`（本机 profile 的 JSONL 后端支持；SQLite 后端不支持时会明确报错且不删数据）。`deleteSession` 会停止活跃工作并永久移除存储历史；只级联 `origin` 为 `subagent` / `side` 的后代，普通 fork 保留；父会话仍存在的子代理不能单独删除。删除根后其归档、置顶和工作区记账会被清除；失败时可能已有部分成员被删，错误与批量结果的 `failed` 会列出剩余或失败会话，不能当作原子事务。进程退出打断的删除不恢复，数据库/搜索索引等派生数据由 Host 的索引对账清理。

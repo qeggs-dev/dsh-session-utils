@@ -4025,7 +4025,7 @@ test('the Host SSE route pushes pause, wait and active-tool changes for one Sess
   assert.equal(events[0].shellEnabled, true)
 
   // Flipping the pause latch pushes a fresh snapshot without a client read.
-  res = await callApi(h, '/session-utils/api/pause/set', post({ sessionId: SELF_ID, paused: true }))
+  res = await callApi(h, '/session-utils/api/pause/set', post({ sessionId: SELF_ID, paused: true, confirm: true }))
   assert.equal(res.status, 200)
   await settleTurn()
   events = sseStates(stream)
@@ -4042,7 +4042,7 @@ test('the Host SSE route pushes pause, wait and active-tool changes for one Sess
   assert.equal(events.at(-1).held, 1)
 
   // Resuming releases the parked step and pushes the cleared latch/hold.
-  res = await callApi(h, '/session-utils/api/pause/set', post({ sessionId: SELF_ID, paused: false }))
+  res = await callApi(h, '/session-utils/api/pause/set', post({ sessionId: SELF_ID, paused: false, confirm: true }))
   assert.equal(res.status, 200)
   await settleTurn()
   assert.equal(await parked, true)
@@ -4110,7 +4110,7 @@ test('the Host SSE route pushes pause, wait and active-tool changes for one Sess
   await settleTurn()
   events = sseStates(stream)
   assert.deepEqual(events.at(-1).waits.map((entry) => entry.id), ['wait-live'])
-  res = await callApi(h, '/session-utils/api/wait/cancel', post({ sessionId: SELF_ID }))
+  res = await callApi(h, '/session-utils/api/wait/cancel', post({ sessionId: SELF_ID, confirm: true }))
   assert.equal(res.status, 200)
   await settleTurn()
   events = sseStates(stream)
@@ -5600,9 +5600,9 @@ test('session_utils_tools is a read-only unapproved tool listing the full catalo
   assert.equal(h.tools.has('session_utils_tools'), true, 'session_utils_tools registers by default')
   const result = await h.tools.get('session_utils_tools').execute({ description: 'inspect plugin tool catalog' }, h.exec)
   assert.equal(result.ok, true)
-  assert.equal(result.total, 60)
-  assert.equal(result.tools.length, 60)
-  assert.equal(new Set(result.tools.map((tool) => tool.name)).size, 60, 'every catalog tool appears once')
+  assert.equal(result.total, 63)
+  assert.equal(result.tools.length, 63)
+  assert.equal(new Set(result.tools.map((tool) => tool.name)).size, 63, 'every catalog tool appears once')
   assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0, 'listing tools asks for no approval')
   const byName = new Map(result.tools.map((tool) => [tool.name, tool]))
   const self = byName.get('session_utils_tools')
@@ -5737,7 +5737,12 @@ async function panelAuth(h) {
 
 /** POST one JSON body to a panel route and parse its JSON payload. */
 async function panelPost(h, path, headers, body) {
-  const response = await callApi(h, path, { method: 'POST', headers, body: JSON.stringify(body) })
+  // Panel mutations go through tool-gated routes; confirmation mirrors the
+  // UI's secondary confirm when the tool's approval toggle is on.
+  const payload = body !== null && typeof body === 'object' && !Array.isArray(body)
+    ? { confirm: true, ...body }
+    : body
+  const response = await callApi(h, path, { method: 'POST', headers, body: JSON.stringify(payload) })
   return { status: response.status, body: response.payload === '' ? {} : JSON.parse(response.payload) }
 }
 
@@ -6115,7 +6120,7 @@ test('session management action route supports export, gated compaction and gate
   const disabledHeaders = await panelAuth(disabled)
   out = await panelPost(disabled, path, disabledHeaders, { sessionId: 'session-source', action: 'compact' })
   assert.equal(out.status, 409)
-  assert.match(out.body.error, /session_compact is disabled/)
+  assert.match(out.body.error, /Tool "session_compact" is unavailable/)
   const unmounted = await harnessWithCompact({ compaction: false })
   out = await panelPost(unmounted, path, await panelAuth(unmounted), { sessionId: 'session-source', action: 'compact' })
   assert.equal(out.status, 409)
@@ -6124,7 +6129,7 @@ test('session management action route supports export, gated compaction and gate
   // permanent removal is refused until session_remove is explicitly enabled.
   out = await panelPost(h, path, headers, { sessionId: 'session-source', action: 'remove' })
   assert.equal(out.status, 409)
-  assert.match(out.body.error, /session_remove is disabled/)
+  assert.match(out.body.error, /Tool "session_remove" is unavailable/)
   const deleting = await harnessWithDeleteTools({ deleteSession: (id) => [id, 'session-child'] })
   deleting.addSession('session-child')
   out = await panelPost(deleting, path, await panelAuth(deleting), { sessionId: 'session-source', action: 'remove' })
@@ -6170,5 +6175,228 @@ test('session_search streams a cold zstd log from its persistence location and p
     assert.equal(result.sessions[0].matches[0].type, 'assistant/message')
   } finally {
     rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('UI capabilities mirror tool registration and approval settings', async () => {
+  const h = harness({ webServer: true })
+  const headers = await panelAuth(h)
+  let response = await callApi(h, '/session-utils/api/capabilities', { headers })
+  assert.equal(response.status, 200)
+  let caps = JSON.parse(response.payload)
+  assert.equal(caps.features['panel.search'].tool, 'session_search')
+  assert.equal(caps.features['panel.search'].available, true)
+  assert.equal(caps.features['panel.search'].approval, false)
+  assert.equal(caps.features['panel.session.pin'].approval, true)
+  assert.equal(caps.features['panel.session.remove'].available, false)
+  assert.equal(caps.features['composer.pause'].tool, 'session_pause')
+  assert.equal(caps.features['composer.waitBackground'].tool, 'session_background')
+  assert.equal(caps.features['panel.session.modelCatalog'].tool, 'session_model_catalog')
+  assert.equal((await callApi(h, '/session-utils/api/capabilities')).status, 403)
+
+  // Disabling the mirrored tool makes the feature unavailable with a reason,
+  // and the route refuses the same feature server-side.
+  response = await panelPost(h, '/session-utils/api/tools', headers, { tools: { session_search: false } })
+  assert.equal(response.status, 200)
+  caps = JSON.parse((await callApi(h, '/session-utils/api/capabilities', { headers })).payload)
+  assert.equal(caps.features['panel.search'].available, false)
+  assert.equal(caps.features['panel.search'].registered, false)
+  assert.match(caps.features['panel.search'].reason, /Disabled in Session Utils settings/)
+  response = await panelPost(h, '/session-utils/api/search', headers, { pattern: 'x', confirm: false })
+  assert.equal(response.status, 409)
+  assert.equal(response.body.code, 'tool-unavailable')
+  assert.equal(response.body.tool, 'session_search')
+
+  // Re-enable, then turn approval on for the read tool: the route requires the
+  // secondary confirmation and accepts the request only with it.
+  response = await panelPost(h, '/session-utils/api/tools', headers, { tools: { session_search: true } })
+  assert.equal(response.status, 200)
+  response = await panelPost(h, '/session-utils/api/approval', headers, { approval: { session_search: true } })
+  assert.equal(response.status, 200)
+  caps = JSON.parse((await callApi(h, '/session-utils/api/capabilities', { headers })).payload)
+  assert.equal(caps.features['panel.search'].approval, true)
+  response = await panelPost(h, '/session-utils/api/search', headers, { pattern: 'x', confirm: false })
+  assert.equal(response.status, 428)
+  assert.equal(response.body.code, 'approval-required')
+  response = await panelPost(h, '/session-utils/api/search', headers, { pattern: 'x' })
+  assert.equal(response.status, 200)
+})
+
+test('panel and composer routes honour tool availability and approval confirmation', async () => {
+  const h = harness({ webServer: true })
+  h.addSession('session-source')
+  h.state.agents.set('session-source', h.agentFor('session-source', 'running'))
+  const headers = await panelAuth(h)
+  const actionPath = '/session-utils/api/session/action'
+
+  // Write tools require approval by default: the action route asks for the
+  // confirmation flag and accepts the action once it is present.
+  let out = await panelPost(h, actionPath, headers, { sessionId: 'session-source', action: 'cancel', confirm: false })
+  assert.equal(out.status, 428)
+  assert.equal(out.body.code, 'approval-required')
+  out = await panelPost(h, actionPath, headers, { sessionId: 'session-source', action: 'cancel' })
+  assert.equal(out.status, 200)
+
+  await panelPost(h, '/session-utils/api/tools', headers, { tools: { session_cancel: false } })
+  out = await panelPost(h, actionPath, headers, { sessionId: 'session-source', action: 'cancel' })
+  assert.equal(out.status, 409)
+  assert.equal(out.body.code, 'tool-unavailable')
+  await panelPost(h, '/session-utils/api/tools', headers, { tools: { session_cancel: true } })
+
+  // Pause switch route mirrors session_pause.
+  out = await panelPost(h, '/session-utils/api/pause/set', headers, { sessionId: 'session-source', paused: true, confirm: false })
+  assert.equal(out.status, 428)
+  out = await panelPost(h, '/session-utils/api/pause/set', headers, { sessionId: 'session-source', paused: true })
+  assert.equal(out.status, 200)
+  assert.equal(out.body.paused, true)
+  await panelPost(h, '/session-utils/api/tools', headers, { tools: { session_pause: false } })
+  out = await panelPost(h, '/session-utils/api/pause/set', headers, { sessionId: 'session-source', paused: false })
+  assert.equal(out.status, 409)
+  assert.equal(out.body.code, 'tool-unavailable')
+  await panelPost(h, '/session-utils/api/tools', headers, { tools: { session_pause: true } })
+
+  // Detail reads mirror session_info, including its approval toggle.
+  const detailPath = '/session-utils/api/session/detail'
+  const detailUrl = detailPath + '?session_id=session-source'
+  out = await callApi(h, detailPath, { headers, url: detailUrl })
+  assert.equal(out.status, 200)
+  await panelPost(h, '/session-utils/api/approval', headers, { approval: { session_info: true } })
+  out = await callApi(h, detailPath, { headers, url: detailUrl })
+  assert.equal(out.status, 428)
+  assert.equal(JSON.parse(out.payload).code, 'approval-required')
+  out = await callApi(h, detailPath, { headers, url: detailUrl + '&confirm=1' })
+  assert.equal(out.status, 200)
+  await panelPost(h, '/session-utils/api/tools', headers, { tools: { session_info: false } })
+  out = await callApi(h, detailPath, { headers, url: detailUrl + '&confirm=1' })
+  assert.equal(out.status, 409)
+  assert.equal(JSON.parse(out.payload).code, 'tool-unavailable')
+})
+
+test('session_pause reads and toggles the pause gate with approval for changes', async () => {
+  const h = harness({ mode: 'workspace-write' })
+  h.addSession('session-source')
+  const tool = h.tools.get('session_pause')
+  const read = await tool.execute({ description: 'read gate', session_id: 'session-source' }, h.exec)
+  assert.equal(read.paused, false)
+  assert.equal(read.changed, false)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0)
+  const paused = await tool.execute({ description: 'pause loop', session_id: 'session-source', paused: true }, h.exec)
+  assert.equal(paused.paused, true)
+  assert.equal(paused.changed, true)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+  const same = await tool.execute({ description: 'same value', session_id: 'session-source', paused: true }, h.exec)
+  assert.equal(same.changed, false)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+  assert.equal(h.state.services.agentStop.isPaused('session-source'), true)
+  const resumed = await tool.execute({ description: 'resume loop', session_id: 'session-source', paused: false }, h.exec)
+  assert.equal(resumed.paused, false)
+  assert.equal(resumed.changed, true)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 2)
+})
+
+test('session_background moves blocking waits through the hub and asks once', async () => {
+  const h = harness({ mode: 'workspace-write' })
+  h.addSession('session-source')
+  const hub = h.state.services.waitControl
+  const records = [{ kind: 'demo', id: 'wait-1', sessionId: 'session-source', requestedMs: 1000, elapsedMs: 5 }]
+  const moved = []
+  const unregister = hub.register({
+    kind: 'demo',
+    list: () => records,
+    cancel: () => false,
+    background: (id, reason) => {
+      moved.push({ id, reason })
+      const index = records.findIndex((entry) => entry.id === id)
+      if (index >= 0) records.splice(index, 1)
+      return true
+    },
+    subscribe: () => () => {}
+  })
+  try {
+    const result = await h.tools.get('session_background').execute(
+      { description: 'move wait to background', session_id: 'session-source' },
+      h.exec
+    )
+    assert.equal(result.moved, true)
+    assert.equal(result.backgroundedCount, 1)
+    assert.equal(result.waits.length, 1)
+    assert.equal(result.waits[0].kind, 'demo')
+    assert.equal(result.waits[0].id, 'wait-1')
+    assert.equal(moved.length, 1)
+    assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+    const none = await h.tools.get('session_background').execute(
+      { description: 'nothing left', session_id: 'session-source' },
+      h.exec
+    )
+    assert.equal(none.moved, false)
+    assert.equal(none.backgroundedCount, 0)
+    assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 1)
+    await assert.rejects(
+      () => h.tools.get('session_background').execute({ description: 'self', session_id: SELF_ID }, h.exec),
+      /caller's own/
+    )
+  } finally {
+    unregister()
+  }
+})
+
+test('session_model_catalog lists providers, models and reasoning efforts', async () => {
+  const h = harness({
+    models: [
+      { provider: 'deepseek-official', id: 'deepseek-flash', name: 'DeepSeek Flash' },
+      { provider: 'other-provider', id: 'other-model', name: 'Other Model' }
+    ]
+  })
+  const result = await h.tools.get('session_model_catalog').execute({ description: 'list models' }, h.exec)
+  assert.equal(result.ok, true)
+  assert.equal(result.providers.length, 2)
+  assert.equal(result.models.length, 2)
+  assert.equal(result.models[0].provider, 'deepseek-official')
+  assert.equal(result.models[0].name, 'DeepSeek Flash')
+  assert.equal(result.models[0].reasoningSupported, true)
+  assert.equal(result.models[0].efforts.some((effort) => effort.id === 'max'), true)
+  assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0)
+})
+
+test('session_state reports pause, waits and running tools; session_info reports access mode', async () => {
+  const h = harness()
+  h.addSession('session-source', {
+    events: [...sampleEvents('session-source'), { type: 'sandbox/mode', seq: 5, data: { mode: 'read-only' } }]
+  })
+  const info = await h.tools.get('session_info').execute({ description: 'info', session_id: 'session-source' }, h.exec)
+  assert.equal(info.accessMode, 'read-only')
+
+  h.state.passiveState = { cursor: 1, active: false, running: false, queue: null, pendingInput: [] }
+  const hub = h.state.services.waitControl
+  const records = [{ kind: 'demo', id: 'wait-state', sessionId: 'session-source' }]
+  const unregister = hub.register({
+    kind: 'demo',
+    list: () => records,
+    cancel: () => true,
+    background: () => false,
+    subscribe: () => () => {}
+  })
+  const runTool = h.state.listeners.get('tools/execute')
+  let release
+  const pending = runTool({
+    agent: { id: 'session-source', session: { id: 'session-source' } },
+    callId: 'call-state',
+    name: 'demo_tool',
+    signal: new AbortController().signal
+  }, () => new Promise((resolve) => { release = resolve }))
+  try {
+    h.state.services.agentStop.pause('session-source')
+    const state = await h.tools.get('session_state').execute({ description: 'read state', session_id: 'session-source' }, h.exec)
+    assert.equal(state.paused, true)
+    assert.equal(state.held, 0)
+    assert.deepEqual(state.waits.map((entry) => entry.kind + ':' + entry.id), ['demo:wait-state'])
+    assert.equal(state.runningTools.length, 1)
+    assert.equal(state.runningTools[0].callId, 'call-state')
+    assert.equal(state.runningTools[0].toolName, 'demo_tool')
+    h.state.services.agentStop.resume('session-source')
+  } finally {
+    release({ content: [] })
+    await pending
+    unregister()
   }
 })

@@ -2,7 +2,7 @@
 
 插件的 Client half 在左侧栏注册全局面板 **会话工具 / Session Utils**（`sidebar.panellist` id `session-utils`，主视图 `main` key `session-utils`），打开后有 **工作区 / 会话 / 搜索会话** 三个页签。刷新 DSH Web 页面后生效；Host 的 UI 搜索接口随 Host 插件加载。
 
-界面采用现代卡片式布局：品牌图标页头、带矢量图标的胶囊页签、柔和边框与层次阴影、圆角输入与图标块、行左侧拖拽手柄与右侧三点菜单、圆角主题化自定义下拉、行悬停与按钮反馈、加载转圈、分组结果卡与空态图标。全部颜色、边框、阴影与状态色来自宿主主题 token，不写死亮暗配色；支持 `prefers-reduced-motion`（关闭过渡与旋转动画）和键盘 `:focus-visible` 聚焦环。中英文文案经 `ctx.locale` 注册，不依赖宿主私有组件。三个页签保持挂载，切换页签不会丢失筛选或搜索结果。每个操作都按当前 Peer 的权限门控；即使按钮被隐藏，Host / DSH Controller 仍会再次校验。
+界面采用现代卡片式布局：品牌图标页头、带矢量图标的胶囊页签、柔和边框与层次阴影、圆角输入与图标块、行左侧拖拽手柄与右侧三点菜单、圆角主题化自定义下拉、行悬停与按钮反馈、加载转圈、分组结果卡与空态图标。全部颜色、边框、阴影与状态色来自宿主主题 token，不写死亮暗配色；支持 `prefers-reduced-motion`（关闭过渡与旋转动画）和键盘 `:focus-visible` 聚焦环。中英文文案经 `ctx.locale` 注册，不依赖宿主私有组件。三个页签保持挂载，切换页签不会丢失筛选或搜索结果。每个操作都按当前 Peer 的权限门控；同时按**对应工具的注册与审批状态**门控（见下节「工具门控与二次确认」）；即使按钮被隐藏，Host / DSH Controller 仍会再次校验。
 
 ## 工作区
 
@@ -60,12 +60,26 @@
 - 结果按会话分组：显示总匹配数、已显示条数、会话数、耗时、扫描预算/截断/未读取提示；每组列出标题、工作区、会话 ID、匹配数以及匹配的事件类型、角色、序号与片段。点击会话标题通过 `ctx.uiWorkspace.openSession` 打开会话。
 - UI 每次最多显示前 50 条匹配（`limit: 50`）；`total` 仍统计所有匹配，超出时提示仅显示前 N 条。页面发出的请求带页面令牌（`x-dsh-session-utils`），校验浏览器准入、Origin 与令牌；这是用户在界面里手动执行的只读操作，不经过 Agent 工具审批，也不写会话日志。
 
+## 工具门控与二次确认
+
+面板与输入区的每一项能力都映射到一个插件工具（单一映射表同时驱动客户端能力载荷和 Host 路由校验）：
+
+- **未注册 / 已停用 = 不可用**：Host 的 `GET /session-utils/api/capabilities` 返回每个功能对应的工具及 `available` / `approval` / `reason`；客户端据此隐藏或禁用入口（页签内容区显示不可用说明，行菜单省略不可用项，输入区控件直接不渲染）。设置页里关闭工具、工具因可选 Host 服务缺失而未注册，都会立即反映到 UI。失败时回退为「全部可用」仅用于旧 Host / 离线测试，真实路由仍会拒绝。
+- **需要审批 = 二次确认**：当对应工具的审批开关打开时，面板写操作、搜索结果、详情读取、模型目录读取、读取区块（用量 / 子代理 / 最近事件 / 队列 / 等待 / 排序）都会先出现确认条或切换为「确认」态，再次确认后才发送请求；已有的破坏性二次确认（删除工作区、停止并归档、完全权限切换、永久删除、停止并清空队列）同样算作第二次确认。请求携带确认标记（POST `confirm: true`，GET `?confirm=1`）。
+- **Host 服务端强制**：所有插件 UI 路由校验镜像工具——未注册或停用返回 409（`code: "tool-unavailable"`），审批开启但未带确认返回 428（`code: "approval-required"`）。覆盖搜索、会话详情、模型目录、用量、全部 `session/action` 动作（取消 / 停止 / 继续 / 结束等待 / 队列 / 移动 / 出组 / 重排 / 权限 / 模型 / 分叉 / 压缩 / 移除 / 导出）、暂停开关、等待取消与转后台、继续触发。工作区与会话列表中的行操作走 DSH 官方 Controller，由客户端能力表门控并保留 DSH 自身权限校验。
+- **设置页是控制面**：设置页负责启用/停用工具与切换审批本身（以及通用配置与 provider 注册表），不属于被工具门控的「功能 UI」。
+- **输入区控件对应工具**：复制会话 ID → `session_info`；继续 / 接受结果 → `session_acquiesce_and_continue`；打断等待 → `session_jump_wait`；转后台 → `session_background`；暂停开关 → `session_pause`；总用量 → `session_total_usage`。未注册即隐藏控件，开启审批时首次点击进入确认态、再次点击才执行。
+
+### Host UI 接口：`GET /session-utils/api/capabilities`
+
+鉴权同其他只读接口（浏览器准入、Origin 与 `x-dsh-session-utils` 页面令牌）。返回 `{ ok, tools, features }`：`tools[toolName] = { tool, registered, enabled, available, approval, reason? }`，`features[featureId] = { feature, ...同名工具状态 }`。功能 id 包括 `panel.workspaces`、`panel.workspace.*`、`panel.sessions`、`panel.session.*`、`panel.search` 与 `composer.idCopy` / `composer.continue` / `composer.waitCancel` / `composer.waitBackground` / `composer.pause` / `composer.usage`。
+
 ### Host UI 接口：`POST /session-utils/api/search`
 
 搜索框的 Host 入口，复用 `session_search` 的只读核心 `runSessionSearch()`，不是第二套搜索逻辑；流式（有界批次解压、类型前置过滤、预算提前停止）与 worker 堆上限对工具和搜索框同时生效。
 
 - 鉴权：先 `GET /session-utils/api/token`（浏览器准入）取页面令牌；POST 必须带 `x-dsh-session-utils`，且 Origin 须为同源/桌面页或省略。禁止来源返回 403。
-- 请求 JSON：`pattern`（必填非空文本）、可选 `regex`（默认 false；为 true 时 `pattern` 是正则表达式）、`mode`（8 种枚举之一，默认 `session_log`）、`workspace_id`、`case_sensitive`、`include_archived`、`include_subagents`、`limit`、`max_sessions`、`max_scan`、`concurrency`。
+- 请求 JSON：`pattern`（必填非空文本）、可选 `regex`（默认 false；为 true 时 `pattern` 是正则表达式）、`mode`（8 种枚举之一，默认 `session_log`）、`workspace_id`、`case_sensitive`、`include_archived`、`include_subagents`、`limit`、`max_sessions`、`max_scan`、`concurrency`、`confirm`（工具 `session_search` 开启审批时须为 true）。
 - 响应：与 `session_search` 结果相同（`ok`、`pattern`、`mode`、`regex`、`total`、`returned`、`truncated`、`sessions` 等）；空 pattern、非法 mode/JSON、`regex: true` 时的非法正则、未知工作区返回 400 与可读 `error`（默认文本模式下 `([` 等输入按字面处理，不会报非法正则）。该接口不注册给模型，只是 UI 的只读传输层。
 
 ### Host UI 接口：会话管理详情 / 模型目录 / 操作
@@ -74,7 +88,7 @@
 
 - `GET /session-utils/api/session/detail?session_id=<id>`：返回会话标题、工作区与目录、归档/置顶/运行/加载/未读/失败状态、来源/父会话/preset、统计、事件类型计数、最近事件摘要、模型状态（provider/model/currentEffort/source/defaultEffort/supported）、权限模式、队列（available/queue/pendingInput）、活动等待、直接子代理、Token 用量（总量与范围）、工作区手动顺序、活动定时任务及能力开关（`fork`、`compactEnabled`、`compactionMounted`、`removeEnabled`、`removeSupported`、`exportEnabled`）。缺 `session_id` 400；未知会话 404。读取不会激活冷会话 Agent：模型选择、权限与预设来自 Session 投影，事件/统计来自日志或 live store。
 - `GET /session-utils/api/session/models`：返回 `providers` 与 `models`（provider、providerName、model、name、description），每个模型附带 `reasoningSupported`、`defaultEffort` 与 `efforts`（id/name/description）；按 Provider 目录短暂缓存，单个 Provider 目录读取失败只省略该 Provider 的模型。
-- `POST /session-utils/api/session/action`：JSON `{ sessionId, action, ... }`。`action` 支持：
+- `POST /session-utils/api/session/action`：JSON `{ sessionId, action, ..., confirm? }`；对应工具开启审批时必须带 `confirm: true`，工具未注册/停用时返回 409，未确认返回 428。`action` 支持：
   - `cancel`：`sessionController.cancel`（保留队列）；`stop`：`agent.cancel({ kind: 'user' })` 并等待空闲（最多 30 秒，丢弃排队工作）；`continue` / `acquiesce`：向已加载会话投递继续/接受消息（未加载 409，归档拒绝）。
   - `jump_wait`：结束该会话全部阻塞等待，返回取消数量与等待列表；`queue_update`：`queueAction` 为 `edit`（`itemId` + 非空 `text`）/ `remove` / `steer` / `resume`，对应 `updateQueue` / `resumeQueue`。
   - `move`（`workspaceId`）：仅修改 DSH 0.4 工作区记账归属，失败会回滚旧归属；目录不同且非 environment 的旧 Host 返回 409 并指向 `session_move` 工具。`ungroup`：从所属工作区 detach；`reorder`（`direction`：`up`/`down`/`top`/`bottom`）：调整工作区内手动顺序，原位返回 `changed:false`。

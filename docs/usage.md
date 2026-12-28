@@ -41,7 +41,7 @@
 
 侧栏的 **会话工具** 是全局面板（不是设置页），刷新页面后出现，内含 **工作区 / 会话 / 搜索会话** 三个页签。
 工作区页支持添加、行内重命名、确认删除、归档全部会话与「新建会话」，每行左侧拖拽手柄可拖动排序，右侧三点菜单展开新建会话/重命名/上移/下移/归档全部会话/删除；会话页支持按标题/ID 与工作区筛选、包含归档/子代理、分页，行右侧三点菜单提供打开、管理…、置顶/取消置顶、标为已读/未读、重命名、归档/取消归档（活跃会话会先询问是否停止并归档）。会话「管理…」弹窗含 概览 / 运行 / 配置 / 整理 四个分区：概览显示统计、Token 用量、子代理与最近事件；运行支持取消/强停、继续/接受结果、结束等待与队列编辑/移除/引导/恢复；配置支持调整模型与推理强度、会话权限（完全权限需二次确认）；整理支持移动到工作区/移出工作区、工作区手动顺序、分叉、导出 zip，以及启用工具后的压缩上下文与永久删除。搜索页提供专用搜索框、8 种可选搜索范围、工作区范围与三个过滤开关，结果分组展示并可点击打开。面板中的下拉选择器为自绘圆角主题化组件，不使用原生直角 select。
-工作区和会话写操作全部走 DSH 官方 Workspace Controller 及其权限 Hook，搜索通过页面令牌接口复用 `session_search` 的只读核心。完整行为、权限门控与 Host `POST /session-utils/api/search` 契约见 [panel.md](panel.md)。
+工作区和会话写操作全部走 DSH 官方 Workspace Controller 及其权限 Hook，搜索通过页面令牌接口复用 `session_search` 的只读核心。面板与输入区控件还受工具门控：每项功能对应一个工具，工具未注册/停用时不可用，开启审批时操作要二次确认（完整映射见 [panel.md](panel.md)）。完整行为、权限门控与 Host `POST /session-utils/api/search` 契约见 [panel.md](panel.md)。
 
 ## workspace_id（显式工作区）
 
@@ -195,7 +195,7 @@ ToolView：折叠行只显示本次调用的 `description`（例如「调整模�
 只读。不填 `session_id` 时返回**调用方自己**（子代理拿到的是自己的数据），也接受任意 id 或 `<父>/<子>`。
 参数：`session_id`（可选）、`workspace_id`。返回：id、title、workspace、cwd、self、running、live、
 blank、archived、pinned、readable、createdAt / updatedAt、parentSessionId、origin、delegationDepth、agentPreset、
-isSeeded、workspaceMatches（给出 `workspace_id` 时）、`stats`（events / 首末 seq 与时间 / turns /
+isSeeded、accessMode（当前权限模式：read-only / workspace-write / danger-full-access）、workspaceMatches（给出 `workspace_id` 时）、`stats`（events / 首末 seq 与时间 / turns /
 assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eventTypes` 计数，以及目标
 本身是子代理时的 `subagent`（父 id、path、name、label、mode、activity、depth、hasChildren）。
 
@@ -600,11 +600,11 @@ zip 内只有一个 `session.json`：`format: "dsh-session-utils/session-export"
 
 ## 会话中的 ToolView
 
-60 个工具都在 `tool.call.toolview` keyed slot 注册了自定义行（priority `-10`，覆盖内置的 `session_search` 行）。
+63 个工具都在 `tool.call.toolview` keyed slot 注册了自定义行（priority `-10`，覆盖内置的 `session_search` 行）。
 标题与摘要跟随宿主语言（zh / zh-CN / en / en-US），图标使用 DSH 官方 primitives；不依赖 Host 的 `presentCall`。
 
 - 折叠行是「官方图标 + 工具标题 · 操作描述」：摘要是本次调用时模型填写的必填 `description`（工具 schema 中写明为这次调用的目的/意图），而不是执行的参数值或结果内容。例如 `搜索会话 · 查找发布版本相关讨论`、`移动会话 · 把会话移到发布工作区继续整理`、`模型设置 · 调整模型以处理更深入的推理`；不会显示搜索正则、消息正文、目标 id、模型等级变化或压缩计数。
-- 所有 60 个工具统一采用这一规则，运行前/运行中/成功/失败/停止都只显示该目的描述；连续空白折叠为单行，超长保护为 500 字符。缺少 `description` 的旧记录或异常输入显示本地化回退「未提供操作描述 / no description provided」；尚未准备参数时显示「准备中…」。这只会影响折叠摘要，不会修改会话、调用参数或日志。
+- 所有 63 个工具统一采用这一规则，运行前/运行中/成功/失败/停止都只显示该目的描述；连续空白折叠为单行，超长保护为 500 字符。缺少 `description` 的旧记录或异常输入显示本地化回退「未提供操作描述 / no description provided」；尚未准备参数时显示「准备中…」。这只会影响折叠摘要，不会修改会话、调用参数或日志。
 - 展开后仍是格式化 JSON 的 **输入 / 输出** 卡片（超长输出预览保留前 24,000 字符并注明省略数量），
   同时显示官方 Inspect 按钮（宿主提供时）。失败时操作描述用错误色显示，展开区保留完整错误输出；停止/中断的调用保留业务图标，状态可供读屏识别。
 - 运行前 / 运行中沿用宿主 `DisclosureRow` 的 shimmer、悬停与键盘展开交互；ToolView 的样式与主题 token 随宿主亮暗主题变化。
@@ -683,7 +683,7 @@ zip 内只有一个 `session.json`：`format: "dsh-session-utils/session-export"
 
 被动状态读取（只读，不等待、不恢复冷会话）：
 
-- `session_state`：参数 `session_id`（必填）、`workspace_id`。返回 `cursor`、`active`、`running`、`queue`（数组或 null）、`pendingInput`（`approval` / `question` / `other` 的采样数组）。
+- `session_state`：参数 `session_id`（必填）、`workspace_id`。返回 `cursor`、`active`、`running`、`queue`（数组或 null）、`pendingInput`（`approval` / `question` / `other` 的采样数组），以及 Agent 循环暂停状态 `paused` / `held`、阻塞等待 `waits`（kind、id、jobId、requestedMs、elapsedMs）与运行中工具调用 `runningTools`（callId、toolName、taskId、startedAt、root、backgrounded）。
 - `session_queue`：同样参数，聚焦待处理队列：返回 `available`（队列是否可读）、`queue: [{ id, placement, rpcId?, content }]`（`placement` 为 `queued` / `steering` / `context`）、`pendingInput`。没有活 Agent 时 `available: false`、`queue: []`；这些 id 供 `session_queue_update` 使用。
 
 ## session_queue_update
@@ -753,3 +753,15 @@ zip 内只有一个 `session.json`：`format: "dsh-session-utils/session-export"
 ## session_ungroup
 
 把会话从当前工作区 detach 为未分组（写操作，实际移除时审批）。参数：`session_id`（必填）、`workspace_id`（可选）。只调用 `Workspace.detachSession(id)`，会话、目录、日志、归档与置顶都不变；拒绝调用者自身与子代理；未归组目标返回 `alreadyUngrouped: true, changed: false` 不审批。返回 `{ ok, sessionId, title?, workspaceId?, previousWorkspace?, alreadyUngrouped?, changed }`。
+
+## session_pause
+
+读取或切换目标会话的 Agent 循环暂停闸门（与输入框暂停开关同一闸门）。参数：`session_id`（必填）、`paused`（省略 = 读取当前状态；`true` 暂停，`false` 恢复）、`workspace_id`。返回 `paused`、`held`（挂起于步骤边界的计数）、`changed`。读取或设置成当前值不需要审批；真正改变状态是写操作，默认需要审批。
+
+## session_background
+
+把目标会话的阻塞等待转到后台（与输入框「转后台」按钮同一能力）：等待正常返回，后台工作继续，结束后结果作为消息送回。目标没有阻塞等待时，改为把正在运行的某个工具调用转到后台（可用 `call_id` 指定，默认最近一个）。参数：`session_id`（必填）、`kind`（可选等待类型）、`call_id`（可选工具调用 id）、`reason`、`workspace_id`。返回 `moved`、`backgroundedCount`、`waits`、`calls`；没有可转对象时不审批，拒绝把调用方自身转到后台。写操作，默认需要审批。
+
+## session_model_catalog
+
+只读列出 Host 可用的 Provider / 模型目录：每个 Provider 的模型、各模型的 `reasoningSupported`、`defaultEffort` 与可选 `efforts`（id/name/description）。管理面板的模型选择器复用同一份目录；不需要审批。

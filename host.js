@@ -142,6 +142,8 @@ const WRITE_TOOLS = Object.freeze([
   'session_cancel',
   'session_acquiesce_and_continue',
   'session_jump_wait',
+  'session_pause',
+  'session_background',
   'workspace_team_task_create',
   'workspace_team_task_update',
   'workspace_team_task_archive',
@@ -193,7 +195,8 @@ const READ_TOOLS = Object.freeze([
   'workspace_resolve',
   'workspace_info',
   'workspace_check_resources',
-  'session_utils_tools'
+  'session_utils_tools',
+  'session_model_catalog'
 ])
 
 
@@ -202,12 +205,13 @@ const TOOL_GROUP_DEFS = Object.freeze([
   { id: 'session-read', zh: '会话查询', en: 'Session queries', tools: Object.freeze([
     'session_list', 'session_exists', 'session_info', 'session_active', 'session_subagent_list',
     'session_last_step', 'session_search', 'session_history', 'session_state', 'session_queue',
-    'session_projections', 'session_command_list', 'session_total_usage'
+    'session_projections', 'session_command_list', 'session_total_usage', 'session_model_catalog'
   ]) },
   { id: 'session-manage', zh: '会话管理', en: 'Session management', tools: Object.freeze([
     'session_create', 'session_set_info', 'session_model', 'session_send',
     'session_wait', 'session_cancel_sleep', 'session_cancel_wait', 'session_cancel',
     'session_stop', 'session_jump_wait', 'session_acquiesce_and_continue', 'session_pin',
+    'session_pause', 'session_background',
     'session_mark', 'session_reorder', 'session_ungroup', 'session_fork', 'session_move',
     'session_archive', 'session_unarchive', 'session_export', 'session_import',
     'session_access', 'session_queue_update', 'session_command_run', 'session_attachment'
@@ -257,6 +261,60 @@ const UNAVAILABLE_TOOL_FALLBACKS = Object.freeze({
 
 /** Every tool the settings page can toggle. */
 const APPROVAL_TOOLS = Object.freeze([...READ_TOOLS, ...WRITE_TOOLS])
+
+/**
+ * Every UI feature and the one tool it mirrors.
+ *
+ * The management panel and the composer controls gate themselves through this
+ * map: a feature is available only while its tool is registered and enabled,
+ * and it asks for a secondary confirmation whenever that tool requires
+ * approval. Both the client capability payload and the Host routes read the
+ * same table, so the UI cannot drift from what tools can actually do.
+ */
+const UI_FEATURES = Object.freeze({
+  'panel.workspaces': 'workspace_list',
+  'panel.workspace.create': 'workspace_create',
+  'panel.workspace.rename': 'workspace_rename',
+  'panel.workspace.delete': 'workspace_delete',
+  'panel.workspace.move': 'workspace_move',
+  'panel.workspace.archiveAll': 'workspace_archive_sessions',
+  'panel.workspace.newSession': 'session_create',
+  'panel.sessions': 'session_list',
+  'panel.session.manage': 'session_info',
+  'panel.session.pin': 'session_pin',
+  'panel.session.mark': 'session_mark',
+  'panel.session.rename': 'session_set_info',
+  'panel.session.archive': 'session_archive',
+  'panel.session.unarchive': 'session_unarchive',
+  'panel.session.cancel': 'session_cancel',
+  'panel.session.stop': 'session_stop',
+  'panel.session.continue': 'session_acquiesce_and_continue',
+  'panel.session.jumpWait': 'session_jump_wait',
+  'panel.session.queueUpdate': 'session_queue_update',
+  'panel.session.queue': 'session_queue',
+  'panel.session.state': 'session_state',
+  'panel.session.usage': 'session_total_usage',
+  'panel.session.subagents': 'session_subagent_list',
+  'panel.session.recent': 'session_last_step',
+  'panel.session.model': 'session_model',
+  'panel.session.modelCatalog': 'session_model_catalog',
+  'panel.session.access': 'session_access',
+  'panel.session.move': 'session_move',
+  'panel.session.ungroup': 'session_ungroup',
+  'panel.session.reorder': 'session_reorder',
+  'panel.session.order': 'workspace_info',
+  'panel.session.fork': 'session_fork',
+  'panel.session.compact': 'session_compact',
+  'panel.session.remove': 'session_remove',
+  'panel.session.export': 'session_export',
+  'panel.search': 'session_search',
+  'composer.idCopy': 'session_info',
+  'composer.continue': 'session_acquiesce_and_continue',
+  'composer.waitCancel': 'session_jump_wait',
+  'composer.waitBackground': 'session_background',
+  'composer.pause': 'session_pause',
+  'composer.usage': 'session_total_usage'
+})
 
 /**
  * schemastery ships with the installation, not beside a linked plugin; resolve
@@ -2456,6 +2514,158 @@ export function apply(ctx, config = {}) {
 
   // ── workspace_list ──────────────────────────────────────────────────────
 
+  // ── UI/tool capability contract ─────────────────────────────────────────
+
+  /** Whether a model tool name is registered and enabled right now. */
+  function toolAvailability(name) {
+    const entry = toolEntries.get(name)
+    const available = entry !== undefined
+    const registered = available && entry.unregister !== undefined
+    const enabled = available ? !disabledTools.has(name) : false
+    const approval = requiresApproval(name)
+    let reason
+    if (!available) {
+      const fallback = UNAVAILABLE_TOOL_FALLBACKS[name]
+      reason = fallback !== undefined ? fallback.reason : `Tool "${name}" is not available on this Host.`
+    } else if (!enabled) {
+      reason = DEFAULT_DISABLED_TOOLS.includes(name)
+        ? 'Disabled by default (high-risk) in Session Utils settings; enable it in Settings -> 会话工具 -> 工具列表.'
+        : 'Disabled in Session Utils settings; enable it in Settings -> 会话工具 -> 工具列表.'
+    }
+    return {
+      tool: name,
+      registered,
+      enabled,
+      available: available && enabled,
+      approval,
+      ...(reason === undefined ? {} : { reason })
+    }
+  }
+
+  /** Capability record for one UI feature (its mirrored tool plus availability). */
+  function uiFeatureState(featureId) {
+    const tool = UI_FEATURES[featureId]
+    if (typeof tool !== 'string') {
+      return { feature: featureId, tool: '', registered: false, enabled: false, available: false, approval: false, reason: 'Unknown UI feature.' }
+    }
+    return { feature: featureId, ...toolAvailability(tool) }
+  }
+
+  /** The complete UI capability payload handed to the client. */
+  function uiCapabilities() {
+    const names = new Set([...Object.values(UI_FEATURES), ...definitions.keys()])
+    const tools = {}
+    for (const name of [...names].sort()) tools[name] = toolAvailability(name)
+    const features = {}
+    for (const featureId of Object.keys(UI_FEATURES)) {
+      const tool = UI_FEATURES[featureId]
+      features[featureId] = { ...tools[tool], feature: featureId }
+    }
+    return { ok: true, tools, features }
+  }
+
+  /**
+   * Refuse a UI route whose mirrored tool is unavailable or still needs an
+   * approval confirmation. Returns an HTTP failure body, or undefined to let
+   * the route proceed.
+   */
+  function toolGateFailure(toolName, confirmed) {
+    const state = toolAvailability(toolName)
+    if (!state.available) {
+      return {
+        status: 409,
+        body: {
+          error: `Tool "${toolName}" is unavailable: ${state.reason}`,
+          code: 'tool-unavailable',
+          tool: toolName
+        }
+      }
+    }
+    if (state.approval && confirmed !== true) {
+      return {
+        status: 428,
+        body: {
+          error: `Tool "${toolName}" requires approval; confirm this action in the UI before it runs.`,
+          code: 'approval-required',
+          tool: toolName
+        }
+      }
+    }
+    return undefined
+  }
+
+  /** Whether one UI request explicitly carries the user's confirmation. */
+  function requestConfirmed(request, body) {
+    if (body !== null && typeof body === 'object' && body.confirm === true) return true
+    if (request?.headers?.['x-dsh-session-utils-confirm'] === '1') return true
+    try {
+      return new URL(request?.url ?? '/', 'http://localhost').searchParams.get('confirm') === '1'
+    } catch {
+      return false
+    }
+  }
+
+  /** Answer the route with the tool gate failure when one applies. */
+  function denyToolGate(response, toolName, confirmed) {
+    const failure = toolGateFailure(toolName, confirmed)
+    if (failure === undefined) return false
+    sendSettingsJson(response, failure.status, failure.body)
+    return true
+  }
+
+  /** Provider/model catalog with reasoning efforts, shared by tool and panel. */
+  async function readModelCatalog() {
+    const llm = ctx.llm
+    if (llm === undefined || llm === null || typeof llm.listProviders !== 'function') {
+      return { providers: [], models: [] }
+    }
+    const providers = (Array.isArray(llm.listProviders()) ? llm.listProviders() : []).map((entry) => ({
+      id: String(entry?.id ?? ''),
+      name: typeof entry?.name === 'string' && entry.name.length > 0 ? entry.name : String(entry?.id ?? '')
+    })).filter((entry) => entry.id.length > 0)
+    const models = []
+    if (typeof llm.listModels === 'function') {
+      await Promise.all(providers.map(async (provider) => {
+        try {
+          const listed = await llm.listModels(provider.id)
+          for (const model of Array.isArray(listed) ? listed : []) {
+            if (model === null || typeof model !== 'object' || typeof model.id !== 'string' || model.id.length === 0) continue
+            models.push({
+              provider: provider.id,
+              providerName: provider.name,
+              model: model.id,
+              name: typeof model.name === 'string' && model.name.length > 0 ? model.name : model.id,
+              ...(typeof model.description === 'string' && model.description.length > 0 ? { description: model.description } : {})
+            })
+          }
+        } catch {
+          // A provider whose directory is unreachable contributes no rows.
+        }
+      }))
+    }
+    const enriched = await Promise.all(models.map(async (model) => {
+      try {
+        const info = await llm.resolveModelInfo(model.provider, model.model)
+        const state = effortState({ provider: model.provider, model: model.model }, info)
+        return {
+          ...model,
+          reasoningSupported: state.reasoningSupported,
+          defaultEffort: state.defaultEffort,
+          efforts: state.supported.map((effort) => ({
+            id: effort.id,
+            name: effort.name,
+            ...(effort.description === undefined ? {} : { description: effort.description })
+          }))
+        }
+      } catch {
+        return { ...model, reasoningSupported: false, defaultEffort: null, efforts: [] }
+      }
+    }))
+    return { providers, models: enriched }
+  }
+
+  // ── tool registrations ──────────────────────────────────────────────────
+
   registerTool(ctx.tools, {
     name: 'workspace_list',
     description:
@@ -2954,6 +3164,7 @@ export function apply(ctx, config = {}) {
           origin: { type: 'string' },
           delegationDepth: { type: 'number' },
           agentPreset: { type: 'string' },
+          accessMode: { type: 'string' },
           isSeeded: { type: 'boolean' },
           workspaceMatches: { type: 'boolean' },
           unread: { type: 'boolean' },
@@ -3041,9 +3252,11 @@ export function apply(ctx, config = {}) {
       let lastSeq
       let firstTime
       let lastTime
+      let accessMode
       for (const event of events) {
         if (event === null || typeof event !== 'object') continue
         const type = typeof event.type === 'string' ? event.type : 'unknown'
+        if (type === 'sandbox/mode' && typeof event.data?.mode === 'string') accessMode = event.data.mode
         eventTypes[type] = (eventTypes[type] ?? 0) + 1
         if (typeof event.seq === 'number') {
           if (firstSeq === undefined) firstSeq = event.seq
@@ -3067,6 +3280,7 @@ export function apply(ctx, config = {}) {
           turns += 1
         }
       }
+      if (accessMode === undefined) accessMode = ctx.sandboxPolicy?.defaultMode ?? 'workspace-write'
       const title = titleFromEvents(events)
       const cwd = typeof header.cwd === 'string' ? header.cwd : (typeof summary?.cwd === 'string' ? summary.cwd : undefined)
       const owner = ownerOf(targetId)
@@ -3127,6 +3341,7 @@ export function apply(ctx, config = {}) {
           : (typeof header.createdAt === 'number' ? { createdAt: new Date(header.createdAt).toISOString() } : {})),
         ...(typeof summary?.updatedAt === 'number' ? { updatedAt: new Date(summary.updatedAt).toISOString() } : {}),
         ...(parentSessionId === undefined ? {} : { parentSessionId }),
+        accessMode,
         ...(typeof header.origin === 'string' ? { origin: header.origin } : (typeof summary?.origin === 'string' ? { origin: summary.origin } : {})),
         ...(typeof header.delegationDepth === 'number' ? { delegationDepth: header.delegationDepth } : {}),
         ...(typeof header.agentPreset === 'string' ? { agentPreset: header.agentPreset } : {}),
@@ -3759,6 +3974,225 @@ export function apply(ctx, config = {}) {
           ...(typeof entry.requestedMs === 'number' ? { requestedMs: entry.requestedMs } : {}),
           ...(typeof entry.elapsedMs === 'number' ? { elapsedMs: entry.elapsedMs } : {})
         }))
+      }
+    }
+  })
+
+  // ── session_pause ───────────────────────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_pause',
+    description:
+      'Read or change the agent-loop pause gate of one Session (the same gate as the composer pause switch): paused Sessions suspend at the next step boundary while the current turn stays open, and the next message parks at its first step boundary. ' +
+      'Omit paused to read the current state; pass paused=true to pause and paused=false to resume. ' +
+      'Changing an existing gate is a write and asks for approval by default; reading or setting the current value needs none. The default workspace boundary applies.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string', description: 'Session whose pause gate to read or change.' },
+        paused: { type: 'boolean', description: 'true pauses the loop; false resumes it; omit to read the current state.' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'paused', 'held', 'changed'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          paused: { type: 'boolean' },
+          held: { type: 'integer' },
+          changed: { type: 'boolean' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value)
+    },
+    timeoutMs: general.waitTimeoutMs + 60000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_pause')
+      const remote = remoteTarget(input.session_id, 'pause')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the Session whose pause gate to read or change.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_pause', exec.agent)
+      const targetId = targetRef.id
+      const inspection = await inspectTarget(targetId, exec.signal)
+      if (!targetRef.subagent) assertNotSubagent(inspection.meta, targetId)
+      await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
+      const current = pauseGate.isPaused(targetId)
+      if (typeof input.paused !== 'boolean' || input.paused === current) {
+        return { ok: true, sessionId: targetId, paused: current, held: pauseGate.heldCount(targetId), changed: false }
+      }
+      const title = titleFromEvents(Array.isArray(inspection.events) ? inspection.events : [])
+      await authorizeWrite(
+        exec,
+        'session_pause',
+        `${input.paused === true ? 'pause' : 'resume'} ${targetId}`,
+        {
+          en: `${input.paused === true ? 'Pause' : 'Resume'} the agent loop of Session ${targetId}${title === undefined ? '' : ` "${title}"`}?`,
+          zh: `${input.paused === true ? '暂停' : '恢复'}会话 ${targetId}${title === undefined ? '' : `「${title}」`}的 Agent 循环？`
+        }
+      )
+      if (input.paused === true) pauseGate.pause(targetId)
+      else pauseGate.resume(targetId)
+      return { ok: true, sessionId: targetId, paused: pauseGate.isPaused(targetId), held: pauseGate.heldCount(targetId), changed: true }
+    }
+  })
+
+  // ── session_background ──────────────────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_background',
+    description:
+      'Move the blocking waits of a target Session to the background (same as the composer Background button): each wait returns and its work keeps running, with the result delivered later as a message. ' +
+      'When the target has no blocking wait, move its running tool call to the background instead (optionally address one with call_id). ' +
+      'Refuses the caller itself; a target with nothing to move returns moved=false without approval. Write tool, asks by default. The default workspace boundary applies.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['session_id'],
+      properties: {
+        session_id: { type: 'string', description: 'Session whose waits or running tool call should move to the background.' },
+        kind: { type: 'string', description: 'Optional wait provider kind (job / agent-wait / sleep / session-wait) to move.' },
+        call_id: { type: 'string', description: 'Optional running tool call id to move to the background; defaults to the latest running call.' },
+        reason: { type: 'string', description: 'Optional reason recorded on the backgrounded wait.' },
+        workspace_id: WORKSPACE_ID_PARAM
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'sessionId', 'moved', 'backgroundedCount', 'waits', 'calls'],
+        properties: {
+          ok: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          moved: { type: 'boolean' },
+          backgroundedCount: { type: 'integer' },
+          waits: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['kind', 'id'],
+              properties: {
+                kind: { type: 'string' },
+                id: { type: 'string' },
+                jobId: { type: 'string' },
+                requestedMs: { type: 'number' },
+                elapsedMs: { type: 'number' }
+              }
+            }
+          },
+          calls: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['callId', 'toolName', 'backgrounded'],
+              properties: {
+                callId: { type: 'string' },
+                toolName: { type: 'string' },
+                taskId: { type: 'string' },
+                startedAt: { type: 'number' },
+                root: { type: 'boolean' },
+                backgrounded: { type: 'boolean' }
+              }
+            }
+          }
+        }
+      },
+      render: (_args, value) => jsonBlock(value)
+    },
+    timeoutMs: general.waitTimeoutMs + 60000,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' ? args : {}
+      const caller = callerSession(exec, 'session_background')
+      const remote = remoteTarget(input.session_id, 'background')
+      if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
+      const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
+      if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the Session to move to the background.')
+      const targetRef = await resolveSessionRef(rawTarget, exec.signal, 'session_background', exec.agent)
+      const targetId = targetRef.id
+      if (targetId === caller.id) {
+        throw new Error("Cannot background the caller's own waits or tool call while it is executing this call.")
+      }
+      const inspection = await inspectTarget(targetId, exec.signal)
+      if (!targetRef.subagent) assertNotSubagent(inspection.meta, targetId)
+      await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
+      const kind = typeof input.kind === 'string' && input.kind.trim().length > 0 ? input.kind.trim() : undefined
+      const matching = waitHub.active().filter((entry) =>
+        entry !== null && typeof entry === 'object' && entry.sessionId === targetId && (kind === undefined || entry.kind === kind)
+      )
+      if (matching.length > 0) {
+        await authorizeWrite(
+          exec,
+          'session_background',
+          `background ${matching.length} wait(s) in ${targetId}`,
+          {
+            en: `Move ${matching.length} blocking wait${matching.length === 1 ? '' : 's'} of Session ${targetId} to the background? Its turn continues and results arrive as messages.`,
+            zh: `把会话 ${targetId} 正在阻塞的 ${matching.length} 个等待转到后台？它的这一轮会继续，结果会作为消息送回。`
+          }
+        )
+        const reason = typeof input.reason === 'string' && input.reason.trim().length > 0
+          ? input.reason.trim()
+          : `moved to background by session_background (${caller.id})`
+        const outcome = waitHub.background({ sessionId: targetId, ...(kind === undefined ? {} : { kind }) }, reason)
+        const waits = Array.isArray(outcome?.waits) ? outcome.waits : []
+        return {
+          ok: true,
+          sessionId: targetId,
+          moved: outcome?.backgrounded === true,
+          backgroundedCount: typeof outcome?.backgroundedCount === 'number' ? outcome.backgroundedCount : 0,
+          waits: waits.map((wait) => ({
+            kind: typeof wait?.kind === 'string' ? wait.kind : 'wait',
+            id: typeof wait?.id === 'string' ? wait.id : '',
+            ...(typeof wait?.jobId === 'string' ? { jobId: wait.jobId } : {}),
+            ...(typeof wait?.requestedMs === 'number' ? { requestedMs: wait.requestedMs } : {}),
+            ...(typeof wait?.elapsedMs === 'number' ? { elapsedMs: wait.elapsedMs } : {})
+          })),
+          calls: []
+        }
+      }
+      const callId = typeof input.call_id === 'string' && input.call_id.trim().length > 0 ? input.call_id.trim() : undefined
+      const activeCall = callId === undefined
+        ? toolShell.activeOf(targetId)
+        : toolShell.listActive(targetId).find((call) => call.callId === callId)
+      if (activeCall === undefined) {
+        return { ok: true, sessionId: targetId, moved: false, backgroundedCount: 0, waits: [], calls: [] }
+      }
+      await authorizeWrite(
+        exec,
+        'session_background',
+        `background tool call ${activeCall.toolName} in ${targetId}`,
+        {
+          en: `Move the running tool call ${activeCall.toolName} of Session ${targetId} to the background? Its turn continues and the result arrives as a message.`,
+          zh: `把会话 ${targetId} 正在运行的工具调用 ${activeCall.toolName} 转到后台？它的这一轮会继续，结果会作为消息送回。`
+        }
+      )
+      const outcome = toolShell.requestBackground(targetId, callId)
+      const call = outcome?.call
+      return {
+        ok: true,
+        sessionId: targetId,
+        moved: outcome?.found === true,
+        backgroundedCount: outcome?.found === true && outcome?.alreadyBackgrounded !== true ? 1 : 0,
+        waits: [],
+        calls: call === undefined
+          ? []
+          : [{
+              callId: call.callId,
+              toolName: call.toolName,
+              ...(typeof call.taskId === 'string' ? { taskId: call.taskId } : {}),
+              ...(typeof call.startedAt === 'number' ? { startedAt: call.startedAt } : {}),
+              ...(typeof call.root === 'boolean' ? { root: call.root } : {}),
+              backgrounded: call.backgrounded === true
+            }]
       }
     }
   })
@@ -5447,6 +5881,81 @@ export function apply(ctx, config = {}) {
     }
   })
 
+
+  // ── session_model_catalog ───────────────────────────────────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_model_catalog',
+    description:
+      'List the Provider and model catalog available on this Host for Session model selection: every provider with its models, each model\'s reasoning support, default effort and selectable effort ids. ' +
+      'Read-only; the management panel model picker uses the same catalog. No approval by default.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {}
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'providers', 'models'],
+        properties: {
+          ok: { type: 'boolean' },
+          providers: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['id', 'name'],
+              properties: {
+                id: { type: 'string' },
+                name: { type: 'string' }
+              }
+            }
+          },
+          models: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['provider', 'providerName', 'model', 'name', 'reasoningSupported', 'defaultEffort', 'efforts'],
+              properties: {
+                provider: { type: 'string' },
+                providerName: { type: 'string' },
+                model: { type: 'string' },
+                name: { type: 'string' },
+                description: { type: 'string' },
+                reasoningSupported: { type: 'boolean' },
+                defaultEffort: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+                efforts: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['id', 'name'],
+                    properties: {
+                      id: { type: 'string' },
+                      name: { type: 'string' },
+                      description: { type: 'string' }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      render: (_args, value) => jsonBlock(value)
+    },
+    timeoutMs: 30000,
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      callerSession(exec, 'session_model_catalog')
+      await authorizeRead(exec, 'session_model_catalog')
+      const catalog = await readModelCatalog()
+      return { ok: true, providers: catalog.providers, models: catalog.models }
+    }
+  })
 
   // ── session_compact ──────────────────────────────────────────────────────
 
@@ -8192,7 +8701,7 @@ export function apply(ctx, config = {}) {
   registerTool(ctx.tools, {
     name: 'session_state',
     description:
-      'Read the passive live state of one existing Session: cursor, active/running flags, pending input kinds (approval, question, other), and the pending inbox queue when a live Agent exposes it. ' +
+      'Read the passive live state of one existing Session: cursor, active/running flags, pending input kinds (approval, question, other), the pending inbox queue when a live Agent exposes it, the agent-loop pause gate, blocking waits and running tool calls. ' +
       'Does not wait, resume a cold Agent, or mutate the Session. Read-only, no approval by default; the default workspace boundary applies.',
     parameters: {
       type: 'object',
@@ -8216,7 +8725,38 @@ export function apply(ctx, config = {}) {
           active: { type: 'boolean' },
           running: { type: 'boolean' },
           queue: { oneOf: [{ type: 'array', items: SESSION_QUEUE_ITEM_SCHEMA }, { type: 'null' }] },
-          pendingInput: { type: 'array', items: { type: 'string' } }
+          pendingInput: { type: 'array', items: { type: 'string' } },
+          paused: { type: 'boolean' },
+          held: { type: 'integer' },
+          waits: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                kind: { type: 'string' },
+                id: { type: 'string' },
+                jobId: { type: 'string' },
+                requestedMs: { type: 'number' },
+                elapsedMs: { type: 'number' }
+              }
+            }
+          },
+          runningTools: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                callId: { type: 'string' },
+                toolName: { type: 'string' },
+                taskId: { type: 'string' },
+                startedAt: { type: 'number' },
+                root: { type: 'boolean' },
+                backgrounded: { type: 'boolean' }
+              }
+            }
+          }
         }
       },
       render: (_args, value) => jsonBlock(value),
@@ -8248,7 +8788,28 @@ export function apply(ctx, config = {}) {
         active: state?.active === true,
         running: state?.running === true,
         queue: normalizeSessionQueue(state?.queue),
-        pendingInput: normalizePendingInputs(state?.pendingInput)
+        pendingInput: normalizePendingInputs(state?.pendingInput),
+        paused: pauseGate.isPaused(targetId),
+        held: pauseGate.heldCount(targetId),
+        waits: waitHub.active()
+          .filter((entry) => entry !== null && typeof entry === 'object' && entry.sessionId === targetId)
+          .map((entry) => ({
+            ...(typeof entry.kind === 'string' ? { kind: entry.kind } : {}),
+            ...(typeof entry.id === 'string' ? { id: entry.id } : {}),
+            ...(typeof entry.jobId === 'string' ? { jobId: entry.jobId } : {}),
+            ...(typeof entry.requestedMs === 'number' ? { requestedMs: entry.requestedMs } : {}),
+            ...(typeof entry.elapsedMs === 'number' ? { elapsedMs: Math.round(entry.elapsedMs) } : {})
+          })),
+        runningTools: toolShell.listActive(targetId)
+          .filter((call) => call !== null && typeof call === 'object')
+          .map((call) => ({
+            ...(typeof call.callId === 'string' ? { callId: call.callId } : {}),
+            ...(typeof call.toolName === 'string' ? { toolName: call.toolName } : {}),
+            ...(typeof call.taskId === 'string' ? { taskId: call.taskId } : {}),
+            ...(typeof call.startedAt === 'number' ? { startedAt: call.startedAt } : {}),
+            ...(typeof call.root === 'boolean' ? { root: call.root } : {}),
+            backgrounded: call.backgrounded === true
+          }))
       }
     }
   })
@@ -9993,6 +10554,22 @@ export function apply(ctx, config = {}) {
       sendSettingsJson(response, 200, { token: SETTINGS_TOKEN })
     })
 
+    // UI capability payload: which tools are registered and which require
+    // approval right now. The panel and composer controls gate their features
+    // on this, and the routes below enforce the same state server-side.
+    route('/session-utils/api/capabilities', (request, response) => {
+      if (request.method !== 'GET') {
+        response.writeHead(405).end()
+        return
+      }
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request) || denyToken(request, response)) {
+        sendSettingsJson(response, 403, { error: 'forbidden' })
+        return
+      }
+      sendSettingsJson(response, 200, uiCapabilities())
+    })
+
     route('/session-utils/api/state', (request, response) => {
       if (request.method !== 'GET') {
         response.writeHead(405).end()
@@ -10138,6 +10715,7 @@ export function apply(ctx, config = {}) {
         if (typeof body?.sessionId !== 'string' || body.sessionId.length === 0) {
           return sendSettingsJson(response, 400, { error: 'sessionId is required' })
         }
+        if (denyToolGate(response, 'session_pause', requestConfirmed(request, body))) return
         if (body.paused === true) pauseGate.pause(body.sessionId)
         else pauseGate.resume(body.sessionId)
         sendSettingsJson(response, 200, {
@@ -10199,6 +10777,7 @@ export function apply(ctx, config = {}) {
       if (!originAllowed(request) || denyToken(request, response)) return sendSettingsJson(response, 403, { error: 'forbidden' })
       readSettingsBody(request).then((text) => {
         const body = JSON.parse(text)
+        if (denyToolGate(response, 'session_jump_wait', requestConfirmed(request, body))) return
         const selector = {}
         for (const key of ['sessionId', 'jobId', 'id']) {
           if (typeof body?.[key] === 'string' && body[key].length > 0) selector[key] = body[key]
@@ -10220,6 +10799,7 @@ export function apply(ctx, config = {}) {
       if (!originAllowed(request) || denyToken(request, response)) return sendSettingsJson(response, 403, { error: 'forbidden' })
       readSettingsBody(request).then((text) => {
         const body = JSON.parse(text)
+        if (denyToolGate(response, 'session_background', requestConfirmed(request, body))) return
         const selector = {}
         for (const key of ['sessionId', 'jobId', 'id']) {
           if (typeof body?.[key] === 'string' && body[key].length > 0) selector[key] = body[key]
@@ -10241,6 +10821,7 @@ export function apply(ctx, config = {}) {
       if (!originAllowed(request) || denyToken(request, response)) return sendSettingsJson(response, 403, { error: 'forbidden' })
       readSettingsBody(request).then((text) => {
         const body = JSON.parse(text)
+        if (denyToolGate(response, 'session_background', requestConfirmed(request, body))) return
         const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : ''
         if (sessionId.length === 0) return sendSettingsJson(response, 400, { error: 'sessionId is required' })
         const callId = typeof body?.callId === 'string' && body.callId.length > 0 ? body.callId : undefined
@@ -10259,6 +10840,7 @@ export function apply(ctx, config = {}) {
         if (sessionId.length === 0 || mode === undefined) {
           return sendSettingsJson(response, 400, { error: 'sessionId and mode (continue|acquiesce) are required' })
         }
+        if (denyToolGate(response, 'session_acquiesce_and_continue', requestConfirmed(request, body))) return
         const agent = ctx.agents.get(sessionId)
         if (agent === undefined) return sendSettingsJson(response, 409, { error: `Session ${sessionId} is not loaded` })
         const messageId = randomUUID()
@@ -10321,6 +10903,7 @@ export function apply(ctx, config = {}) {
         for (const key of ['limit', 'max_sessions', 'max_scan', 'concurrency']) {
           if (body[key] !== undefined) input[key] = body[key]
         }
+        if (denyToolGate(response, 'session_search', requestConfirmed(request, body))) return
         try {
           const result = await runSessionSearch(input, undefined)
           sendSettingsJson(response, 200, result)
@@ -10348,6 +10931,7 @@ export function apply(ctx, config = {}) {
         sendSettingsJson(response, 400, { error: 'session_id is required' })
         return
       }
+      if (denyToolGate(response, 'session_total_usage', requestConfirmed(request, undefined))) return
       collectSessionUsageTree(sessionId, undefined, { titles: false }).then((collected) => {
         const main = collected.perSession.find((row) => row.sessionId === sessionId) ?? null
         if (main === null) {
@@ -10381,6 +10965,25 @@ export function apply(ctx, config = {}) {
     const PANEL_ACCESS_MODES = Object.freeze(['read-only', 'workspace-write', 'danger-full-access'])
     const PANEL_MODEL_CACHE_MS = 30000
     let panelModelCatalogCache
+
+    /** Tool each management-panel action mirrors (same vocabulary as UI_FEATURES). */
+    const PANEL_ACTION_TOOLS = Object.freeze({
+      cancel: 'session_cancel',
+      stop: 'session_stop',
+      continue: 'session_acquiesce_and_continue',
+      acquiesce: 'session_acquiesce_and_continue',
+      jump_wait: 'session_jump_wait',
+      queue_update: 'session_queue_update',
+      move: 'session_move',
+      ungroup: 'session_ungroup',
+      reorder: 'session_reorder',
+      access: 'session_access',
+      model: 'session_model',
+      fork: 'session_fork',
+      compact: 'session_compact',
+      remove: 'session_remove',
+      export: 'session_export'
+    })
 
     /** Read one query-string parameter from a Host request URL. */
     function panelQuery(request, name) {
@@ -10710,53 +11313,7 @@ export function apply(ctx, config = {}) {
       if (panelModelCatalogCache !== undefined && now - panelModelCatalogCache.at < PANEL_MODEL_CACHE_MS) {
         return panelModelCatalogCache.value
       }
-      const llm = ctx.llm
-      if (llm === undefined || llm === null || typeof llm.listProviders !== 'function') {
-        return { providers: [], models: [] }
-      }
-      const providers = (Array.isArray(llm.listProviders()) ? llm.listProviders() : []).map((entry) => ({
-        id: String(entry?.id ?? ''),
-        name: typeof entry?.name === 'string' && entry.name.length > 0 ? entry.name : String(entry?.id ?? '')
-      })).filter((entry) => entry.id.length > 0)
-      const models = []
-      if (typeof llm.listModels === 'function') {
-        await Promise.all(providers.map(async (provider) => {
-          try {
-            const listed = await llm.listModels(provider.id)
-            for (const model of Array.isArray(listed) ? listed : []) {
-              if (model === null || typeof model !== 'object' || typeof model.id !== 'string' || model.id.length === 0) continue
-              models.push({
-                provider: provider.id,
-                providerName: provider.name,
-                model: model.id,
-                name: typeof model.name === 'string' && model.name.length > 0 ? model.name : model.id,
-                ...(typeof model.description === 'string' && model.description.length > 0 ? { description: model.description } : {})
-              })
-            }
-          } catch {
-            // A provider whose directory is unreachable contributes no rows.
-          }
-        }))
-      }
-      const enriched = await Promise.all(models.map(async (model) => {
-        try {
-          const info = await llm.resolveModelInfo(model.provider, model.model)
-          const state = effortState({ provider: model.provider, model: model.model }, info)
-          return {
-            ...model,
-            reasoningSupported: state.reasoningSupported,
-            defaultEffort: state.defaultEffort,
-            efforts: state.supported.map((effort) => ({
-              id: effort.id,
-              name: effort.name,
-              ...(effort.description === undefined ? {} : { description: effort.description })
-            }))
-          }
-        } catch {
-          return { ...model, reasoningSupported: false, defaultEffort: null, efforts: [] }
-        }
-      }))
-      const value = { providers, models: enriched }
+      const value = await readModelCatalog()
       panelModelCatalogCache = { at: now, value }
       return value
     }
@@ -11204,6 +11761,7 @@ export function apply(ctx, config = {}) {
       } catch (error) {
         return sendSettingsJson(response, 400, { error: messageOf(error) })
       }
+      if (denyToolGate(response, 'session_info', requestConfirmed(request, undefined))) return
       const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(60000) : undefined
       panelSessionDetail(sessionId, signal).then(
         (detail) => sendSettingsJson(response, 200, detail),
@@ -11215,6 +11773,7 @@ export function apply(ctx, config = {}) {
       if (request.method !== 'GET') return response.writeHead(405).end()
       if (denyUnadmitted(request, response)) return
       if (!originAllowed(request) || denyToken(request, response)) return sendSettingsJson(response, 403, { error: 'forbidden' })
+      if (denyToolGate(response, 'session_model_catalog', requestConfirmed(request, undefined))) return
       panelModelCatalog().then(
         (catalog) => sendSettingsJson(response, 200, { ok: true, ...catalog }),
         (error) => sendSettingsJson(response, 500, { error: messageOf(error) })
@@ -11235,6 +11794,8 @@ export function apply(ctx, config = {}) {
         if (body === null || typeof body !== 'object' || Array.isArray(body)) {
           return sendSettingsJson(response, 400, { error: 'action request must be a JSON object' })
         }
+        const mirrored = PANEL_ACTION_TOOLS[typeof body.action === 'string' ? body.action.trim() : '']
+        if (mirrored !== undefined && denyToolGate(response, mirrored, requestConfirmed(request, body))) return
         const timeoutMs = body.action === 'compact' ? 180000 : body.action === 'stop' ? 45000 : 60000
         const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined
         try {

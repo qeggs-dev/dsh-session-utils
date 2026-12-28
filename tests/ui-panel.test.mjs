@@ -2624,3 +2624,265 @@ test('SessionManageDialog keeps Escape layered above an open inner select', asyn
   assert.equal(calls.some((call) => call[0] === 'close'), true, 'without an inner select Escape closes the dialog')
   instance.unmount()
 })
+
+test('WorkspacesView hides unavailable actions, gates the list and confirms approval-gated creates', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const called = []
+  const actions = {
+    async createWorkspace(input) { called.push(['create', input]); return { created: true, workspace: { title: input.path } } },
+    async renameWorkspace(id, title) { called.push(['rename', id, title]) },
+    async deleteWorkspace(id) { called.push(['delete', id]) },
+    async moveWorkspace(id, before) { called.push(['move', id, before]) },
+    async archiveAllSessions(id) { called.push(['archiveAll', id]); return [] }
+  }
+  const snapshot = { items: [{ workspaceId: 'ws-a', title: 'Alpha', path: '/alpha', sessionIds: [] }], archivedSessionIds: [] }
+  const base = {
+    'panel.workspaces': { available: true, approval: false, tool: 'workspace_list' },
+    'panel.workspace.create': { available: false, approval: false, tool: 'workspace_create' },
+    'panel.workspace.rename': { available: true, approval: false, tool: 'workspace_rename' },
+    'panel.workspace.delete': { available: true, approval: true, tool: 'workspace_delete' },
+    'panel.workspace.move': { available: true, approval: true, tool: 'workspace_move' },
+    'panel.workspace.archiveAll': { available: true, approval: false, tool: 'workspace_archive_sessions' },
+    'panel.workspace.newSession': { available: false, approval: false, tool: 'session_create' }
+  }
+  const baseProps = { t: undefined, snapshot, actions, canCreate: true, useWorkspaceAccess: () => true, onNotice: () => {} }
+  const instance = mount(ui.WorkspacesView, { ...baseProps, capabilities: { ok: true, features: base } }, reactRuntime)
+  let tree = instance.rerender()
+  assert.match(textOf(tree), /工具 workspace_create 未注册或已停用/)
+  assert.equal(all(tree, (node) => node.type === 'input').length, 0, 'the add form is unavailable when workspace_create is off')
+  const rowNode = all(tree, (node) => node.type === ui.WorkspaceRow)[0]
+  assert.ok(rowNode)
+  const row = mount(ui.WorkspaceRow, rowNode.props, reactRuntime)
+  const labels = plain(menuLabels(menuFor(row.tree, ui)))
+  assert.equal(labels.includes('新建会话'), false)
+  assert.ok(labels.includes('重命名'))
+  row.unmount()
+  instance.unmount()
+
+  const approvalCaps = { ...base, 'panel.workspace.create': { available: true, approval: true, tool: 'workspace_create' } }
+  const created = mount(ui.WorkspacesView, { ...baseProps, capabilities: { ok: true, features: approvalCaps } }, reactRuntime)
+  tree = created.rerender()
+  const input = all(tree, (node) => node.type === 'input')[0]
+  input.props.onChange({ target: { value: '/new' } })
+  tree = created.rerender()
+  all(tree, (node) => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  tree = created.rerender()
+  assert.equal(called.some((entry) => entry[0] === 'create'), false, 'the first click only asks for confirmation')
+  const createPrompt = all(tree, (node) => node.type === ui.UiApprovalPrompt && node.props.feature === 'panel.workspace.create')[0]
+  assert.ok(createPrompt)
+  createPrompt.props.onConfirm()
+  await flush()
+  tree = created.rerender()
+  assert.equal(called.filter((entry) => entry[0] === 'create').length, 1)
+  assert.equal(called.find((entry) => entry[0] === 'create')[1].path, '/new')
+  created.unmount()
+
+  const listApproval = { ...base, 'panel.workspaces': { available: true, approval: true, tool: 'workspace_list' } }
+  const gated = mount(ui.WorkspacesView, { ...baseProps, capabilities: { ok: true, features: listApproval } }, reactRuntime)
+  tree = gated.rerender()
+  assert.equal(all(tree, (node) => node.type === ui.WorkspaceRow).length, 0)
+  const listPrompt = all(tree, (node) => node.type === ui.UiApprovalPrompt && node.props.feature === 'panel.workspaces')[0]
+  assert.ok(listPrompt)
+  listPrompt.props.onConfirm()
+  tree = gated.rerender()
+  assert.equal(all(tree, (node) => node.type === ui.WorkspaceRow).length, 1)
+  gated.unmount()
+
+  const listOff = { ...base, 'panel.workspaces': { available: false, approval: false, tool: 'workspace_list' } }
+  const off = mount(ui.WorkspacesView, { ...baseProps, capabilities: { ok: true, features: listOff } }, reactRuntime)
+  tree = off.rerender()
+  assert.match(textOf(tree), /工具 workspace_list 未注册或已停用/)
+  assert.equal(all(tree, (node) => node.type === ui.WorkspaceRow).length, 0)
+  off.unmount()
+})
+
+test('SessionRow hides unavailable verbs and asks before an approval-gated pin', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const calls = []
+  const actions = {
+    openSession: () => true,
+    async pinSession(id) { calls.push(['pin', id]) },
+    async unpinSession(id) { calls.push(['unpin', id]) },
+    async markSession(id, unread) { calls.push(['mark', id, unread]) },
+    async renameSession(id, title) { calls.push(['rename', id, title]) },
+    async archiveSession(id) { calls.push(['archive', id]) }
+  }
+  const features = {
+    'panel.session.pin': { available: true, approval: true, tool: 'session_pin' },
+    'panel.session.mark': { available: false, approval: false, tool: 'session_mark' },
+    'panel.session.rename': { available: true, approval: false, tool: 'session_set_info' },
+    'panel.session.archive': { available: false, approval: false, tool: 'session_archive' },
+    'panel.session.unarchive': { available: false, approval: false, tool: 'session_unarchive' }
+  }
+  const instance = mount(ui.SessionRow, {
+    t: undefined,
+    session: { id: 's-1', title: 'Mine' },
+    workspaceTitle: 'Demo',
+    archived: false,
+    pinned: false,
+    status: {},
+    actions,
+    useSessionAccess: () => true,
+    capabilities: { ok: true, features },
+    onNotice: () => {}
+  }, reactRuntime)
+  let tree = instance.rerender()
+  assert.deepEqual(plain(menuLabels(menuFor(tree, ui))), ['打开', '置顶', '重命名'])
+  tree = chooseMenuOption(instance, ui, '置顶')
+  assert.equal(calls.length, 0, 'the pin waits for its confirmation')
+  tree = instance.rerender()
+  const pinPrompt = all(tree, (node) => node.type === ui.UiApprovalPrompt && node.props.feature === 'panel.session.pin')[0]
+  assert.ok(pinPrompt)
+  pinPrompt.props.onConfirm()
+  await flush()
+  assert.deepEqual(plain(calls), [['pin', 's-1']])
+  instance.unmount()
+})
+
+test('SessionSearchView hides when session_search is off and confirms when it requires approval', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const payloads = []
+  const actions = {
+    async searchSessions(payload) {
+      payloads.push(payload)
+      return { ok: true, total: 0, returned: 0, truncated: false, durationMs: 1, sessions: [] }
+    }
+  }
+  const off = { ok: true, features: { 'panel.search': { available: false, approval: false, tool: 'session_search' } } }
+  let instance = mount(ui.SessionSearchView, { t: undefined, actions, workspaces: [], capabilities: off }, reactRuntime)
+  let tree = instance.rerender()
+  assert.match(textOf(tree), /工具 session_search 未注册或已停用/)
+  assert.equal(all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox').length, 0)
+  instance.unmount()
+
+  const approval = { ok: true, features: { 'panel.search': { available: true, approval: true, tool: 'session_search' } } }
+  instance = mount(ui.SessionSearchView, { t: undefined, actions, workspaces: [], capabilities: approval }, reactRuntime)
+  tree = instance.rerender()
+  const box = all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0]
+  box.props.onChange({ target: { value: 'needle' } })
+  tree = instance.rerender()
+  all(tree, (node) => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  assert.equal(payloads.length, 0, 'the first submit only asks for confirmation')
+  tree = instance.rerender()
+  const searchPrompt = all(tree, (node) => node.type === ui.UiApprovalPrompt && node.props.feature === 'panel.search')[0]
+  assert.ok(searchPrompt)
+  searchPrompt.props.onConfirm()
+  await flush()
+  instance.rerender()
+  assert.equal(payloads.length, 1)
+  assert.equal(payloads[0].pattern, 'needle')
+  assert.equal(payloads[0].confirm, true)
+  instance.unmount()
+})
+
+test('SessionManageDialog gates the detail read and runtime actions on their tools', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const calls = []
+  const actions = {
+    async sessionDetail(id, options) { calls.push(['detail', id, options]); return sampleManageDetail() },
+    async sessionModels(options) { calls.push(['models', options]); return { providers: [], models: [] } },
+    async sessionAction(id, action, payload) { calls.push(['action', action, payload]); return { ok: true, cancelled: true, changed: true } },
+    async refreshSessions() {}
+  }
+  const features = {
+    'panel.session.manage': { available: true, approval: true, tool: 'session_info' },
+    'panel.session.cancel': { available: true, approval: true, tool: 'session_cancel' },
+    'panel.session.stop': { available: false, approval: false, tool: 'session_stop' },
+    'panel.session.continue': { available: false, approval: false, tool: 'session_acquiesce_and_continue' },
+    'panel.session.jumpWait': { available: true, approval: false, tool: 'session_jump_wait' },
+    'panel.session.queueUpdate': { available: true, approval: false, tool: 'session_queue_update' },
+    'panel.session.queue': { available: true, approval: false, tool: 'session_queue' },
+    'panel.session.state': { available: true, approval: false, tool: 'session_state' },
+    'panel.session.usage': { available: true, approval: false, tool: 'session_total_usage' },
+    'panel.session.subagents': { available: true, approval: false, tool: 'session_subagent_list' },
+    'panel.session.recent': { available: true, approval: false, tool: 'session_last_step' },
+    'panel.session.modelCatalog': { available: true, approval: false, tool: 'session_model_catalog' },
+    'panel.session.model': { available: true, approval: false, tool: 'session_model' },
+    'panel.session.access': { available: true, approval: true, tool: 'session_access' },
+    'panel.session.order': { available: true, approval: false, tool: 'workspace_info' }
+  }
+  const instance = mount(ui.SessionManageDialog, {
+    t: undefined,
+    sessionId: 's-1',
+    session: { id: 's-1', title: 'My Session' },
+    actions,
+    workspaces: [],
+    capabilities: { ok: true, features },
+    onClose: () => {},
+    onNotice: () => {}
+  }, reactRuntime)
+  let tree = instance.rerender()
+  assert.equal(calls.length, 0, 'the detail request waits for the approval confirmation')
+  const detailPrompt = all(tree, (node) => node.type === ui.UiApprovalPrompt && node.props.feature === 'panel.session.manage')[0]
+  assert.ok(detailPrompt)
+  detailPrompt.props.onConfirm()
+  await flush()
+  tree = instance.rerender()
+  await flush()
+  await flush()
+  tree = instance.rerender()
+  await flush()
+  tree = instance.rerender()
+  assert.deepEqual(plain(calls[0]), ['detail', 's-1', { confirmed: true }])
+  tree = openManageTab(instance, '运行')
+  const cancel = button(tree, '取消当前回合')
+  assert.equal(cancel.props.disabled, false)
+  cancel.props.onClick()
+  tree = instance.rerender()
+  assert.equal(calls.filter((entry) => entry[0] === 'action').length, 0, 'the cancel action waits for confirmation')
+  const cancelPrompt = all(tree, (node) => node.type === ui.UiApprovalPrompt && node.props.feature === 'panel.session.cancel')[0]
+  assert.ok(cancelPrompt)
+  cancelPrompt.props.onConfirm()
+  await flush()
+  await flush()
+  tree = instance.rerender()
+  await flush()
+  tree = instance.rerender()
+  const actionCall = calls.find((entry) => entry[0] === 'action')
+  assert.equal(actionCall[1], 'cancel')
+  assert.equal(actionCall[2].confirm, true)
+  const stop = all(tree, (node) => node.type === 'button' && textOf(node).trim() === '停止并清空队列')[0]
+  assert.equal(stop.props.disabled, true, 'stop is unavailable while session_stop is unregistered')
+  instance.unmount()
+})
+
+test('ContinueNudge hides without its tool and asks twice when approval is required', async () => {
+  const fetchCalls = []
+  const fetchStub = async (url, init) => {
+    fetchCalls.push({ url, init })
+    if (url === '/session-utils/api/token') return { ok: true, status: 200, json: async () => ({ token: 'tok' }) }
+    return { ok: true, status: 200, json: async () => ({ ok: true }) }
+  }
+  const off = await loadClient({ fetch: fetchStub })
+  const hidden = mount(off.ui.ContinueNudge, {
+    t: undefined,
+    sessionId: 's-1',
+    capabilities: { ok: true, features: { 'composer.continue': { available: false, approval: false, tool: 'session_acquiesce_and_continue' } } }
+  }, off.reactRuntime)
+  assert.equal(hidden.tree, null)
+  hidden.unmount()
+
+  const on = await loadClient({ fetch: fetchStub })
+  const instance = mount(on.ui.ContinueNudge, {
+    t: undefined,
+    sessionId: 's-1',
+    capabilities: { ok: true, features: { 'composer.continue': { available: true, approval: true, tool: 'session_acquiesce_and_continue' } } }
+  }, on.reactRuntime)
+  let tree = instance.rerender()
+  let buttons = all(tree, (node) => node.type === 'button')
+  assert.equal(buttons.length, 2)
+  buttons[0].props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await flush()
+  assert.equal(fetchCalls.length, 0, 'the first click only arms the confirmation')
+  tree = instance.rerender()
+  buttons = all(tree, (node) => node.type === 'button')
+  assert.equal(textOf(buttons[0]).trim(), '确认')
+  buttons[0].props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await flush()
+  await flush()
+  const post = fetchCalls.find((call) => call.url === '/session-utils/api/continue/trigger')
+  assert.ok(post, 'the second click posts the nudge')
+  assert.equal(JSON.parse(post.init.body).confirm, true)
+  assert.equal(JSON.parse(post.init.body).mode, 'continue')
+  instance.unmount()
+})

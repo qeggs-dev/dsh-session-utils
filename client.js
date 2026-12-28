@@ -138,6 +138,7 @@ window.__ModuleLoader__.load({
     const CONTINUE_TRIGGER_URL = '/session-utils/api/continue/trigger'
     const LIVE_EVENTS_URL = '/session-utils/api/events'
     const USAGE_URL = '/session-utils/api/usage'
+    const CAPABILITIES_URL = '/session-utils/api/capabilities'
 
     /**
      * Shared token cache for the composer controls' POST actions. One cache
@@ -280,7 +281,7 @@ window.__ModuleLoader__.load({
         tools: Object.freeze([
           'session_list', 'session_exists', 'session_info', 'session_active', 'session_subagent_list',
           'session_last_step', 'session_search', 'session_history', 'session_state', 'session_queue',
-          'session_projections', 'session_command_list', 'session_total_usage'
+          'session_projections', 'session_command_list', 'session_total_usage', 'session_model_catalog'
         ])
       },
       {
@@ -290,6 +291,7 @@ window.__ModuleLoader__.load({
           'session_create', 'session_set_info', 'session_model', 'session_send',
           'session_wait', 'session_cancel_sleep', 'session_cancel_wait', 'session_cancel',
           'session_stop', 'session_jump_wait', 'session_acquiesce_and_continue', 'session_pin',
+          'session_pause', 'session_background',
           'session_mark', 'session_reorder', 'session_ungroup', 'session_fork', 'session_move',
           'session_archive', 'session_unarchive', 'session_export', 'session_import',
           'session_access', 'session_queue_update', 'session_command_run', 'session_attachment'
@@ -503,6 +505,9 @@ window.__ModuleLoader__.load({
       'tv.title.session_cancel': '取消当前轮次',
       'tv.title.session_acquiesce_and_continue': '继续目标任务',
       'tv.title.session_jump_wait': '结束等待',
+      'tv.title.session_pause': '暂停 Agent 循环',
+      'tv.title.session_background': '等待与工具转后台',
+      'tv.title.session_model_catalog': '模型目录',
       'tv.title.session_last_step': '最近会话事件',
       'tv.title.session_total_usage': '会话用量',
       'tv.title.session_subagent_list': '子代理列表',
@@ -576,6 +581,9 @@ window.__ModuleLoader__.load({
       'tv.title.session_cancel': 'Cancel current turn',
       'tv.title.session_acquiesce_and_continue': 'Continue task',
       'tv.title.session_jump_wait': 'End waits',
+      'tv.title.session_pause': 'Pause agent loop',
+      'tv.title.session_background': 'Background waits and tools',
+      'tv.title.session_model_catalog': 'Model catalog',
       'tv.title.session_last_step': 'Recent session events',
       'tv.title.session_total_usage': 'Session usage',
       'tv.title.session_subagent_list': 'List subagents',
@@ -705,6 +713,11 @@ window.__ModuleLoader__.load({
       'ui.search.scopeHint.non_user_input': '匹配其他会话或插件发来的非用户消息。',
       'ui.search.scopeHint.session_log': '匹配所有事件类型及其原始数据，范围最广。',
       'ui.search.required': '请输入要搜索的文本。',
+      'ui.gate.unavailable': '工具 {tool} 未注册或已停用，此功能不可用。',
+      'ui.gate.approval': '工具 {tool} 需要审批，确认执行此操作？',
+      'ui.gate.confirm': '确认',
+      'ui.gate.cancel': '取消',
+      'ui.gate.clickAgain': '需审批确认，再次点击执行',
       'ui.search.summary': '{total} 条匹配 · {returned} 条已显示 · {sessions} 个会话 · {ms} ms',
       'ui.search.truncated': '仅显示前 {returned} 条匹配。',
       'ui.search.stoppedEarly': '已达到扫描预算，结果可能不完整。',
@@ -1010,6 +1023,11 @@ window.__ModuleLoader__.load({
       'ui.search.scopeHint.non_user_input': 'Matches user-role messages from other sessions or plugins.',
       'ui.search.scopeHint.session_log': 'Matches every event type and its raw data; broadest scope.',
       'ui.search.required': 'Enter text to search for.',
+      'ui.gate.unavailable': 'Tool {tool} is not registered or is disabled, so this feature is unavailable.',
+      'ui.gate.approval': 'Tool {tool} requires approval. Run this action?',
+      'ui.gate.confirm': 'Confirm',
+      'ui.gate.cancel': 'Cancel',
+      'ui.gate.clickAgain': 'Approval required: click again to run',
       'ui.search.summary': '{total} matches · {returned} shown · {sessions} sessions · {ms} ms',
       'ui.search.truncated': 'Showing only the first {returned} matches.',
       'ui.search.stoppedEarly': 'The scan budget was reached; results may be incomplete.',
@@ -1341,6 +1359,92 @@ window.__ModuleLoader__.load({
       })
     }
 
+    /* --- UI/tool capability contract --------------------------------------- */
+
+    /** Shared capability payload: UI features gate on their mirrored tools. */
+    const CAPABILITIES = { value: null, pending: null, listeners: new Set() }
+
+    /** Accept only a payload with a feature map; anything else is ignored. */
+    function capabilitiesPayload(value) {
+      if (value === null || typeof value !== 'object') return null
+      if (value.features === null || typeof value.features !== 'object') return null
+      return value
+    }
+
+    /** Publish one capability snapshot to every subscribed control. */
+    function notifyCapabilities(next) {
+      CAPABILITIES.value = next
+      for (const listener of [...CAPABILITIES.listeners]) {
+        try {
+          listener(next)
+        } catch {
+          // One broken observer must not starve the other controls.
+        }
+      }
+    }
+
+    /** Fetch the capability payload; concurrent callers share one request. */
+    function loadUiCapabilities(force = false) {
+      if (CAPABILITIES.pending !== null && force !== true) return CAPABILITIES.pending
+      const pending = apiGet(CAPABILITIES_URL).then((payload) => {
+        const normalized = capabilitiesPayload(payload)
+        if (normalized !== null) notifyCapabilities(normalized)
+        return normalized
+      }).catch(() => CAPABILITIES.value).finally(() => {
+        if (CAPABILITIES.pending === pending) CAPABILITIES.pending = null
+      })
+      CAPABILITIES.pending = pending
+      return pending
+    }
+
+    /** Re-read capabilities after the settings page changed tool state. */
+    function refreshCapabilities() {
+      return loadUiCapabilities(true)
+    }
+
+    /**
+     * Capability of one UI feature. A missing payload (legacy Host or isolated
+     * unit tests) fails open so the control keeps its historical behaviour;
+     * Host routes still enforce the real tool state.
+     *
+     * @param {object | null | undefined} capabilities - capability payload.
+     * @param {string} featureId - UI_FEATURES key.
+     * @returns {{ available: boolean, approval: boolean, tool: string, reason: string }} access.
+     */
+    function featureCapability(capabilities, featureId) {
+      const fallback = { available: true, approval: false, tool: '', reason: '' }
+      if (capabilities === null || capabilities === undefined || typeof capabilities !== 'object') return fallback
+      const features = capabilities.features
+      if (features === null || typeof features !== 'object') return fallback
+      const entry = features[featureId]
+      if (entry === null || typeof entry !== 'object') return fallback
+      return {
+        available: entry.available !== false,
+        approval: entry.approval === true,
+        tool: typeof entry.tool === 'string' ? entry.tool : '',
+        reason: typeof entry.reason === 'string' ? entry.reason : ''
+      }
+    }
+
+    /** React hook bound to the shared capability store (tests may override). */
+    function useCapabilities(override) {
+      const [value, setValue] = React.useState(() => override !== undefined ? override : CAPABILITIES.value)
+      React.useEffect(() => {
+        if (override !== undefined) return undefined
+        let alive = true
+        const listener = (next) => { if (alive) setValue(next) }
+        CAPABILITIES.listeners.add(listener)
+        void loadUiCapabilities(false).then((next) => {
+          if (alive && next !== null) setValue(next)
+        })
+        return () => {
+          alive = false
+          CAPABILITIES.listeners.delete(listener)
+        }
+      }, [override])
+      return override !== undefined ? override : value
+    }
+
     /* --- Live Session state (event-driven composer controls) ------------- */
 
     /** One shared EventSource bucket per Session; controls subscribe to it. */
@@ -1581,6 +1685,7 @@ window.__ModuleLoader__.load({
         }).then((body) => {
           setState((current) => current === null ? current : { ...current, approval: body.approval })
           setSaved(t('saved'))
+          void refreshCapabilities()
         }, (err) => {
           setError(t('saveFailed') + ': ' + String(err?.message ?? err))
         }).finally(() => setBusy(false))
@@ -1600,6 +1705,7 @@ window.__ModuleLoader__.load({
         }).then((body) => {
           setState((current) => current === null ? current : { ...current, approval: body.approval })
           setSaved(t('saved'))
+          void refreshCapabilities()
         }, (err) => {
           setError(t('saveFailed') + ': ' + String(err?.message ?? err))
         }).finally(() => setBusy(false))
@@ -1634,6 +1740,7 @@ window.__ModuleLoader__.load({
             body: JSON.stringify({ approval })
           })
           setSaved(t('saved'))
+          void refreshCapabilities()
           setTimeout(load, 1000)
         } catch (err) {
           setError(t('saveFailed') + ': ' + String(err?.message ?? err))
@@ -1922,8 +2029,11 @@ window.__ModuleLoader__.load({
     function SessionIdCopy(props) {
       const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
       const t = typeof props.t === 'function' ? props.t : (key) => FALLBACK[key] ?? key
+      const capabilities = useCapabilities(props.capabilities)
+      const copyCap = featureCapability(capabilities, 'composer.idCopy')
       const [state, setState] = React.useState('idle')
       const [hover, setHover] = React.useState(false)
+      const [confirming, setConfirming] = React.useState(false)
 
       React.useEffect(() => {
         if (state === 'idle') return undefined
@@ -1931,8 +2041,8 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(timer)
       }, [state])
 
-      const label = state === 'copied' ? t('copied') : state === 'failed' ? t('failed') : t('copy')
-      const text = state === 'copied' ? t('copied') : state === 'failed' ? t('failed') : t('button')
+      const label = confirming ? t('ui.gate.confirm') : state === 'copied' ? t('copied') : state === 'failed' ? t('failed') : t('copy')
+      const text = confirming ? t('ui.gate.confirm') : state === 'copied' ? t('copied') : state === 'failed' ? t('failed') : t('button')
       const color = state === 'failed'
         ? 'var(--dsw-alias-state-error-primary)'
         : state === 'copied'
@@ -1943,16 +2053,22 @@ window.__ModuleLoader__.load({
         event.preventDefault()
         event.stopPropagation()
         if (sessionId.length === 0) return
+        if (copyCap.approval && confirming !== true) {
+          setConfirming(true)
+          return
+        }
+        setConfirming(false)
         Promise.resolve()
           .then(() => copyText(sessionId))
           .then(() => setState('copied'), () => setState('failed'))
       }
 
+      if (!copyCap.available) return null
       return h(
         'button',
         {
           type: 'button',
-          title: `${label}\n${sessionId}`,
+          title: confirming ? t('ui.gate.clickAgain') : `${label}\n${sessionId}`,
           'aria-label': label,
           onClick,
           onMouseEnter: () => setHover(true),
@@ -2063,9 +2179,12 @@ window.__ModuleLoader__.load({
       const useSession = typeof props.useSession === 'function' ? props.useSession : noSession
       const running = useSession((state) => state?.running === true) === true
 
+      const capabilities = useCapabilities(props.capabilities)
+      const pauseCap = featureCapability(capabilities, 'composer.pause')
       const [gate, setGate] = React.useState({ paused: false, held: 0 })
       const [available, setAvailable] = React.useState(false)
       const [phase, setPhase] = React.useState('idle')
+      const [confirming, setConfirming] = React.useState(false)
       // Whether the Host has answered at least once. One failed poll must not
       // make the switch vanish; only a Host that never answers means this
       // plugin's package half is not composed.
@@ -2101,7 +2220,7 @@ window.__ModuleLoader__.load({
         }
       }, [sessionId])
 
-      if (!available || sessionId.length === 0) return null
+      if (!available || sessionId.length === 0 || !pauseCap.available) return null
       // The switch belongs to a turn that is running. While the Session is idle
       // it stays visible only when it is still latched on, so a pause left over
       // from Stop can always be switched off again — and an idle conversation
@@ -2114,7 +2233,9 @@ window.__ModuleLoader__.load({
       // rendering the stale "suspended" state from the previous turn.
       const held = running && gate.held > 0
 
-      const label = busy
+      const label = confirming
+        ? t('ui.gate.confirm')
+        : busy
         ? t('pause.busy')
         : failed
           ? t('pause.failed')
@@ -2125,7 +2246,9 @@ window.__ModuleLoader__.load({
               : running
                 ? t('pause.arming')
                 : t('pause.paused')
-      const hint = !gate.paused
+      const hint = confirming
+        ? t('ui.gate.clickAgain')
+        : !gate.paused
         ? t('pause.pauseHint')
         : held
           ? t('pause.heldHint')
@@ -2135,12 +2258,17 @@ window.__ModuleLoader__.load({
 
       const onClick = () => {
         if (busy) return
+        if (pauseCap.approval && confirming !== true) {
+          setConfirming(true)
+          return
+        }
+        setConfirming(false)
         const next = !gate.paused
         setPhase('busy')
         // Optimistic: the switch must feel like a switch. The Host's answer
         // replaces this state a moment later.
         setGate((current) => ({ ...current, paused: next }))
-        apiPost(PAUSE_SET_URL, { sessionId, paused: next }).then(
+        apiPost(PAUSE_SET_URL, { sessionId, paused: next, ...(pauseCap.approval ? { confirm: true } : {}) }).then(
           (payload) => {
             setGate((current) => ({
               ...current,
@@ -2193,8 +2321,8 @@ window.__ModuleLoader__.load({
      * @param {'continue' | 'acquiesce'} mode - which half was pressed.
      * @returns {Promise<void>} resolves once the Host accepted the message.
      */
-    async function requestNudge(sessionId, mode) {
-      const payload = await apiPost(CONTINUE_TRIGGER_URL, { sessionId, mode })
+    async function requestNudge(sessionId, mode, confirmed) {
+      const payload = await apiPost(CONTINUE_TRIGGER_URL, { sessionId, mode, ...(confirmed === true ? { confirm: true } : {}) })
       if (payload?.ok !== true) {
         throw new Error(typeof payload?.error === 'string' ? payload.error : 'nudge request was refused')
       }
@@ -2244,8 +2372,11 @@ window.__ModuleLoader__.load({
       const t = typeof props.t === 'function' ? props.t : fallbackTranslate
       const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
       // `side` is the half that owns the current phase; `state` is that phase.
+      const capabilities = useCapabilities(props.capabilities)
+      const continueCap = featureCapability(capabilities, 'composer.continue')
       const [phase, setPhase] = React.useState({ side: null, state: 'idle' })
       const [hovered, setHovered] = React.useState(null)
+      const [confirmingMode, setConfirmingMode] = React.useState(null)
 
       const groupRef = React.useRef(null)
       const [compact, setCompact] = React.useState(false)
@@ -2302,6 +2433,7 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(timer)
       }, [phase])
 
+      if (!continueCap.available) return null
       const busy = phase.state === 'busy'
       const inert = busy || sessionId.length === 0
 
@@ -2309,9 +2441,14 @@ window.__ModuleLoader__.load({
         event.preventDefault()
         event.stopPropagation()
         if (inert) return
+        if (continueCap.approval && confirmingMode !== mode) {
+          setConfirmingMode(mode)
+          return
+        }
+        setConfirmingMode(null)
         setPhase({ side: mode, state: 'busy' })
         Promise.resolve()
-          .then(() => requestNudge(sessionId, mode))
+          .then(() => requestNudge(sessionId, mode, continueCap.approval))
           .then(() => setPhase({ side: mode, state: 'sent' }), (error) => {
             console.error('[session-utils] continue', error)
             setPhase({ side: mode, state: 'failed' })
@@ -2320,6 +2457,7 @@ window.__ModuleLoader__.load({
 
       /** One half's label: its own outcome while it owns the phase, else its name. */
       const labelOf = (side, key) => {
+        if (confirmingMode === side && phase.state === 'idle') return t('ui.gate.confirm')
         if (phase.side !== side) return t(key)
         if (phase.state === 'busy') return t('continue.busy')
         if (phase.state === 'sent') return t('continue.sent')
@@ -2330,7 +2468,7 @@ window.__ModuleLoader__.load({
       const segment = (side, key, titleKey, glyph) => {
         const state = phase.side === side ? phase.state : 'idle'
         const label = labelOf(side, key)
-        const title = t(titleKey)
+        const title = confirmingMode === side && phase.state === 'idle' ? t('ui.gate.clickAgain') : t(titleKey)
         const active = hovered === side && !inert
         return h(
           'button',
@@ -2375,6 +2513,7 @@ window.__ModuleLoader__.load({
           role: 'group',
           className: 'session-utils-continue-group',
           'data-compact': compact ? 'true' : undefined,
+          'data-confirming': confirmingMode === null ? undefined : 'true',
           'aria-label': `${t('continue.continue')} / ${t('continue.acquiesce')}`,
           style: {
             display: 'inline-flex',
@@ -2384,7 +2523,7 @@ window.__ModuleLoader__.load({
             overflow: 'hidden'
           }
         },
-        h('style', { key: 'session-utils-continue-style' }, '.session-utils-continue-group[data-compact="true"] .session-utils-continue-label{display:none}'),
+        h('style', { key: 'session-utils-continue-style' }, '.session-utils-continue-group[data-compact="true"] .session-utils-continue-label{display:none} .session-utils-continue-group[data-confirming="true"] .session-utils-continue-label{display:inline!important}'),
         segment('continue', 'continue.continue', 'continue.continueTitle', ContinueGlyph),
         segment('acquiesce', 'continue.acquiesce', 'continue.acquiesceTitle', ContinueCheckGlyph)
       )
@@ -2462,10 +2601,14 @@ window.__ModuleLoader__.load({
     function InterruptWaitButton(props) {
       const t = typeof props.t === 'function' ? props.t : fallbackTranslate
       const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
+      const capabilities = useCapabilities(props.capabilities)
+      const cancelCap = featureCapability(capabilities, 'composer.waitCancel')
+      const backgroundCap = featureCapability(capabilities, 'composer.waitBackground')
       const [waits, setWaits] = React.useState([])
       const [tool, setTool] = React.useState(null)
       const [shellEnabled, setShellEnabled] = React.useState(true)
       const [phase, setPhase] = React.useState('idle')
+      const [confirming, setConfirming] = React.useState('')
 
       React.useEffect(() => {
         if (sessionId.length === 0) return undefined
@@ -2491,6 +2634,9 @@ window.__ModuleLoader__.load({
       const count = waits.length
       const showTool = tool !== null && shellEnabled === true
       if (count === 0 && !showTool) return null
+      const showCancel = count > 0 && cancelCap.available
+      const showBackground = (count > 0 || showTool) && backgroundCap.available
+      if (!showCancel && !showBackground) return null
 
       const busy = phase === 'busy'
       const toolOnly = count === 0
@@ -2502,8 +2648,13 @@ window.__ModuleLoader__.load({
 
       const onCancel = () => {
         if (busy) return
+        if (cancelCap.approval && confirming !== 'cancel') {
+          setConfirming('cancel')
+          return
+        }
+        setConfirming('')
         setPhase('busy')
-        apiPost(WAIT_CANCEL_URL, { sessionId })
+        apiPost(WAIT_CANCEL_URL, { sessionId, ...(cancelCap.approval ? { confirm: true } : {}) })
           .then((payload) => {
             if (payload?.ok !== true) {
               throw new Error(typeof payload?.error === 'string' ? payload.error : 'interrupt request was refused')
@@ -2520,9 +2671,14 @@ window.__ModuleLoader__.load({
 
       const onBackground = () => {
         if (busy) return
+        if (backgroundCap.approval && confirming !== 'background') {
+          setConfirming('background')
+          return
+        }
+        setConfirming('')
         setPhase('busy')
         const targetUrl = toolOnly ? TOOL_BACKGROUND_URL : WAIT_BACKGROUND_URL
-        const targetBody = toolOnly ? { sessionId, callId: tool.callId } : { sessionId }
+        const targetBody = toolOnly ? { sessionId, callId: tool.callId, ...(backgroundCap.approval ? { confirm: true } : {}) } : { sessionId, ...(backgroundCap.approval ? { confirm: true } : {}) }
         apiPost(targetUrl, targetBody)
           .then((payload) => {
             if (payload?.ok !== true) {
@@ -2549,26 +2705,27 @@ window.__ModuleLoader__.load({
           'aria-label': hint,
           title: hint
         },
-          count === 0 ? null : h('button', {
+          !showCancel ? null : h('button', {
             type: 'button',
             className: 'session-utils-wait-button',
             disabled: busy,
             'aria-busy': busy ? 'true' : undefined,
+            title: confirming === 'cancel' ? t('ui.gate.clickAgain') : undefined,
             onClick: onCancel
           },
             h(SkipWaitIcon, { className: 'session-utils-wait-icon' }),
-            h('span', { className: 'session-utils-wait-label' }, busy ? t('wait.button.busy') : phase === 'error' ? t('wait.button.failed') : t('wait.button.label')),
+            h('span', { className: 'session-utils-wait-label' }, confirming === 'cancel' ? t('ui.gate.confirm') : busy ? t('wait.button.busy') : phase === 'error' ? t('wait.button.failed') : t('wait.button.label')),
             count > 1 ? h('span', { className: 'session-utils-wait-count' }, String(count)) : null),
-          h('button', {
+          !showBackground ? null : h('button', {
             type: 'button',
             className: 'session-utils-wait-button session-utils-wait-background',
             disabled: busy,
-            'aria-label': toolOnly ? t('wait.background.toolHint') : t('wait.background.hint'),
-            title: toolOnly ? t('wait.background.toolHint') : t('wait.background.hint'),
+            'aria-label': confirming === 'background' ? t('ui.gate.clickAgain') : toolOnly ? t('wait.background.toolHint') : t('wait.background.hint'),
+            title: confirming === 'background' ? t('ui.gate.clickAgain') : toolOnly ? t('wait.background.toolHint') : t('wait.background.hint'),
             onClick: onBackground
           },
             h(BackgroundIcon, { className: 'session-utils-wait-icon' }),
-            h('span', { className: 'session-utils-wait-label' }, busy ? t('wait.background.busy') : phase === 'error' ? t('wait.background.failed') : t('wait.background.label')))
+            h('span', { className: 'session-utils-wait-label' }, confirming === 'background' ? t('ui.gate.confirm') : busy ? t('wait.background.busy') : phase === 'error' ? t('wait.background.failed') : t('wait.background.label')))
         ))
     }
 
@@ -2864,6 +3021,10 @@ window.__ModuleLoader__.load({
       const useSessions = props.useSessions
       const useProjection = props.useProjection
 
+      const capabilities = useCapabilities(props.capabilities)
+      const usageCap = featureCapability(capabilities, 'composer.usage')
+      const [confirming, setConfirming] = React.useState(false)
+      const [usageApproved, setUsageApproved] = React.useState(false)
       const mode = props.usePerformanceUsage((value) => value)
       const mainUsage = useProjection('tokenUsage')
       const byId = useSessions((state) => state.byId)
@@ -2885,12 +3046,12 @@ window.__ModuleLoader__.load({
       // Old/cold subagent rows and projections may never reach the Client, so
       // ask the Host for the authoritative tree aggregate when descendants exist.
       React.useEffect(() => {
-        if (sessionId === '' || discoveredSessions === 0) {
+        if (sessionId === '' || discoveredSessions === 0 || (usageCap.approval && usageApproved !== true)) {
           setHostUsage(null)
           return undefined
         }
         let cancelled = false
-        apiGet(`${USAGE_URL}?session_id=${encodeURIComponent(sessionId)}`)
+        apiGet(`${USAGE_URL}?session_id=${encodeURIComponent(sessionId)}${usageCap.approval ? '&confirm=1' : ''}`)
           .then((payload) => {
             if (cancelled) return
             const next = hostUsageSummary(payload, sessionId)
@@ -2898,7 +3059,7 @@ window.__ModuleLoader__.load({
           })
           .catch(() => {})
         return () => { cancelled = true }
-      }, [sessionId, discoveredSessions, usageRefresh])
+      }, [sessionId, discoveredSessions, usageRefresh, usageCap.approval, usageApproved])
 
       const activeUsage = hostUsage !== null && hostUsage.sessionId === sessionId
         ? mergeUsageSummary(summary, hostUsage, mainUsage)
@@ -2988,13 +3149,21 @@ window.__ModuleLoader__.load({
         }
       }, [open, place])
 
-      if (!visible) return null
+      if (!visible || !usageCap.available) return null
 
       const totalText = formatTokens(activeUsage.total, t)
       const exactTotal = formatExactTokens(activeUsage.total, t)
       const pending = activeUsage.sessions - activeUsage.recorded
 
       const toggle = () => {
+        if (usageCap.approval && usageApproved !== true) {
+          if (confirming !== true) {
+            setConfirming(true)
+            return
+          }
+          setConfirming(false)
+          setUsageApproved(true)
+        }
         if (open) {
           setOpen(false)
           return
@@ -3070,10 +3239,11 @@ window.__ModuleLoader__.load({
               'aria-haspopup': 'dialog',
               'aria-expanded': open ? 'true' : 'false',
               'aria-label': t('usage.pill.aria', { value: totalText }),
+              title: confirming ? t('ui.gate.clickAgain') : undefined,
               onClick: toggle
             },
             SumIcon(),
-            h('span', { className: 'session-utils-usage-label' }, t('usage.pill.total', { value: totalText }))
+            h('span', { className: 'session-utils-usage-label' }, confirming ? t('ui.gate.confirm') : t('usage.pill.total', { value: totalText }))
           )
         ),
         portalled
@@ -3132,6 +3302,9 @@ window.__ModuleLoader__.load({
       session_cancel: { icon: 'IconCloseOutlineRegular' },
       session_acquiesce_and_continue: { icon: 'IconPlayOutlineRegular' },
       session_jump_wait: { icon: 'IconChevronRightOutlineRegular' },
+      session_pause: { icon: 'IconStopFillRegular' },
+      session_background: { icon: 'IconDownloadOutlineRegular' },
+      session_model_catalog: { icon: 'IconDataOutlineRegular' },
       session_last_step: { icon: 'IconClockOutlineRegular' },
       session_total_usage: { icon: 'IconDataOutlineRegular' },
       session_subagent_list: { icon: 'IconAgentsOutlineRegular' },
@@ -3489,13 +3662,19 @@ window.__ModuleLoader__.load({
           }
           return workspaces.archiveAllSessions(workspaceId)
         },
-        sessionDetail(sessionId) {
+        sessionDetail(sessionId, options) {
           if (typeof get !== 'function') return Promise.reject(new Error('session detail endpoint is unavailable'))
-          return get(UI_SESSION_DETAIL_URL + '?session_id=' + encodeURIComponent(sessionId))
+          const confirmed = options !== null && typeof options === 'object' && options.confirmed === true ? '&confirm=1' : ''
+          return get(UI_SESSION_DETAIL_URL + '?session_id=' + encodeURIComponent(sessionId) + confirmed)
         },
-        sessionModels() {
+        sessionModels(options) {
           if (typeof get !== 'function') return Promise.reject(new Error('session model endpoint is unavailable'))
-          return get(UI_SESSION_MODELS_URL)
+          const confirmed = options !== null && typeof options === 'object' && options.confirmed === true ? '?confirm=1' : ''
+          return get(UI_SESSION_MODELS_URL + confirmed)
+        },
+        uiCapabilities() {
+          if (typeof get !== 'function') return Promise.reject(new Error('capability endpoint is unavailable'))
+          return get(CAPABILITIES_URL)
         },
         sessionAction(sessionId, action, payload) {
           return post(UI_SESSION_ACTION_URL, { ...(payload ?? {}), sessionId, action })
@@ -3581,6 +3760,15 @@ window.__ModuleLoader__.load({
      * @param {object} props - label, items ({label, onSelect, danger?, disabled?}), busy.
      * @returns {object | null} the menu, or null when no option is available.
      */
+    /** Inline secondary confirmation for a UI feature whose mirrored tool needs approval. */
+    function UiApprovalPrompt(props) {
+      const t = typeof props.t === 'function' ? props.t : fallbackTranslate
+      return h('div', { className: 'su-ui-confirm', role: 'group', 'data-su-approval-confirm': props.feature ?? 'true' },
+        h('span', null, t('ui.gate.approval', { tool: props.tool })),
+        h('div', { className: 'su-ui-confirm-actions' },
+          h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: props.busy === true, onClick: props.onConfirm }, t('ui.gate.confirm')),
+          h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: props.busy === true, onClick: props.onCancel }, t('ui.gate.cancel'))))
+    }
     function RowMenu(props) {
       const items = (Array.isArray(props.items) ? props.items : []).filter((item) => item !== null && item !== undefined)
       const [open, setOpen] = React.useState(false)
@@ -3784,6 +3972,8 @@ window.__ModuleLoader__.load({
     /** One registered workspace row with inline rename, reorder and delete confirmation. */
     function WorkspaceRow(props) {
       const t = typeof props.t === 'function' ? props.t : fallbackTranslate
+      const capabilities = useCapabilities(props.capabilities)
+      const cap = (id) => featureCapability(capabilities, id)
       const workspace = props.workspace ?? {}
       const items = Array.isArray(props.items) ? props.items : [workspace]
       const index = typeof props.index === 'number' ? props.index : 0
@@ -3801,7 +3991,21 @@ window.__ModuleLoader__.load({
       const [confirmingAll, setConfirmingAll] = React.useState(false)
       const [pending, setPending] = React.useState('')
       const [error, setError] = React.useState('')
+      const [approvalRequest, setApprovalRequest] = React.useState(null)
       const busy = pending !== ''
+
+      const runGuarded = (featureId, action) => {
+        const c = cap(featureId)
+        if (!c.available) {
+          setError(t('ui.gate.unavailable', { tool: c.tool }))
+          return
+        }
+        if (c.approval) {
+          setApprovalRequest({ featureId, tool: c.tool, run: action })
+          return
+        }
+        action()
+      }
 
       const beginRename = () => {
         setDraft(title)
@@ -3815,18 +4019,7 @@ window.__ModuleLoader__.load({
         setError('')
         setEditing(false)
       }
-      const saveRename = async () => {
-        if (busy) return
-        const next = draft.trim()
-        if (next.length === 0) {
-          setError(t('ui.workspaces.titleRequired'))
-          return
-        }
-        if (next === String(workspace.title ?? '')) {
-          setEditing(false)
-          setError('')
-          return
-        }
+      const performRename = async (next) => {
         setPending('rename')
         setError('')
         try {
@@ -3838,6 +4031,20 @@ window.__ModuleLoader__.load({
         } finally {
           setPending('')
         }
+      }
+      const saveRename = () => {
+        if (busy) return
+        const next = draft.trim()
+        if (next.length === 0) {
+          setError(t('ui.workspaces.titleRequired'))
+          return
+        }
+        if (next === String(workspace.title ?? '')) {
+          setEditing(false)
+          setError('')
+          return
+        }
+        runGuarded('panel.workspace.rename', () => { void performRename(next) })
       }
       const moveTo = async (beforeId) => {
         if (busy) return
@@ -3854,12 +4061,13 @@ window.__ModuleLoader__.load({
       }
       const moveUp = () => {
         if (index <= 0) return
-        void moveTo(uiWorkspaceId(items[index - 1]))
+        const beforeId = uiWorkspaceId(items[index - 1])
+        runGuarded('panel.workspace.move', () => { void moveTo(beforeId) })
       }
       const moveDown = () => {
         if (index >= items.length - 1) return
         const anchor = index + 2 < items.length ? uiWorkspaceId(items[index + 2]) : undefined
-        void moveTo(anchor)
+        runGuarded('panel.workspace.move', () => { void moveTo(anchor) })
       }
       const remove = async () => {
         if (busy) return
@@ -3902,20 +4110,22 @@ window.__ModuleLoader__.load({
         const opened = actions.newSessionInWorkspace(id)
         if (opened === false) props.onNotice('error', t('ui.workspaces.newSessionFailed'))
       }
+      const requestStartSession = () => runGuarded('panel.workspace.newSession', startSession)
 
-      const canDrag = canReorder && typeof props.onHandleDragStart === 'function'
-      const dragLocked = busy || editing || confirming || confirmingAll || props.moving === true
+      const canMove = canReorder && cap('panel.workspace.move').available
+      const canDrag = canMove && typeof props.onHandleDragStart === 'function'
+      const dragLocked = busy || editing || confirming || confirmingAll || approvalRequest !== null || props.moving === true
       const menuItems = [
-        canStartSession ? { label: t('ui.workspaces.newSession'), disabled: busy, onSelect: startSession } : null,
-        canRename ? { label: t('ui.workspaces.rename'), disabled: busy, onSelect: beginRename } : null,
-        canReorder ? { label: t('ui.workspaces.up'), disabled: busy || index <= 0, onSelect: moveUp } : null,
-        canReorder ? { label: t('ui.workspaces.down'), disabled: busy || index >= items.length - 1, onSelect: moveDown } : null,
-        typeof actions.archiveAllSessions === 'function' ? {
+        canStartSession && cap('panel.workspace.newSession').available ? { label: t('ui.workspaces.newSession'), disabled: busy, onSelect: requestStartSession } : null,
+        canRename && cap('panel.workspace.rename').available ? { label: t('ui.workspaces.rename'), disabled: busy, onSelect: beginRename } : null,
+        canMove ? { label: t('ui.workspaces.up'), disabled: busy || index <= 0, onSelect: moveUp } : null,
+        canMove ? { label: t('ui.workspaces.down'), disabled: busy || index >= items.length - 1, onSelect: moveDown } : null,
+        typeof actions.archiveAllSessions === 'function' && cap('panel.workspace.archiveAll').available ? {
           label: t('ui.workspaces.archiveAll'),
           disabled: busy || (Number(props.sessionCount) || 0) <= 0,
           onSelect: () => { setError(''); setEditing(false); setConfirming(false); setConfirmingAll(true) }
         } : null,
-        canDelete ? { label: t('ui.workspaces.delete'), disabled: busy, danger: true, onSelect: () => { setError(''); setEditing(false); setConfirmingAll(false); setConfirming(true) } } : null
+        canDelete && cap('panel.workspace.delete').available ? { label: t('ui.workspaces.delete'), disabled: busy, danger: true, onSelect: () => { setError(''); setEditing(false); setConfirmingAll(false); setConfirming(true) } } : null
       ].filter((item) => item !== null)
 
       return h('div', {
@@ -3930,7 +4140,7 @@ window.__ModuleLoader__.load({
           if (typeof props.onRowDrop === 'function') props.onRowDrop(id, event)
         }
       },
-        canReorder
+        canMove
           ? h('span', {
               className: 'su-ui-drag-handle',
               role: 'img',
@@ -3965,21 +4175,29 @@ window.__ModuleLoader__.load({
                   onKeyDown: (event) => {
                     if (event.key === 'Enter') {
                       event.preventDefault()
-                      void saveRename()
+                      saveRename()
                     } else if (event.key === 'Escape') {
                       event.preventDefault()
                       if (!busy) cancelRename()
                     }
                   }
                 }),
-                h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy, onClick: () => { void saveRename() } }, pending === 'rename' ? t('ui.workspaces.save') + '…' : t('ui.workspaces.save')),
+                h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy, onClick: saveRename }, pending === 'rename' ? t('ui.workspaces.save') + '…' : t('ui.workspaces.save')),
                 h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy, onClick: cancelRename }, t('ui.workspaces.cancel')))
             : h('div', { className: 'su-ui-ws-title-row' },
                 h('span', { className: 'su-ui-ws-title' }, title),
                 h('span', { className: 'su-ui-ws-meta' }, t('ui.workspaces.sessions', { count: props.sessionCount ?? 0 }))),
           h('code', { className: 'su-ui-path', title: path }, path)),
-        !editing && !confirming && !confirmingAll ? h('div', { className: 'su-ui-ws-actions' },
+        !editing && !confirming && !confirmingAll && approvalRequest === null ? h('div', { className: 'su-ui-ws-actions' },
           h(RowMenu, { label: t('ui.row.more'), busy: busy || props.moving === true, items: menuItems })) : null,
+        approvalRequest !== null ? h(UiApprovalPrompt, {
+          t,
+          feature: approvalRequest.featureId,
+          tool: approvalRequest.tool,
+          busy,
+          onConfirm: () => { const req = approvalRequest; setApprovalRequest(null); req.run() },
+          onCancel: () => setApprovalRequest(null)
+        }) : null,
         confirmingAll ? h('div', { className: 'su-ui-confirm', role: 'group', 'aria-label': t('ui.workspaces.archiveAll') },
           h('span', null, t('ui.workspaces.archiveAllConfirm')),
           h('div', { className: 'su-ui-confirm-actions' },
@@ -3996,6 +4214,8 @@ window.__ModuleLoader__.load({
     /** Workspaces tab: register, rename, reorder and remove registrations. */
     function WorkspacesView(props) {
       const t = typeof props.t === 'function' ? props.t : fallbackTranslate
+      const capabilities = useCapabilities(props.capabilities)
+      const cap = (id) => featureCapability(capabilities, id)
       const snapshot = props.snapshot ?? {}
       const items = Array.isArray(snapshot.items) ? snapshot.items : []
       const archived = new Set(Array.isArray(snapshot.archivedSessionIds) ? snapshot.archivedSessionIds.map(String) : [])
@@ -4007,7 +4227,10 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = React.useState(null)
       const [drag, setDrag] = React.useState(null)
       const [movingId, setMovingId] = React.useState('')
+      const [approvalRequest, setApprovalRequest] = React.useState(null)
+      const [listApproved, setListApproved] = React.useState(false)
       const notify = (tone, text) => setNotice({ tone, text })
+      const requestApproval = (featureId, tool, run) => setApprovalRequest({ featureId, tool, run })
       const handleDragStart = (id, event) => {
         if (id === '' || movingId !== '') return
         try {
@@ -4040,7 +4263,7 @@ window.__ModuleLoader__.load({
         }
         if (drag.targetId !== targetId || drag.half !== half) setDrag({ ...drag, targetId, half })
       }
-      const commitDragMove = async (sourceId, targetId, half) => {
+      const commitDragMove = async (sourceId, targetId, half, confirmed) => {
         if (sourceId === targetId || movingId !== '' || typeof actions.moveWorkspace !== 'function') return
         const order = items.map(uiWorkspaceId)
         const targetIndex = order.indexOf(targetId)
@@ -4052,6 +4275,15 @@ window.__ModuleLoader__.load({
         if (insertAt < 0) return
         const nextOrder = [...rest.slice(0, insertAt), sourceId, ...rest.slice(insertAt)]
         if (nextOrder.join('\u0000') === order.join('\u0000')) return
+        const c = cap('panel.workspace.move')
+        if (!c.available) {
+          notify('error', t('ui.gate.unavailable', { tool: c.tool }))
+          return
+        }
+        if (c.approval && confirmed !== true) {
+          requestApproval('panel.workspace.move', c.tool, () => { void commitDragMove(sourceId, targetId, half, true) })
+          return
+        }
         setMovingId(sourceId)
         setNotice(null)
         try {
@@ -4069,19 +4301,13 @@ window.__ModuleLoader__.load({
         const half = drag.targetId === targetId ? (drag.half === 'after' ? 'after' : 'before') : 'before'
         const sourceId = drag.sourceId
         setDrag(null)
-        void commitDragMove(sourceId, targetId, half)
+        void commitDragMove(sourceId, targetId, half, false)
       }
-      const create = async () => {
-        if (busy) return
-        const absolutePath = path.trim()
-        if (absolutePath.length === 0) {
-          notify('error', t('ui.workspaces.pathRequired'))
-          return
-        }
+      const performCreate = async (absolutePath, titleValue) => {
         setBusy(true)
         setNotice(null)
         try {
-          const result = await actions.createWorkspace({ path: absolutePath, title })
+          const result = await actions.createWorkspace({ path: absolutePath, title: titleValue })
           const workspaceTitle = String(result?.workspace?.title ?? '') || absolutePath
           if (result?.created === true) {
             setPath('')
@@ -4096,15 +4322,35 @@ window.__ModuleLoader__.load({
           setBusy(false)
         }
       }
+      const create = () => {
+        if (busy) return
+        const absolutePath = path.trim()
+        if (absolutePath.length === 0) {
+          notify('error', t('ui.workspaces.pathRequired'))
+          return
+        }
+        const c = cap('panel.workspace.create')
+        if (!c.available) {
+          notify('error', t('ui.gate.unavailable', { tool: c.tool }))
+          return
+        }
+        if (c.approval) {
+          requestApproval('panel.workspace.create', c.tool, () => { void performCreate(absolutePath, title) })
+          return
+        }
+        void performCreate(absolutePath, title)
+      }
 
       const loading = snapshot.state === 'loading' && items.length === 0
       const loadError = snapshot.state === 'error'
         ? String(uiErrorMessage(snapshot.error))
         : ''
+      const createCap = cap('panel.workspace.create')
+      const listCap = cap('panel.workspaces')
 
       return h('div', { className: 'su-ui-view', 'data-su-view': 'workspaces' },
-        canCreate
-          ? h('form', { className: 'su-ui-card su-ui-add-card', 'aria-label': t('ui.workspaces.addTitle'), onSubmit: (event) => { event.preventDefault(); void create() } },
+        canCreate && createCap.available
+          ? h('form', { className: 'su-ui-card su-ui-add-card', 'aria-label': t('ui.workspaces.addTitle'), onSubmit: (event) => { event.preventDefault(); create() } },
               h('div', { className: 'su-ui-card-heading' },
                 h('span', { className: 'su-ui-icon-tile', 'aria-hidden': true }, h(UiIconPlus)),
                 h('div', null,
@@ -4118,7 +4364,15 @@ window.__ModuleLoader__.load({
                   h('span', null, t('ui.workspaces.titleLabel')),
                   h('input', { type: 'text', className: 'su-ui-input', value: title, disabled: busy, placeholder: t('ui.workspaces.titlePlaceholder'), onChange: (event) => setTitle(event.target.value) })),
                 h('button', { type: 'submit', className: 'su-ui-btn su-ui-btn-primary', disabled: busy }, busy ? t('ui.workspaces.adding') : t('ui.workspaces.add'))))
-          : h('div', { className: 'su-ui-card' }, h('div', { className: 'su-ui-muted' }, t('ui.workspaces.noPermissionCreate'))),
+          : h('div', { className: 'su-ui-card' }, h('div', { className: 'su-ui-muted' }, canCreate ? t('ui.gate.unavailable', { tool: createCap.tool }) : t('ui.workspaces.noPermissionCreate'))),
+        approvalRequest !== null ? h('div', { className: 'su-ui-card' }, h(UiApprovalPrompt, {
+          t,
+          feature: approvalRequest.featureId,
+          tool: approvalRequest.tool,
+          busy,
+          onConfirm: () => { const req = approvalRequest; setApprovalRequest(null); req.run() },
+          onCancel: () => setApprovalRequest(null)
+        })) : null,
         notice === null ? null : h('div', { className: 'su-ui-notice', 'data-tone': notice.tone, role: notice.tone === 'error' ? 'alert' : 'status' }, notice.text),
         h('div', { className: 'su-ui-card', 'aria-busy': loading ? 'true' : 'false' },
           h('div', { className: 'su-ui-card-head' },
@@ -4126,43 +4380,50 @@ window.__ModuleLoader__.load({
               h('span', { className: 'su-ui-icon-tile su-ui-icon-tile-sm', 'aria-hidden': true }, h(UiIconWorkspace)),
               h('h2', { className: 'su-ui-card-title' }, t('ui.workspaces.count', { count: items.length }))),
             h('span', { className: 'su-ui-muted' }, t('ui.workspaces.footer'))),
-          loading
-            ? h('div', { className: 'su-ui-muted su-ui-loading', role: 'status' }, t('ui.workspaces.loading'))
-            : loadError !== ''
-              ? h('div', { className: 'su-ui-notice', 'data-tone': 'error', role: 'alert' }, t('ui.workspaces.loadError', { message: loadError }))
-              : items.length === 0
-                ? h('div', { className: 'su-ui-muted' }, t('ui.workspaces.empty'))
-                : h('div', { className: 'su-ui-ws-list', role: 'list' },
-                    items.map((workspace, index) => {
-                      const id = uiWorkspaceId(workspace)
-                      const sessionIds = Array.isArray(workspace.sessionIds) ? workspace.sessionIds : []
-                      const sessionCount = sessionIds.filter((sessionId) => !archived.has(String(sessionId))).length
-                      const dragging = drag !== null && drag.sourceId === id
-                      const dropMarker = drag !== null && drag.targetId === id ? drag.half : ''
-                      return h('div', { key: id || String(index), role: 'listitem' },
-                        h(WorkspaceRow, {
-                          workspace,
-                          items,
-                          index,
-                          sessionCount,
-                          t,
-                          actions,
-                          useWorkspaceAccess: props.useWorkspaceAccess,
-                          onNotice: notify,
-                          dragMarker: dropMarker,
-                          dragging,
-                          moving: movingId === id,
-                          onHandleDragStart: handleDragStart,
-                          onHandleDragEnd: handleDragEnd,
-                          onRowDragOver: handleDragOver,
-                          onRowDrop: handleDrop
-                        }))
-                    }))))
+          !listCap.available
+            ? h('div', { className: 'su-ui-notice', 'data-tone': 'error', role: 'alert', 'data-su-gate': 'unavailable' }, t('ui.gate.unavailable', { tool: listCap.tool }))
+            : listCap.approval && listApproved !== true
+              ? h(UiApprovalPrompt, { t, feature: 'panel.workspaces', tool: listCap.tool, onConfirm: () => setListApproved(true), onCancel: () => {} })
+              : loading
+                ? h('div', { className: 'su-ui-muted su-ui-loading', role: 'status' }, t('ui.workspaces.loading'))
+                : loadError !== ''
+                  ? h('div', { className: 'su-ui-notice', 'data-tone': 'error', role: 'alert' }, t('ui.workspaces.loadError', { message: loadError }))
+                  : items.length === 0
+                    ? h('div', { className: 'su-ui-muted' }, t('ui.workspaces.empty'))
+                    : h('div', { className: 'su-ui-ws-list', role: 'list' },
+                        items.map((workspace, index) => {
+                          const id = uiWorkspaceId(workspace)
+                          const sessionIds = Array.isArray(workspace.sessionIds) ? workspace.sessionIds : []
+                          const sessionCount = sessionIds.filter((sessionId) => !archived.has(String(sessionId))).length
+                          const dragging = drag !== null && drag.sourceId === id
+                          const dropMarker = drag !== null && drag.targetId === id ? drag.half : ''
+                          return h('div', { key: id || String(index), role: 'listitem' },
+                            h(WorkspaceRow, {
+                              workspace,
+                              items,
+                              index,
+                              sessionCount,
+                              t,
+                              actions,
+                              capabilities,
+                              useWorkspaceAccess: props.useWorkspaceAccess,
+                              onNotice: notify,
+                              dragMarker: dropMarker,
+                              dragging,
+                              moving: movingId === id,
+                              onHandleDragStart: handleDragStart,
+                              onHandleDragEnd: handleDragEnd,
+                              onRowDragOver: handleDragOver,
+                              onRowDrop: handleDrop
+                            }))
+                        }))))
     }
 
     /** Search tab: one search box with an explicit, user-selected search scope. */
     function SessionSearchView(props) {
       const t = typeof props.t === 'function' ? props.t : fallbackTranslate
+      const capabilities = useCapabilities(props.capabilities)
+      const cap = (id) => featureCapability(capabilities, id)
       const actions = props.actions ?? {}
       const workspaces = Array.isArray(props.workspaces) ? props.workspaces : []
       const [query, setQuery] = React.useState('')
@@ -4175,13 +4436,16 @@ window.__ModuleLoader__.load({
       const [searching, setSearching] = React.useState(false)
       const [result, setResult] = React.useState(null)
       const [error, setError] = React.useState('')
+      const [approvalPayload, setApprovalPayload] = React.useState(null)
       const requestSeq = React.useRef(0)
+      const searchCap = cap('panel.search')
 
       const cancelPending = () => {
         requestSeq.current += 1
         setSearching(false)
         setResult(null)
         setError('')
+        setApprovalPayload(null)
       }
       React.useEffect(() => () => { requestSeq.current += 1 }, [])
       React.useEffect(() => {
@@ -4193,16 +4457,28 @@ window.__ModuleLoader__.load({
         }
       }, [workspaceId, workspaces])
 
-      const performSearch = async () => {
+      const runSearch = async (payload) => {
+        if (searching) return
+        const ticket = ++requestSeq.current
+        setSearching(true)
+        setError('')
+        setResult(null)
+        try {
+          const body = await actions.searchSessions(payload)
+          if (ticket !== requestSeq.current) return
+          setResult(body)
+        } catch (failure) {
+          if (ticket === requestSeq.current) setError(t('ui.search.failed', { message: uiErrorMessage(failure) }))
+        } finally {
+          if (ticket === requestSeq.current) setSearching(false)
+        }
+      }
+      const performSearch = () => {
         if (searching) return
         if (query.length === 0) {
           setError(t('ui.search.required'))
           return
         }
-        const ticket = ++requestSeq.current
-        setSearching(true)
-        setError('')
-        setResult(null)
         const payload = {
           pattern: query,
           mode,
@@ -4213,15 +4489,22 @@ window.__ModuleLoader__.load({
           limit: UI_SEARCH_LIMIT
         }
         if (workspaceId !== '') payload.workspace_id = workspaceId
-        try {
-          const body = await actions.searchSessions(payload)
-          if (ticket !== requestSeq.current) return
-          setResult(body)
-        } catch (failure) {
-          if (ticket === requestSeq.current) setError(t('ui.search.failed', { message: uiErrorMessage(failure) }))
-        } finally {
-          if (ticket === requestSeq.current) setSearching(false)
+        if (!searchCap.available) {
+          setError(t('ui.gate.unavailable', { tool: searchCap.tool }))
+          return
         }
+        if (searchCap.approval) {
+          setError('')
+          setApprovalPayload({ payload, tool: searchCap.tool })
+          return
+        }
+        void runSearch(payload)
+      }
+      const confirmSearch = () => {
+        if (approvalPayload === null) return
+        const payload = { ...approvalPayload.payload, confirm: true }
+        setApprovalPayload(null)
+        void runSearch(payload)
       }
 
       const openSession = (sessionId) => {
@@ -4243,80 +4526,91 @@ window.__ModuleLoader__.load({
       }
 
       return h('div', { className: 'su-ui-view', 'data-su-view': 'search' },
-        h('form', { className: 'su-ui-card su-ui-search-card su-ui-search-hero', role: 'search', 'aria-label': t('ui.search.inputLabel'), onSubmit: (event) => { event.preventDefault(); void performSearch() } },
-          h('div', { className: 'su-ui-search-main' },
-            h('label', { className: 'su-ui-search-field' },
-              h('span', null, t('ui.search.inputLabel')),
-              h('span', { className: 'su-ui-search-box' },
-                h('span', { className: 'su-ui-search-glyph' }, h(SessionUtilsSearchGlyph)),
-                h('input', {
-                  type: 'search',
-                  role: 'searchbox',
-                  className: 'su-ui-input su-ui-search-input',
-                  value: query,
-                  placeholder: t('ui.search.placeholder'),
-                  autoComplete: 'off',
-                  spellCheck: false,
-                  'aria-label': t('ui.search.inputLabel'),
-                  onChange: (event) => {
-                    cancelPending()
-                    setQuery(event.target.value)
-                  },
-                  onKeyDown: (event) => {
-                    if (event.key === 'Escape' && query.length > 0) {
-                      event.preventDefault()
+        !searchCap.available
+          ? h('div', { className: 'su-ui-card su-ui-empty-card', 'data-su-gate': 'unavailable' }, h('div', { className: 'su-ui-muted' }, t('ui.gate.unavailable', { tool: searchCap.tool })))
+          : h('form', { className: 'su-ui-card su-ui-search-card su-ui-search-hero', role: 'search', 'aria-label': t('ui.search.inputLabel'), onSubmit: (event) => { event.preventDefault(); performSearch() } },
+              h('div', { className: 'su-ui-search-main' },
+                h('label', { className: 'su-ui-search-field' },
+                  h('span', null, t('ui.search.inputLabel')),
+                  h('span', { className: 'su-ui-search-box' },
+                    h('span', { className: 'su-ui-search-glyph' }, h(SessionUtilsSearchGlyph)),
+                    h('input', {
+                      type: 'search',
+                      role: 'searchbox',
+                      className: 'su-ui-input su-ui-search-input',
+                      value: query,
+                      placeholder: t('ui.search.placeholder'),
+                      autoComplete: 'off',
+                      spellCheck: false,
+                      'aria-label': t('ui.search.inputLabel'),
+                      onChange: (event) => {
+                        cancelPending()
+                        setQuery(event.target.value)
+                      },
+                      onKeyDown: (event) => {
+                        if (event.key === 'Escape' && query.length > 0) {
+                          event.preventDefault()
+                          cancelPending()
+                          setQuery('')
+                        }
+                      }
+                    }))),
+                h('button', { type: 'submit', className: 'su-ui-btn su-ui-btn-primary', disabled: searching || query.length === 0 }, searching ? t('ui.search.searching') : t('ui.search.submit'))),
+              h('div', { className: 'su-ui-search-controls' },
+                h('div', { className: 'su-ui-field' },
+                  h('span', null, t('ui.search.scopeLabel')),
+                  h(UiSelect, {
+                    value: mode,
+                    'aria-label': t('ui.search.scopeLabel'),
+                    'aria-describedby': 'su-ui-search-scope-hint',
+                    options: UI_SEARCH_SCOPES.map((scope) => ({ value: scope, label: t('ui.search.scope.' + scope) })),
+                    onChange: (next) => {
                       cancelPending()
-                      setQuery('')
+                      setMode(next)
                     }
-                  }
-                }))),
-            h('button', { type: 'submit', className: 'su-ui-btn su-ui-btn-primary', disabled: searching || query.length === 0 }, searching ? t('ui.search.searching') : t('ui.search.submit'))),
-          h('div', { className: 'su-ui-search-controls' },
-            h('div', { className: 'su-ui-field' },
-              h('span', null, t('ui.search.scopeLabel')),
-              h(UiSelect, {
-                value: mode,
-                'aria-label': t('ui.search.scopeLabel'),
-                'aria-describedby': 'su-ui-search-scope-hint',
-                options: UI_SEARCH_SCOPES.map((scope) => ({ value: scope, label: t('ui.search.scope.' + scope) })),
-                onChange: (next) => {
-                  cancelPending()
-                  setMode(next)
-                }
-              })),
-            h('div', { className: 'su-ui-field' },
-              h('span', null, t('ui.search.workspaceLabel')),
-              h(UiSelect, {
-                value: workspaceId,
-                'aria-label': t('ui.search.workspaceLabel'),
-                options: [
-                  { value: '', label: t('ui.search.allWorkspaces') },
-                  ...workspaces.map((workspace) => {
-                    const id = uiWorkspaceId(workspace)
-                    const workspaceTitle = String(workspace.title ?? '') || id
-                    const workspacePath = String(workspace.path ?? '')
-                    return { value: id, label: workspacePath === '' ? workspaceTitle : workspaceTitle + ' — ' + workspacePath }
-                  })
-                ],
-                onChange: (next) => {
-                  cancelPending()
-                  setWorkspaceId(next)
-                }
-              }))),
-          h('p', { className: 'su-ui-scope-hint', id: 'su-ui-search-scope-hint' }, t('ui.search.scopeHint.' + mode)),
-          h('div', { className: 'su-ui-flags' },
-            h('label', { className: 'su-ui-check', title: t('ui.search.regexHint') },
-              h('input', { type: 'checkbox', checked: regexMode, onChange: (event) => { cancelPending(); setRegexMode(event.target.checked) } }),
-              h('span', null, t('ui.search.regex'))),
-            h('label', { className: 'su-ui-check' },
-              h('input', { type: 'checkbox', checked: caseSensitive, onChange: (event) => { cancelPending(); setCaseSensitive(event.target.checked) } }),
-              h('span', null, t('ui.search.caseSensitive'))),
-            h('label', { className: 'su-ui-check' },
-              h('input', { type: 'checkbox', checked: includeArchived, onChange: (event) => { cancelPending(); setIncludeArchived(event.target.checked) } }),
-              h('span', null, t('ui.search.includeArchived'))),
-            h('label', { className: 'su-ui-check' },
-              h('input', { type: 'checkbox', checked: includeSubagents, onChange: (event) => { cancelPending(); setIncludeSubagents(event.target.checked) } }),
-              h('span', null, t('ui.search.includeSubagents'))))),
+                  })),
+                h('div', { className: 'su-ui-field' },
+                  h('span', null, t('ui.search.workspaceLabel')),
+                  h(UiSelect, {
+                    value: workspaceId,
+                    'aria-label': t('ui.search.workspaceLabel'),
+                    options: [
+                      { value: '', label: t('ui.search.allWorkspaces') },
+                      ...workspaces.map((workspace) => {
+                        const id = uiWorkspaceId(workspace)
+                        const workspaceTitle = String(workspace.title ?? '') || id
+                        const workspacePath = String(workspace.path ?? '')
+                        return { value: id, label: workspacePath === '' ? workspaceTitle : workspaceTitle + ' — ' + workspacePath }
+                      })
+                    ],
+                    onChange: (next) => {
+                      cancelPending()
+                      setWorkspaceId(next)
+                    }
+                  }))),
+              h('p', { className: 'su-ui-scope-hint', id: 'su-ui-search-scope-hint' }, t('ui.search.scopeHint.' + mode)),
+              h('div', { className: 'su-ui-flags' },
+                h('label', { className: 'su-ui-check', title: t('ui.search.regexHint') },
+                  h('input', { type: 'checkbox', checked: regexMode, onChange: (event) => { cancelPending(); setRegexMode(event.target.checked) } }),
+                  h('span', null, t('ui.search.regex'))),
+                h('label', { className: 'su-ui-check' },
+                  h('input', { type: 'checkbox', checked: caseSensitive, onChange: (event) => { cancelPending(); setCaseSensitive(event.target.checked) } }),
+                  h('span', null, t('ui.search.caseSensitive'))),
+                h('label', { className: 'su-ui-check' },
+                  h('input', { type: 'checkbox', checked: includeArchived, onChange: (event) => { cancelPending(); setIncludeArchived(event.target.checked) } }),
+                  h('span', null, t('ui.search.includeArchived'))),
+                h('label', { className: 'su-ui-check' },
+                  h('input', { type: 'checkbox', checked: includeSubagents, onChange: (event) => { cancelPending(); setIncludeSubagents(event.target.checked) } }),
+                  h('span', null, t('ui.search.includeSubagents'))))),
+        approvalPayload === null
+          ? null
+          : h('div', { className: 'su-ui-card' }, h(UiApprovalPrompt, {
+              t,
+              feature: 'panel.search',
+              tool: approvalPayload.tool,
+              onConfirm: confirmSearch,
+              onCancel: () => setApprovalPayload(null)
+            })),
         error === '' ? null : h('div', { className: 'su-ui-notice', 'data-tone': 'error', role: 'alert' }, error),
         searching
           ? h('div', { className: 'su-ui-card su-ui-empty-card' }, h('div', { className: 'su-ui-muted su-ui-loading', role: 'status' }, t('ui.search.searching')))
@@ -4352,7 +4646,6 @@ window.__ModuleLoader__.load({
                         : null)))
       )
     }
-
 
     /** Title shown for one session row, falling back to the client display title. */
     function uiSessionTitle(session, t) {
@@ -4455,18 +4748,53 @@ window.__ModuleLoader__.load({
       const [editingItemId, setEditingItemId] = React.useState('')
       const [editDraft, setEditDraft] = React.useState('')
       const [forkedId, setForkedId] = React.useState('')
+      const [detailApproved, setDetailApproved] = React.useState(false)
+      const [modelsApproved, setModelsApproved] = React.useState(false)
+      const [approvalRequest, setApprovalRequest] = React.useState(null)
+      const [allowedSections, setAllowedSections] = React.useState({})
       const modelsRequested = React.useRef(false)
+      const toolCapabilities = useCapabilities(props.capabilities)
+      const cap = (id) => featureCapability(toolCapabilities, id)
+      const detailCap = cap('panel.session.manage')
+      const catalogCap = cap('panel.session.modelCatalog')
+
+      /** Read-section gate: unavailable hides, approval asks once. */
+      const gateSection = (featureId, content) => {
+        const c = cap(featureId)
+        if (!c.available) {
+          return h('p', { className: 'su-ui-muted', 'data-su-gate': 'unavailable' }, t('ui.gate.unavailable', { tool: c.tool }))
+        }
+        if (c.approval && allowedSections[featureId] !== true) {
+          return h(UiApprovalPrompt, {
+            t,
+            feature: featureId,
+            tool: c.tool,
+            onConfirm: () => setAllowedSections((current) => ({ ...current, [featureId]: true })),
+            onCancel: () => {}
+          })
+        }
+        return content()
+      }
 
       React.useEffect(() => {
         let cancelled = false
         setLoading(true)
         setError('')
+        if (!detailCap.available) {
+          setLoading(false)
+          setError(t('ui.gate.unavailable', { tool: detailCap.tool }))
+          return undefined
+        }
+        if (detailCap.approval && detailApproved !== true) {
+          setLoading(false)
+          return undefined
+        }
         if (typeof actions.sessionDetail !== 'function') {
           setLoading(false)
           setError(t('ui.manage.failed', { message: 'session detail is unavailable' }))
           return undefined
         }
-        Promise.resolve(actions.sessionDetail(sessionId)).then((next) => {
+        Promise.resolve(actions.sessionDetail(sessionId, detailCap.approval ? { confirmed: true } : undefined)).then((next) => {
           if (cancelled) return
           setDetail(next)
           setLoading(false)
@@ -4491,16 +4819,18 @@ window.__ModuleLoader__.load({
           setError(t('ui.manage.loadError', { message: uiErrorMessage(failure) }))
         })
         return () => { cancelled = true }
-      }, [sessionId, reload])
+      }, [sessionId, reload, detailCap.available, detailCap.approval, detailCap.tool, detailApproved])
 
       React.useEffect(() => {
         if (tab !== 'config' || models !== null || modelsRequested.current) return undefined
         if (typeof actions.sessionModels !== 'function') return undefined
+        if (!catalogCap.available) return undefined
+        if (catalogCap.approval && modelsApproved !== true) return undefined
         modelsRequested.current = true
         let cancelled = false
         setModelsLoading(true)
         setModelsError('')
-        Promise.resolve(actions.sessionModels()).then((value) => {
+        Promise.resolve(actions.sessionModels(catalogCap.approval ? { confirmed: true } : undefined)).then((value) => {
           if (cancelled) return
           setModels(value !== null && typeof value === 'object' ? value : { providers: [], models: [] })
           setModelsLoading(false)
@@ -4511,7 +4841,7 @@ window.__ModuleLoader__.load({
           setModels({ providers: [], models: [] })
         })
         return () => { cancelled = true }
-      }, [tab, models])
+      }, [tab, models, catalogCap.available, catalogCap.approval, modelsApproved])
 
       React.useEffect(() => {
         if (typeof document === 'undefined' || document === null || typeof document.addEventListener !== 'function') return undefined
@@ -4581,17 +4911,19 @@ window.__ModuleLoader__.load({
         if (typeof props.onNotice === 'function') props.onNotice(tone, text)
       }
 
-      const runAction = async (key, actionName, payload, describe) => {
+      const runAction = async (key, actionName, payload, describe, options) => {
         if (busy !== '') return null
         if (typeof actions.sessionAction !== 'function') {
           setError(t('ui.manage.failed', { message: 'session actions are unavailable' }))
           return null
         }
+        const requestPayload = { ...(payload ?? {}) }
+        if (options !== undefined && options !== null && options.confirmed === true) requestPayload.confirm = true
         setBusy(key)
         setError('')
         setNotice(null)
         try {
-          const result = await actions.sessionAction(sessionId, actionName, payload ?? {})
+          const result = await actions.sessionAction(sessionId, actionName, requestPayload)
           const message = typeof describe === 'function' ? describe(result ?? {}) : ''
           if (actionName === 'remove') {
             if (message !== '') notifyParent('ok', message)
@@ -4620,32 +4952,58 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const forkSession = async () => {
+      /** Run a write action when its tool is registered; ask first when approval is on. */
+      const runGuarded = (featureId, key, actionName, payload, describe) => {
+        const c = cap(featureId)
+        if (!c.available) {
+          setError(t('ui.gate.unavailable', { tool: c.tool }))
+          return
+        }
+        if (c.approval) {
+          setApprovalRequest({ featureId, tool: c.tool, run: () => { void runAction(key, actionName, payload, describe, { confirmed: true }) } })
+          return
+        }
+        void runAction(key, actionName, payload, describe)
+      }
+
+      const forkSession = async (confirmed) => {
         setForkedId('')
-        const result = await runAction('fork', 'fork', {}, (payload) => t('ui.manage.organize.forked', { id: String(payload.newSessionId ?? '') }))
+        const result = await runAction('fork', 'fork', {}, (payload) => t('ui.manage.organize.forked', { id: String(payload.newSessionId ?? '') }), { confirmed: confirmed === true })
         if (result !== null && result !== undefined && typeof result.newSessionId === 'string' && result.newSessionId.length > 0) {
           setForkedId(result.newSessionId)
         }
       }
-      const exportSession = () => runAction('export', 'export', {}, (payload) => t('ui.manage.organize.exported', {
+      const requestFork = () => {
+        const c = cap('panel.session.fork')
+        if (!c.available) {
+          setError(t('ui.gate.unavailable', { tool: c.tool }))
+          return
+        }
+        if (c.approval) {
+          setApprovalRequest({ featureId: 'panel.session.fork', tool: c.tool, run: () => { void forkSession(true) } })
+          return
+        }
+        void forkSession(false)
+      }
+      const exportSession = () => runGuarded('panel.session.export', 'export', 'export', {}, (payload) => t('ui.manage.organize.exported', {
         path: String(payload.path ?? ''),
         bytes: uiManageCount(payload.bytes),
         events: uiManageCount(payload.events)
       }))
-      const compactSession = () => runAction('compact', 'compact', {}, (payload) => payload.compacted === true
+      const compactSession = () => runGuarded('panel.session.compact', 'compact', 'compact', {}, (payload) => payload.compacted === true
         ? t('ui.manage.organize.compacted', { count: uiManageCount(payload.shadowedCount), tokens: uiManageCount(payload.shadowedTokenCount) })
         : t('ui.manage.organize.compactNoop'))
-      const cancelTurn = () => runAction('cancel', 'cancel', {}, (payload) => payload.cancelled === true
+      const cancelTurn = () => runGuarded('panel.session.cancel', 'cancel', 'cancel', {}, (payload) => payload.cancelled === true
         ? t('ui.manage.runtime.cancelSuccess')
         : t('ui.manage.runtime.cancelNone'))
-      const stopSession = () => runAction('stop', 'stop', {}, () => t('ui.manage.runtime.stopSuccess'))
-      const continueSession = (mode) => runAction(mode, mode, {}, () => mode === 'continue'
+      const stopSession = () => runAction('stop', 'stop', {}, () => t('ui.manage.runtime.stopSuccess'), { confirmed: cap('panel.session.stop').approval })
+      const continueSession = (mode) => runGuarded('panel.session.continue', mode, mode, {}, () => mode === 'continue'
         ? t('ui.manage.runtime.continueSuccess')
         : t('ui.manage.runtime.acquiesceSuccess'))
-      const endWaits = () => runAction('jump_wait', 'jump_wait', {}, (payload) => payload.cancelled === true
+      const endWaits = () => runGuarded('panel.session.jumpWait', 'jump_wait', 'jump_wait', {}, (payload) => payload.cancelled === true
         ? t('ui.manage.runtime.waitSuccess', { count: uiManageCount(payload.cancelledCount) })
         : t('ui.manage.runtime.waitNone'))
-      const queueAction = (operation, itemId, text) => runAction('queue_' + operation, 'queue_update', {
+      const queueAction = (operation, itemId, text) => runGuarded('panel.session.queueUpdate', 'queue_' + operation, 'queue_update', {
         queueAction: operation,
         ...(itemId === undefined ? {} : { itemId }),
         ...(text === undefined ? {} : { text })
@@ -4658,41 +5016,62 @@ window.__ModuleLoader__.load({
         }
         const itemId = editingItemId
         setEditingItemId('')
-        void queueAction('edit', itemId, next)
+        queueAction('edit', itemId, next)
       }
-      const applyModel = async () => {
+      const applyModel = async (confirmed) => {
         if (modelInfo === null || modelInfo.available !== true) return
         const payload = { provider: chosenProvider, model: chosenModelId }
         if (reasoningSupported) payload.reasoning_effort = effortChoice === '__default__' ? null : effortChoice
         await runAction('model', 'model', payload, (result) => result.changed === true
           ? t('ui.manage.config.modelChanged')
-          : t('ui.manage.config.modelUnchanged'))
+          : t('ui.manage.config.modelUnchanged'), { confirmed: confirmed === true })
       }
-      const performAccess = () => runAction('access', 'access', { permission: accessChoice }, (result) => result.changed === true
+      const requestModel = () => {
+        const c = cap('panel.session.model')
+        if (!c.available) {
+          setError(t('ui.gate.unavailable', { tool: c.tool }))
+          return
+        }
+        if (c.approval) {
+          setApprovalRequest({ featureId: 'panel.session.model', tool: c.tool, run: () => { void applyModel(true) } })
+          return
+        }
+        void applyModel(false)
+      }
+      const performAccess = (confirmed) => runAction('access', 'access', { permission: accessChoice }, (result) => result.changed === true
         ? t('ui.manage.config.accessChanged', { mode: uiAccessLabel(result.mode, t) })
-        : t('ui.manage.config.accessUnchanged'))
+        : t('ui.manage.config.accessUnchanged'), { confirmed: confirmed === true })
       const requestAccess = () => {
         if (detail === null || detail === undefined) return
         if (accessChoice === detail.access?.mode) {
           setNotice({ tone: 'ok', text: t('ui.manage.config.accessUnchanged') })
           return
         }
+        const c = cap('panel.session.access')
+        if (!c.available) {
+          setError(t('ui.gate.unavailable', { tool: c.tool }))
+          return
+        }
         if (accessChoice === 'danger-full-access') {
           setAccessConfirm(true)
           return
         }
-        void performAccess()
+        if (c.approval) {
+          setApprovalRequest({ featureId: 'panel.session.access', tool: c.tool, run: () => { void performAccess(true) } })
+          return
+        }
+        void performAccess(false)
       }
-      const moveSession = () => runAction('move', 'move', { workspaceId: moveTarget }, (result) => result.unchanged === true
+      const moveSession = () => runGuarded('panel.session.move', 'move', 'move', { workspaceId: moveTarget }, (result) => result.unchanged === true
         ? t('ui.manage.organize.moveUnchanged')
         : t('ui.manage.organize.moved', { workspace: String(result.workspace ?? '') }))
-      const ungroupSession = () => runAction('ungroup', 'ungroup', {}, (result) => result.changed === true
+      const ungroupSession = () => runGuarded('panel.session.ungroup', 'ungroup', 'ungroup', {}, (result) => result.changed === true
         ? t('ui.manage.organize.ungrouped')
         : t('ui.manage.organize.ungroupNone'))
-      const reorderSession = (direction) => runAction('reorder', 'reorder', { direction }, (result) => result.changed === true
+      const reorderSession = (direction) => runGuarded('panel.session.reorder', 'reorder', 'reorder', { direction }, (result) => result.changed === true
         ? t('ui.manage.organize.orderChanged')
         : t('ui.manage.organize.orderUnchanged'))
-      const removeSession = () => runAction('remove', 'remove', {}, () => t('ui.manage.organize.removed', { id: sessionId }))
+      const removeSession = () => runAction('remove', 'remove', {}, () => t('ui.manage.organize.removed', { id: sessionId }), { confirmed: cap('panel.session.remove').approval })
       const openSessionById = (id) => {
         if (typeof actions.openSession !== 'function') return
         const opened = actions.openSession(id)
@@ -4755,7 +5134,11 @@ window.__ModuleLoader__.load({
                 h('strong', { className: 'su-ui-manage-stat-value' }, uiManageCount(card[1])))))),
           h('section', { className: 'su-ui-manage-section' },
             h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.overview.usage')),
-            usage === null
+            !cap('panel.session.usage').available
+              ? h('p', { className: 'su-ui-muted', 'data-su-gate': 'unavailable' }, t('ui.gate.unavailable', { tool: cap('panel.session.usage').tool }))
+              : cap('panel.session.usage').approval && allowedSections['panel.session.usage'] !== true
+                ? h(UiApprovalPrompt, { t, feature: 'panel.session.usage', tool: cap('panel.session.usage').tool, onConfirm: () => setAllowedSections((current) => ({ ...current, 'panel.session.usage': true })), onCancel: () => {} })
+                : usage === null
               ? h('p', { className: 'su-ui-muted' }, '—')
               : h('div', { className: 'su-ui-manage-usage' },
                   h('div', { className: 'su-ui-manage-metric' },
@@ -4775,7 +5158,11 @@ window.__ModuleLoader__.load({
                   usage.scope?.truncated === true ? h('p', { className: 'su-ui-muted' }, t('ui.manage.usageTruncated')) : null)),
           h('section', { className: 'su-ui-manage-section' },
             h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.overview.subagents')),
-            Array.isArray(detail.subagents) && detail.subagents.length > 0
+            !cap('panel.session.subagents').available
+              ? h('p', { className: 'su-ui-muted', 'data-su-gate': 'unavailable' }, t('ui.gate.unavailable', { tool: cap('panel.session.subagents').tool }))
+              : cap('panel.session.subagents').approval && allowedSections['panel.session.subagents'] !== true
+                ? h(UiApprovalPrompt, { t, feature: 'panel.session.subagents', tool: cap('panel.session.subagents').tool, onConfirm: () => setAllowedSections((current) => ({ ...current, 'panel.session.subagents': true })), onCancel: () => {} })
+                : Array.isArray(detail.subagents) && detail.subagents.length > 0
               ? h('div', { className: 'su-ui-manage-list' }, detail.subagents.map((subagent) => h('div', { key: subagent.sessionId, className: 'su-ui-manage-row', 'data-su-manage-subagent': subagent.sessionId },
                   h('div', { className: 'su-ui-manage-row-main' },
                     h('span', { className: 'su-ui-manage-row-title' }, subagent.title ?? subagent.label ?? subagent.name ?? subagent.sessionId),
@@ -4787,7 +5174,11 @@ window.__ModuleLoader__.load({
               : h('p', { className: 'su-ui-muted' }, t('ui.manage.noSubagents'))),
           h('section', { className: 'su-ui-manage-section' },
             h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.overview.recent')),
-            Array.isArray(detail.recentSteps) && detail.recentSteps.length > 0
+            !cap('panel.session.recent').available
+              ? h('p', { className: 'su-ui-muted', 'data-su-gate': 'unavailable' }, t('ui.gate.unavailable', { tool: cap('panel.session.recent').tool }))
+              : cap('panel.session.recent').approval && allowedSections['panel.session.recent'] !== true
+                ? h(UiApprovalPrompt, { t, feature: 'panel.session.recent', tool: cap('panel.session.recent').tool, onConfirm: () => setAllowedSections((current) => ({ ...current, 'panel.session.recent': true })), onCancel: () => {} })
+                : Array.isArray(detail.recentSteps) && detail.recentSteps.length > 0
               ? h('ul', { className: 'su-ui-manage-events' }, detail.recentSteps.map((step, index) => h('li', { key: 'step-' + index, className: 'su-ui-manage-event' },
                   h('span', { className: 'su-ui-badge' }, step.type ?? 'event'),
                   h('span', { className: 'su-ui-snippet' }, step.summary ?? ''))))
@@ -4811,10 +5202,10 @@ window.__ModuleLoader__.load({
           h('section', { className: 'su-ui-manage-section' },
             h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.runtime.controls')),
             h('div', { className: 'su-ui-manage-actions' },
-              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || !isRunning, title: t('ui.manage.runtime.cancelHint'), onClick: () => { void cancelTurn() } }, busy === 'cancel' ? t('ui.manage.working') : t('ui.manage.runtime.cancel')),
-              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-danger', disabled: busy !== '' || !isRunning, title: t('ui.manage.runtime.stopHint'), onClick: () => setStopConfirm(true) }, busy === 'stop' ? t('ui.manage.working') : t('ui.manage.runtime.stop')),
-              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || archived || detail.live !== true || typeof actions.sessionAction !== 'function', title: t('ui.manage.runtime.continueHint'), onClick: () => { void continueSession('continue') } }, busy === 'continue' ? t('ui.manage.working') : t('ui.manage.runtime.continue')),
-              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || archived || detail.live !== true || typeof actions.sessionAction !== 'function', title: t('ui.manage.runtime.acquiesceHint'), onClick: () => { void continueSession('acquiesce') } }, busy === 'acquiesce' ? t('ui.manage.working') : t('ui.manage.runtime.acquiesce'))),
+              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || !isRunning || !cap('panel.session.cancel').available, title: t('ui.manage.runtime.cancelHint'), onClick: () => { void cancelTurn() } }, busy === 'cancel' ? t('ui.manage.working') : t('ui.manage.runtime.cancel')),
+              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-danger', disabled: busy !== '' || !isRunning || !cap('panel.session.stop').available, title: t('ui.manage.runtime.stopHint'), onClick: () => setStopConfirm(true) }, busy === 'stop' ? t('ui.manage.working') : t('ui.manage.runtime.stop')),
+              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || archived || detail.live !== true || typeof actions.sessionAction !== 'function' || !cap('panel.session.continue').available, title: t('ui.manage.runtime.continueHint'), onClick: () => { void continueSession('continue') } }, busy === 'continue' ? t('ui.manage.working') : t('ui.manage.runtime.continue')),
+              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || archived || detail.live !== true || typeof actions.sessionAction !== 'function' || !cap('panel.session.continue').available, title: t('ui.manage.runtime.acquiesceHint'), onClick: () => { void continueSession('acquiesce') } }, busy === 'acquiesce' ? t('ui.manage.working') : t('ui.manage.runtime.acquiesce'))),
             stopConfirm
               ? h('div', { className: 'su-ui-confirm', role: 'group' },
                   h('span', null, t('ui.manage.runtime.stopConfirm')),
@@ -4827,7 +5218,11 @@ window.__ModuleLoader__.load({
             h('p', { className: 'su-ui-muted' }, t('ui.manage.runtime.stopHint'))),
           h('section', { className: 'su-ui-manage-section' },
             h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.runtime.waits')),
-            waits.length === 0
+            !cap('panel.session.state').available
+              ? h('p', { className: 'su-ui-muted', 'data-su-gate': 'unavailable' }, t('ui.gate.unavailable', { tool: cap('panel.session.state').tool }))
+              : cap('panel.session.state').approval && allowedSections['panel.session.state'] !== true
+                ? h(UiApprovalPrompt, { t, feature: 'panel.session.state', tool: cap('panel.session.state').tool, onConfirm: () => setAllowedSections((current) => ({ ...current, 'panel.session.state': true })), onCancel: () => {} })
+                : waits.length === 0
               ? h('p', { className: 'su-ui-muted' }, t('ui.manage.runtime.noWaits'))
               : h('div', { className: 'su-ui-manage-list' }, waits.map((wait, index) => h('div', { key: 'wait-' + index, className: 'su-ui-manage-row' },
                   h('div', { className: 'su-ui-manage-row-main' },
@@ -4836,11 +5231,15 @@ window.__ModuleLoader__.load({
                       ? h('span', { className: 'su-ui-muted' }, t('ui.manage.runtime.waitTime', { ms: uiManageCount(wait.requestedMs), elapsed: uiManageCount(wait.elapsedMs ?? 0) }))
                       : null)))),
             h('div', { className: 'su-ui-manage-actions' },
-              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || waits.length === 0, title: t('ui.manage.runtime.endWaitsHint'), onClick: () => { void endWaits() } }, busy === 'jump_wait' ? t('ui.manage.working') : t('ui.manage.runtime.endWaits')),
+              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || waits.length === 0 || !cap('panel.session.jumpWait').available, title: t('ui.manage.runtime.endWaitsHint'), onClick: () => { void endWaits() } }, busy === 'jump_wait' ? t('ui.manage.working') : t('ui.manage.runtime.endWaits')),
               h('span', { className: 'su-ui-muted' }, t('ui.manage.runtime.endWaitsHint')))),
           h('section', { className: 'su-ui-manage-section' },
             h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.runtime.queue')),
-            queue.available !== true
+            !cap('panel.session.queue').available
+              ? h('p', { className: 'su-ui-muted', 'data-su-gate': 'unavailable' }, t('ui.gate.unavailable', { tool: cap('panel.session.queue').tool }))
+              : cap('panel.session.queue').approval && allowedSections['panel.session.queue'] !== true
+                ? h(UiApprovalPrompt, { t, feature: 'panel.session.queue', tool: cap('panel.session.queue').tool, onConfirm: () => setAllowedSections((current) => ({ ...current, 'panel.session.queue': true })), onCancel: () => {} })
+                : queue.available !== true
               ? h('p', { className: 'su-ui-muted' }, t('ui.manage.runtime.queueUnavailable'))
               : queueItems.length === 0
                 ? h('p', { className: 'su-ui-muted' }, t('ui.manage.runtime.queueEmpty'))
@@ -4867,18 +5266,18 @@ window.__ModuleLoader__.load({
                               }
                             }
                           }),
-                          h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy !== '', onClick: saveQueueEdit }, t('ui.manage.runtime.save')),
+                          h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy !== '' || !cap('panel.session.queueUpdate').available, onClick: saveQueueEdit }, t('ui.manage.runtime.save')),
                           h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '', onClick: () => { setEditingItemId(''); setEditDraft('') } }, t('ui.manage.runtime.cancelEdit')))
                       : h('div', { className: 'su-ui-queue-text' }, uiQueueText(item) || t('ui.manage.runtime.queueEmptyText')),
                     editingItemId === item.id
                       ? null
                       : h('div', { className: 'su-ui-queue-actions' },
-                          h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '', onClick: () => { void queueAction('steer', item.id) } }, t('ui.manage.runtime.steer')),
-                          h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '', onClick: () => { setEditingItemId(item.id); setEditDraft(uiQueueRawText(item)) } }, t('ui.manage.runtime.edit')),
-                          h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-danger', disabled: busy !== '', onClick: () => { void queueAction('remove', item.id) } }, t('ui.manage.runtime.remove')))))),
+                          h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || !cap('panel.session.queueUpdate').available, onClick: () => { void queueAction('steer', item.id) } }, t('ui.manage.runtime.steer')),
+                          h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || !cap('panel.session.queueUpdate').available, onClick: () => { setEditingItemId(item.id); setEditDraft(uiQueueRawText(item)) } }, t('ui.manage.runtime.edit')),
+                          h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-danger', disabled: busy !== '' || !cap('panel.session.queueUpdate').available, onClick: () => { void queueAction('remove', item.id) } }, t('ui.manage.runtime.remove')))))),
             queue.available === true && queueItems.length > 0
               ? h('div', { className: 'su-ui-manage-actions' },
-                  h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || isRunning, title: t('ui.manage.runtime.resumeHint'), onClick: () => { void queueAction('resume') } }, busy === 'queue_resume' ? t('ui.manage.working') : t('ui.manage.runtime.resume')),
+                  h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || isRunning || !cap('panel.session.queueUpdate').available, title: t('ui.manage.runtime.resumeHint'), onClick: () => { void queueAction('resume') } }, busy === 'queue_resume' ? t('ui.manage.working') : t('ui.manage.runtime.resume')),
                   h('span', { className: 'su-ui-muted' }, t('ui.manage.runtime.resumeHint')))
               : null))
       }
@@ -4889,7 +5288,13 @@ window.__ModuleLoader__.load({
         return h('div', { className: 'su-ui-manage-stack', 'data-su-manage-panel': 'config' },
           h('section', { className: 'su-ui-manage-section' },
             h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.config.modelSection')),
-            modelInfo === null || modelInfo.available !== true
+            !cap('panel.session.modelCatalog').available
+              ? h('div', { className: 'su-ui-notice', 'data-tone': 'error', role: 'alert', 'data-su-gate': 'unavailable' }, t('ui.gate.unavailable', { tool: cap('panel.session.modelCatalog').tool }))
+              : catalogCap.approval && modelsApproved !== true
+                ? h(UiApprovalPrompt, { t, feature: 'panel.session.modelCatalog', tool: catalogCap.tool, onConfirm: () => setModelsApproved(true), onCancel: () => {} })
+                : !cap('panel.session.model').available
+                  ? h('div', { className: 'su-ui-notice', 'data-tone': 'error', role: 'alert', 'data-su-gate': 'unavailable' }, t('ui.gate.unavailable', { tool: cap('panel.session.model').tool }))
+                  : modelInfo === null || modelInfo.available !== true
               ? h('div', { className: 'su-ui-notice', 'data-tone': 'error', role: 'alert' }, t('ui.manage.config.modelUnavailable', { reason: String(modelInfo?.reason ?? '—') }))
               : h('div', { className: 'su-ui-manage-form' },
                   modelsLoading ? h('p', { className: 'su-ui-muted su-ui-loading', role: 'status' }, t('ui.manage.config.modelsLoading')) : null,
@@ -4934,11 +5339,14 @@ window.__ModuleLoader__.load({
                       : h('p', { className: 'su-ui-muted su-ui-manage-form-note' }, t('ui.manage.config.noEffort'))),
                   models !== null && catalogModels.length === 0 ? h('p', { className: 'su-ui-muted' }, t('ui.manage.config.modelsEmpty')) : null,
                   h('div', { className: 'su-ui-manage-actions' },
-                    h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy !== '', onClick: () => { void applyModel() } }, busy === 'model' ? t('ui.manage.config.applying') : t('ui.manage.config.applyModel')),
+                    h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy !== '', onClick: requestModel }, busy === 'model' ? t('ui.manage.config.applying') : t('ui.manage.config.applyModel')),
                     h('span', { className: 'su-ui-muted' }, t('ui.manage.config.modelChanged') + ' / ' + t('ui.manage.config.modelUnchanged'))))),
           h('section', { className: 'su-ui-manage-section' },
             h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.config.accessSection')),
             h('p', { className: 'su-ui-muted' }, t('ui.manage.config.accessCurrent', { mode: uiAccessLabel(detail.access?.mode, t) })),
+            !cap('panel.session.access').available
+              ? h('p', { className: 'su-ui-muted', 'data-su-gate': 'unavailable' }, t('ui.gate.unavailable', { tool: cap('panel.session.access').tool }))
+              : null,
             h('div', { className: 'su-ui-manage-form' },
               h('div', { className: 'su-ui-field' },
                 h('span', null, t('ui.manage.access')),
@@ -4953,10 +5361,10 @@ window.__ModuleLoader__.load({
                 ? h('div', { className: 'su-ui-confirm', role: 'group' },
                     h('span', null, t('ui.manage.config.accessConfirm')),
                     h('div', { className: 'su-ui-confirm-actions' },
-                      h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-danger', disabled: busy !== '', onClick: () => { void performAccess() } }, t('ui.manage.config.confirmAccess')),
+                      h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-danger', disabled: busy !== '', onClick: () => { void performAccess(cap('panel.session.access').approval) } }, t('ui.manage.config.confirmAccess')),
                       h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '', onClick: () => setAccessConfirm(false) }, t('ui.manage.config.accessCancel'))))
                 : h('div', { className: 'su-ui-manage-actions' },
-                    h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy !== '' || accessChoice === '', onClick: requestAccess }, busy === 'access' ? t('ui.manage.working') : t('ui.manage.config.applyAccess'))))))
+                    h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy !== '' || accessChoice === '' || !cap('panel.session.access').available, onClick: requestAccess }, busy === 'access' ? t('ui.manage.working') : t('ui.manage.config.applyAccess'))))))
       }
 
       const renderOrganize = () => {
@@ -4989,31 +5397,35 @@ window.__ModuleLoader__.load({
                 })),
               h('p', { className: 'su-ui-muted' }, t('ui.manage.organize.moveHint')),
               h('div', { className: 'su-ui-manage-actions' },
-                h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy !== '' || moveTarget === '' || moveTarget === detail.workspaceId || archived || detail.origin === 'subagent', onClick: () => { void moveSession() } }, busy === 'move' ? t('ui.manage.working') : t('ui.manage.organize.move')),
-                h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || typeof detail.workspaceId !== 'string' || detail.workspaceId.length === 0 || detail.origin === 'subagent', onClick: () => { void ungroupSession() } }, busy === 'ungroup' ? t('ui.manage.working') : t('ui.manage.organize.ungroup'))))),
+                h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy !== '' || moveTarget === '' || moveTarget === detail.workspaceId || archived || detail.origin === 'subagent' || !cap('panel.session.move').available, onClick: () => { void moveSession() } }, busy === 'move' ? t('ui.manage.working') : t('ui.manage.organize.move')),
+                h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || typeof detail.workspaceId !== 'string' || detail.workspaceId.length === 0 || detail.origin === 'subagent' || !cap('panel.session.ungroup').available, onClick: () => { void ungroupSession() } }, busy === 'ungroup' ? t('ui.manage.working') : t('ui.manage.organize.ungroup'))))),
           h('section', { className: 'su-ui-manage-section' },
             h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.organize.orderSection')),
-            typeof detail.workspaceId !== 'string' || detail.workspaceId.length === 0
+            !cap('panel.session.order').available
+              ? h('p', { className: 'su-ui-muted', 'data-su-gate': 'unavailable' }, t('ui.gate.unavailable', { tool: cap('panel.session.order').tool }))
+              : cap('panel.session.order').approval && allowedSections['panel.session.order'] !== true
+                ? h(UiApprovalPrompt, { t, feature: 'panel.session.order', tool: cap('panel.session.order').tool, onConfirm: () => setAllowedSections((current) => ({ ...current, 'panel.session.order': true })), onCancel: () => {} })
+                : typeof detail.workspaceId !== 'string' || detail.workspaceId.length === 0
               ? h('p', { className: 'su-ui-muted' }, t('ui.manage.organize.orderNone'))
               : orderTotal <= 1
                 ? h('p', { className: 'su-ui-muted' }, t('ui.manage.organize.orderSingle'))
                 : h('div', null,
                     h('p', { className: 'su-ui-muted' }, t('ui.manage.organize.orderPosition', { position: uiManageCount(orderIndex + 1), total: uiManageCount(orderTotal) }) + ' · ' + t('ui.manage.organize.orderHint')),
                     h('div', { className: 'su-ui-manage-actions' },
-                      h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || !canMove || orderIndex <= 0, onClick: () => { void reorderSession('top') } }, t('ui.manage.organize.moveTop')),
-                      h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || !canMove || orderIndex <= 0, onClick: () => { void reorderSession('up') } }, t('ui.manage.organize.moveUp')),
-                      h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || !canMove || orderIndex < 0 || orderIndex >= orderTotal - 1, onClick: () => { void reorderSession('down') } }, t('ui.manage.organize.moveDown')),
-                      h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || !canMove || orderIndex < 0 || orderIndex >= orderTotal - 1, onClick: () => { void reorderSession('bottom') } }, t('ui.manage.organize.moveBottom'))))),
+                      h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || !canMove || orderIndex <= 0 || !cap('panel.session.reorder').available, onClick: () => { void reorderSession('top') } }, t('ui.manage.organize.moveTop')),
+                      h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || !canMove || orderIndex <= 0 || !cap('panel.session.reorder').available, onClick: () => { void reorderSession('up') } }, t('ui.manage.organize.moveUp')),
+                      h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || !canMove || orderIndex < 0 || orderIndex >= orderTotal - 1 || !cap('panel.session.reorder').available, onClick: () => { void reorderSession('down') } }, t('ui.manage.organize.moveDown')),
+                      h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || !canMove || orderIndex < 0 || orderIndex >= orderTotal - 1 || !cap('panel.session.reorder').available, onClick: () => { void reorderSession('bottom') } }, t('ui.manage.organize.moveBottom'))))),
           h('section', { className: 'su-ui-manage-section' },
             h('h3', { className: 'su-ui-manage-section-title' }, t('ui.manage.organize.dataSection')),
             h('div', { className: 'su-ui-manage-action-row' },
-              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || archived || detail.origin === 'subagent', onClick: () => { void forkSession() } }, busy === 'fork' ? t('ui.manage.working') : t('ui.manage.organize.fork')),
+              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || archived || detail.origin === 'subagent' || !cap('panel.session.fork').available, onClick: requestFork }, busy === 'fork' ? t('ui.manage.working') : t('ui.manage.organize.fork')),
               h('span', { className: 'su-ui-muted' }, archived ? t('ui.manage.organize.forkDisabledArchived') : t('ui.manage.organize.forkHint')),
               forkedId !== '' ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', onClick: () => openSessionById(forkedId) }, t('ui.manage.organize.openFork') + ' · ' + forkedId) : null),
             h('div', { className: 'su-ui-manage-action-row' },
-              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '', onClick: () => { void exportSession() } }, busy === 'export' ? t('ui.manage.working') : t('ui.manage.organize.export')),
+              h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || !cap('panel.session.export').available, onClick: () => { void exportSession() } }, busy === 'export' ? t('ui.manage.working') : t('ui.manage.organize.export')),
               h('span', { className: 'su-ui-muted' }, t('ui.manage.organize.exportHint'))),
-            capabilities.compactEnabled === true
+            cap('panel.session.compact').available && capabilities.compactEnabled === true
               ? capabilities.compactionMounted === true
                 ? h('div', { className: 'su-ui-manage-action-row' },
                     h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy !== '' || isRunning || detail.origin === 'subagent', onClick: () => { void compactSession() } }, busy === 'compact' ? t('ui.manage.working') : t('ui.manage.organize.compact')),
@@ -5063,9 +5475,13 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-icon-btn', 'aria-label': t('ui.manage.close'), title: t('ui.manage.close'), onClick: () => { if (typeof props.onClose === 'function') props.onClose() } }, '×'))),
           error !== '' ? h('div', { className: 'su-ui-notice', 'data-tone': 'error', role: 'alert' }, error) : null,
           notice !== null ? h('div', { className: 'su-ui-notice', 'data-tone': notice.tone, role: notice.tone === 'error' ? 'alert' : 'status' }, notice.text) : null,
+          approvalRequest !== null ? h('div', { className: 'su-ui-notice', role: 'group' }, h(UiApprovalPrompt, { t, feature: approvalRequest.featureId, tool: approvalRequest.tool, busy: busy !== '', onConfirm: () => { const req = approvalRequest; setApprovalRequest(null); req.run() }, onCancel: () => setApprovalRequest(null) })) : null,
           !canShowBody && loading
             ? h('div', { className: 'su-ui-muted su-ui-loading', role: 'status' }, t('ui.manage.loading'))
-            : !canShowBody
+            : !canShowBody && detailCap.available && detailCap.approval && detailApproved !== true
+              ? h('div', { className: 'su-ui-manage-body' },
+                  h(UiApprovalPrompt, { t, feature: 'panel.session.manage', tool: detailCap.tool, onConfirm: () => setDetailApproved(true), onCancel: () => {} }))
+              : !canShowBody
               ? h('div', { className: 'su-ui-manage-body' },
                   h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', onClick: () => setReload((value) => value + 1) }, t('ui.manage.retry')))
               : h('div', { className: 'su-ui-manage-body' },
@@ -5082,6 +5498,8 @@ window.__ModuleLoader__.load({
 
     function SessionRow(props) {
       const t = typeof props.t === 'function' ? props.t : fallbackTranslate
+      const capabilities = useCapabilities(props.capabilities)
+      const cap = (id) => featureCapability(capabilities, id)
       const session = props.session ?? {}
       const id = String(session.id ?? session.sessionId ?? '')
       const title = uiSessionTitle(session, t)
@@ -5094,6 +5512,7 @@ window.__ModuleLoader__.load({
       const [pending, setPending] = React.useState('')
       const [error, setError] = React.useState('')
       const [stopPrompt, setStopPrompt] = React.useState(false)
+      const [approvalRequest, setApprovalRequest] = React.useState(null)
       const busy = pending !== ''
       const canRename = typeof props.useSessionAccess === 'function' ? props.useSessionAccess(id, 'session/rename') : true
       const canPin = typeof props.useSessionAccess === 'function' ? props.useSessionAccess(id, pinned ? 'workspace/unpinSession' : 'workspace/pinSession') : true
@@ -5103,6 +5522,23 @@ window.__ModuleLoader__.load({
       const unread = status.completionUnread === true
       const failed = status.completionFailed === true
       const failureText = (failure) => t('ui.sessions.failed', { message: uiErrorMessage(failure) })
+      const pinCap = cap('panel.session.pin')
+      const markCap = cap('panel.session.mark')
+      const renameCap = cap('panel.session.rename')
+      const archiveCap = cap(archived ? 'panel.session.unarchive' : 'panel.session.archive')
+
+      const runGuarded = (featureId, action) => {
+        const c = cap(featureId)
+        if (!c.available) {
+          setError(t('ui.gate.unavailable', { tool: c.tool }))
+          return
+        }
+        if (c.approval) {
+          setApprovalRequest({ featureId, tool: c.tool, run: action })
+          return
+        }
+        action()
+      }
 
       const open = () => {
         if (typeof actions.openSession !== 'function') {
@@ -5127,18 +5563,7 @@ window.__ModuleLoader__.load({
         setError('')
         setEditing(false)
       }
-      const saveRename = async () => {
-        if (busy) return
-        const next = draft.trim()
-        if (next.length === 0) {
-          setError(t('ui.sessions.titleRequired'))
-          return
-        }
-        if (next === title) {
-          setEditing(false)
-          setError('')
-          return
-        }
+      const performRename = async (next) => {
         setPending('rename')
         setError('')
         try {
@@ -5150,6 +5575,20 @@ window.__ModuleLoader__.load({
         } finally {
           setPending('')
         }
+      }
+      const saveRename = () => {
+        if (busy) return
+        const next = draft.trim()
+        if (next.length === 0) {
+          setError(t('ui.sessions.titleRequired'))
+          return
+        }
+        if (next === title) {
+          setEditing(false)
+          setError('')
+          return
+        }
+        runGuarded('panel.session.rename', () => { void performRename(next) })
       }
       const togglePin = async () => {
         if (busy) return
@@ -5234,6 +5673,15 @@ window.__ModuleLoader__.load({
       if (pinned) badges.push(h('span', { key: 'pinned', className: 'su-ui-state' }, t('ui.sessions.pinnedBadge')))
       if (archived) badges.push(h('span', { key: 'archived', className: 'su-ui-state' }, t('ui.sessions.archivedBadge')))
 
+      const menuItems = [
+        { label: t('ui.sessions.open'), disabled: archived, onSelect: open },
+        typeof props.onManage === 'function' ? { label: t('ui.sessions.manage'), onSelect: props.onManage } : null,
+        !archived && canPin && pinCap.available ? { label: pinned ? t('ui.sessions.unpin') : t('ui.sessions.pin'), onSelect: () => runGuarded('panel.session.pin', () => { void togglePin() }) } : null,
+        !archived && canMark && typeof actions.markSession === 'function' && markCap.available ? { label: unread ? t('ui.sessions.markRead') : t('ui.sessions.markUnread'), onSelect: () => runGuarded('panel.session.mark', () => { void toggleRead() }) } : null,
+        canRename && typeof actions.renameSession === 'function' && renameCap.available ? { label: t('ui.sessions.rename'), onSelect: beginRename } : null,
+        canArchive && archiveCap.available ? { label: archived ? t('ui.sessions.unarchive') : t('ui.sessions.archive'), onSelect: () => runGuarded(archived ? 'panel.session.unarchive' : 'panel.session.archive', () => { void toggleArchive() }) } : null
+      ].filter((item) => item !== null)
+
       return h('div', { className: 'su-ui-session', 'data-su-session-row': id },
         h('span', { className: 'su-ui-session-avatar', 'aria-hidden': true, 'data-running': running ? 'true' : 'false', 'data-archived': archived ? 'true' : 'false' }, h(UiIconChat)),
         h('div', { className: 'su-ui-session-main' },
@@ -5251,14 +5699,14 @@ window.__ModuleLoader__.load({
                   onKeyDown: (event) => {
                     if (event.key === 'Enter') {
                       event.preventDefault()
-                      void saveRename()
+                      saveRename()
                     } else if (event.key === 'Escape') {
                       event.preventDefault()
                       if (!busy) cancelRename()
                     }
                   }
                 }),
-                h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy, onClick: () => { void saveRename() } }, pending === 'rename' ? t('ui.sessions.save') + '…' : t('ui.sessions.save')),
+                h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy, onClick: saveRename }, pending === 'rename' ? t('ui.sessions.save') + '…' : t('ui.sessions.save')),
                 h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy, onClick: cancelRename }, t('ui.sessions.cancel')))
             : h('div', { className: 'su-ui-session-title-row' },
                 h('span', { className: 'su-ui-session-title' }, title),
@@ -5266,19 +5714,16 @@ window.__ModuleLoader__.load({
           h('div', { className: 'su-ui-session-meta' },
             h('span', null, String(props.workspaceTitle ?? '') || t('ui.sessions.ungrouped')),
             h('span', { className: 'su-ui-session-id', title: id }, id))),
-        !editing && !stopPrompt ? h('div', { className: 'su-ui-session-actions' },
-          h(RowMenu, {
-            label: t('ui.row.more'),
-            busy,
-            items: [
-              { label: t('ui.sessions.open'), disabled: archived, onSelect: open },
-              typeof props.onManage === 'function' ? { label: t('ui.sessions.manage'), onSelect: props.onManage } : null,
-              !archived && canPin ? { label: pinned ? t('ui.sessions.unpin') : t('ui.sessions.pin'), onSelect: () => { void togglePin() } } : null,
-              !archived && canMark && typeof actions.markSession === 'function' ? { label: unread ? t('ui.sessions.markRead') : t('ui.sessions.markUnread'), onSelect: () => { void toggleRead() } } : null,
-              canRename && typeof actions.renameSession === 'function' ? { label: t('ui.sessions.rename'), onSelect: beginRename } : null,
-              canArchive ? { label: archived ? t('ui.sessions.unarchive') : t('ui.sessions.archive'), onSelect: () => { void toggleArchive() } } : null
-            ].filter((item) => item !== null)
-          })) : null,
+        !editing && !stopPrompt && approvalRequest === null ? h('div', { className: 'su-ui-session-actions' },
+          h(RowMenu, { label: t('ui.row.more'), busy, items: menuItems })) : null,
+        approvalRequest !== null ? h(UiApprovalPrompt, {
+          t,
+          feature: approvalRequest.featureId,
+          tool: approvalRequest.tool,
+          busy,
+          onConfirm: () => { const req = approvalRequest; setApprovalRequest(null); req.run() },
+          onCancel: () => setApprovalRequest(null)
+        }) : null,
         stopPrompt ? h('div', { className: 'su-ui-session-confirm', role: 'group', 'aria-label': t('ui.sessions.archive') },
           h('span', null, t('ui.sessions.archiveActive')),
           h('div', { className: 'su-ui-confirm-actions' },
@@ -5290,6 +5735,8 @@ window.__ModuleLoader__.load({
     /** Sessions tab: filter the live session catalog and manage common verbs. */
     function SessionsView(props) {
       const t = typeof props.t === 'function' ? props.t : fallbackTranslate
+      const capabilities = useCapabilities(props.capabilities)
+      const cap = (id) => featureCapability(capabilities, id)
       const actions = props.actions ?? {}
       const workspacesSnapshot = props.workspacesSnapshot ?? {}
       const workspaceItems = Array.isArray(workspacesSnapshot.items) ? workspacesSnapshot.items : []
@@ -5321,7 +5768,10 @@ window.__ModuleLoader__.load({
       const [visibleCount, setVisibleCount] = React.useState(UI_SESSION_PAGE)
       const [notice, setNotice] = React.useState(null)
       const [manageId, setManageId] = React.useState('')
+      const [listApproved, setListApproved] = React.useState(false)
       const notify = (tone, text) => setNotice({ tone, text })
+      const listCap = cap('panel.sessions')
+      const manageCap = cap('panel.session.manage')
 
       React.useEffect(() => {
         if (workspaceFilter !== '' && workspaceFilter !== '__ungrouped__' && !workspaceTitleById.has(workspaceFilter)) {
@@ -5355,6 +5805,7 @@ window.__ModuleLoader__.load({
       const visible = filtered.slice(0, visibleCount)
       const remaining = filtered.length - visible.length
       const loading = sessionState === null || (sessionState.phase === 'pending' && rows.length === 0)
+      const canManage = manageCap.available && typeof actions.sessionDetail === 'function'
 
       return h('div', { className: 'su-ui-view', 'data-su-view': 'sessions' },
         h('div', { className: 'su-ui-card su-ui-filter-card' },
@@ -5428,48 +5879,53 @@ window.__ModuleLoader__.load({
             h('div', { className: 'su-ui-card-heading' },
               h('span', { className: 'su-ui-icon-tile su-ui-icon-tile-sm', 'aria-hidden': true }, h(UiIconChat)),
               h('h2', { className: 'su-ui-card-title' }, t('ui.sessions.count', { shown: visible.length, total: filtered.length })))),
-          loading
-            ? h('div', { className: 'su-ui-muted su-ui-loading', role: 'status' }, t('ui.sessions.loading'))
-            : filtered.length === 0
-              ? h('div', { className: 'su-ui-muted' }, t('ui.sessions.empty'))
-              : h('div', { className: 'su-ui-session-list', role: 'list' },
-                  visible.map((session) => {
-                    const id = String(session.id ?? session.sessionId ?? '')
-                    const owner = ownerBySession.get(id)
-                    const status = statusMap !== null && typeof statusMap?.get === 'function' ? statusMap.get(id) : statusMap?.[id]
-                    return h('div', { key: id, role: 'listitem' },
-                      h(SessionRow, {
-                        session,
-                        t,
-                        actions,
-                        workspaceTitle: owner === undefined ? '' : workspaceTitleById.get(owner) ?? '',
-                        archived: archived.has(id),
-                        pinned: pinnedRank.has(id),
-                        status,
-                        useSessionAccess: props.useSessionAccess,
-                        onNotice: notify,
-                        onManage: typeof actions.sessionDetail === 'function' ? () => setManageId(id) : undefined
-                      }))
-                  }),
-                  remaining > 0
-                    ? h('div', { className: 'su-ui-pager' },
-                        h('button', {
-                          type: 'button',
-                          className: 'su-ui-btn su-ui-btn-sm',
-                          onClick: () => setVisibleCount((current) => current + UI_SESSION_PAGE)
-                        }, t('ui.sessions.showMore', { count: Math.min(UI_SESSION_PAGE, remaining) })))
-                    : null)),
+          !listCap.available
+            ? h('div', { className: 'su-ui-notice', 'data-tone': 'error', role: 'alert', 'data-su-gate': 'unavailable' }, t('ui.gate.unavailable', { tool: listCap.tool }))
+            : listCap.approval && listApproved !== true
+              ? h(UiApprovalPrompt, { t, feature: 'panel.sessions', tool: listCap.tool, onConfirm: () => setListApproved(true), onCancel: () => {} })
+              : loading
+                ? h('div', { className: 'su-ui-muted su-ui-loading', role: 'status' }, t('ui.sessions.loading'))
+                : filtered.length === 0
+                  ? h('div', { className: 'su-ui-muted' }, t('ui.sessions.empty'))
+                  : h('div', { className: 'su-ui-session-list', role: 'list' },
+                      visible.map((session) => {
+                        const id = String(session.id ?? session.sessionId ?? '')
+                        const owner = ownerBySession.get(id)
+                        const status = statusMap !== null && typeof statusMap?.get === 'function' ? statusMap.get(id) : statusMap?.[id]
+                        return h('div', { key: id, role: 'listitem' },
+                          h(SessionRow, {
+                            session,
+                            t,
+                            actions,
+                            capabilities,
+                            workspaceTitle: owner === undefined ? '' : workspaceTitleById.get(owner) ?? '',
+                            archived: archived.has(id),
+                            pinned: pinnedRank.has(id),
+                            status,
+                            useSessionAccess: props.useSessionAccess,
+                            onNotice: notify,
+                            onManage: canManage ? () => setManageId(id) : undefined
+                          }))
+                      }),
+                      remaining > 0
+                        ? h('div', { className: 'su-ui-pager' },
+                            h('button', {
+                              type: 'button',
+                              className: 'su-ui-btn su-ui-btn-sm',
+                              onClick: () => setVisibleCount((current) => current + UI_SESSION_PAGE)
+                            }, t('ui.sessions.showMore', { count: Math.min(UI_SESSION_PAGE, remaining) })))
+                        : null)),
         manageId === '' ? null : h(SessionManageDialog, {
           t,
           sessionId: manageId,
           session: rows.find((row) => String(row.id ?? row.sessionId ?? '') === manageId) ?? { id: manageId },
           actions,
+          capabilities,
           workspaces: workspaceItems,
           onClose: () => setManageId(''),
           onNotice: notify
         }))
     }
-
     /** Root of the Session Utils global panel, opened from its sidebar icon. */
     function SessionUtilsPanel(props) {
       const t = typeof props.t === 'function' ? props.t : fallbackTranslate
@@ -5795,6 +6251,11 @@ window.__ModuleLoader__.load({
         USAGE_EN,
         UiSelect,
         RowMenu,
+        UiApprovalPrompt,
+        SessionIdCopy,
+        ContinueNudge,
+        InterruptWaitButton,
+        PauseSwitch,
         SessionManageDialog,
         UI_SESSION_DETAIL_URL,
         UI_SESSION_MODELS_URL,

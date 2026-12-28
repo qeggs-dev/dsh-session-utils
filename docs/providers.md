@@ -80,7 +80,7 @@ async resolve(ref, { signal, tool, namespace, agent }) {
 - 参数是**框架解析后**的：`sessionId` 来自 `resolve()`，`session_id` 原样保留；
 - 返回对象按对应工具的 `output.schema` 组织，`purpose` 由框架补；
 - provider 内部可以组合（例如 `send` 里调用自己的 `wait`），框架只调用一次；
-- `session_list` / `session_search` 没有 `session_id`，目前仍只在本地执行；provider 的 `list` / `search` 供外部调用。
+- `session_search` 没有 `session_id`，仍只在本地执行；`session_list` 支持可选的 `namespace` 参数，会调用对应 provider 的 `list`（`local` 或省略仍走本地）；provider 的 `search` 供外部调用。
 - `session_pin` / `session_unarchive` / `session_remove` / `session_reorder` / `session_ungroup` / `session_history` / `session_state` / `session_projections` / `session_queue` / `session_queue_update` / `session_command_list` / `session_command_run` / `session_attachment` 以 `session_id` 为目标，走命名空间派发（provider 实现对应方法）；
   `workspace_archive_sessions`、`session_remove_archived` 以及 `workspace_resolve` / `workspace_info` / `workspace_check_resources` / `workspace_update_environment` / `workspace_initialize_default` 操作本地工作区注册表或本地清理集合，没有远程派发。
 - `session_mark` 走命名空间派发（provider 实现 `mark`，参数 `action` 为 `"read"` / `"unread"`）；
@@ -138,3 +138,33 @@ ctx.sessionProviders.register('demo', provider, { title: 'Demo backend' })
 ```
 
 之后 `session_info` 的 `session_id: "demo:abc"` 会调用 `provider.resolve('abc')` 再调用 `provider.info({ sessionId: 'abc', ... })`。
+
+## 内置 `ssh-dshcli`
+
+仅当 `dsh-ssh` 插件已安装并加载（提供 `dshSsh` 服务）时注册；`dsh-ssh` 不存在时不会出现该命名空间，设置页会提示需要安装 `dsh-ssh`。它复用 dsh-ssh 已保存的目标与凭据、主机密钥固定、SSH 传输和审计，不自己保存密码或密钥；配置由 **设置 → 会话工具 → 提供方 → ssh-dshcli** 详情页保存到 `session-utils.json` 的 `providerSettings.sshDshcli`：
+
+| 字段 | 说明 |
+|---|---|
+| `target` | dsh-ssh 已保存的目标 id（必选；保存时会校验目标仍存在） |
+| `commandPrefix` | 远端执行 `dsh` / `node` 前的命令前缀（可选，例如 `docker exec -i dsh-web`；留空直接在目标主机执行） |
+| `dshHome` | 远端 DSH 主目录（可选，默认 `~/.dsh`） |
+
+远端环境需要 `node`（Node 24+；helper 用 `zlib.zstdDecompressSync` 读取会话日志）与 `dsh`，并且远端 `dsh --profile headless --json` 可用（凭据对 headless 有效）。
+
+能力（`capabilities`）：`list`、`exists`、`info`、`history`、`send`、`wait`，以及必填的 `resolve`：
+
+| 工具 | 远端行为 |
+|---|---|
+| `session_list`（`namespace: "ssh-dshcli"`） | 读取远端 `DSH_HOME/sessions` 并返回最近会话列表 |
+| `session_exists` / `session_info` / `session_history` | 读取远端 `session-*.jsonl(.zstd)` 日志；`history` 按事件序号分页返回原始事件 |
+| `session_send` | 通过远端 `dsh --profile headless --json --session-id <id>` 在后台发起一轮；走 `session_send` 的写审批（可在设置页调整） |
+| `session_wait` | 等待该轮结束并解析 NDJSON 事件里的最终回复 |
+
+示例：先 `session_list({ namespace: "ssh-dshcli" })` 取远端 id，再用 `session_info({ session_id: "ssh-dshcli:<id>" })`、`session_send({ session_id: "ssh-dshcli:<id>", text: "..." })`、`session_wait({ session_id: "ssh-dshcli:<id>" })`。
+
+已知边界：
+
+- 远端运行的跟踪只保存在当前 DSH 进程内，DSH 重启后无法再 `wait` 重启前发起的运行；同一会话同时只允许一个未完成运行，新的 `send` 会要求先 `wait`；
+- `callback` 不支持；`delivery` 为顺序执行（queue）；远端会话必须在远端 `DSH_HOME` 内；
+- 远端 `live` / `running` 不反映远端 Web 进程的实时状态，统一按冷会话读取；`info` / `exists` 在会话不存在时分别报错 / 返回 `exists: false`；
+- 其它操作（`fork` / `archive` / `model` 等）未实现，调用会报 `Provider "ssh-dshcli" does not implement <op>`。

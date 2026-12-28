@@ -139,6 +139,10 @@ window.__ModuleLoader__.load({
     const LIVE_EVENTS_URL = '/session-utils/api/events'
     const USAGE_URL = '/session-utils/api/usage'
     const CAPABILITIES_URL = '/session-utils/api/capabilities'
+    const PROVIDER_TARGETS_URL = '/session-utils/api/providers/targets'
+    const PROVIDER_CONFIG_URL = '/session-utils/api/providers/config'
+    const PROVIDER_TEST_URL = '/session-utils/api/providers/test'
+    const PROVIDER_SESSIONS_URL = '/session-utils/api/providers/sessions'
 
     /**
      * Shared token cache for the composer controls' POST actions. One cache
@@ -203,7 +207,35 @@ window.__ModuleLoader__.load({
       aboutHint: '其它插件可以通过 sessionProviders 服务注册命名空间后端，session_id 写成 <命名空间>:... 即会路由过去。',
       version: '版本',
       localNote: 'local 由本插件内置，不能移除。',
-      tools: '工具'
+      tools: '工具',
+      providerConfigured: '已配置',
+      providerBack: '返回提供方',
+      providerNotFound: '该提供方已不再注册。',
+      providerNamespace: '命名空间',
+      providerTitle: '标题',
+      providerSshDshcliSettings: 'SSH + DSH CLI 设置',
+      providerSshDshcliHint: '复用 dsh-ssh 已保存的目标：鉴权、主机密钥校验与 SSH 通信由 dsh-ssh 负责。远端通过 dsh CLI 与会话存储执行操作；远端需要 node（Node 24+）和 dsh。',
+      providerTarget: 'SSH 目标',
+      providerTargetChoose: '请选择已保存的 dsh-ssh 目标',
+      providerTargetMissing: '还没有已保存的 dsh-ssh 目标；请先在 dsh-ssh 设置里添加并保存目标。',
+      providerTargetNoCredential: '（缺少凭据）',
+      providerTargetsFailed: '读取 dsh-ssh 目标失败',
+      providerCommandPrefix: '远端命令前缀（可选）',
+      providerCommandPrefixHint: '执行远端 dsh / node 前加的前缀，例如 docker exec -i dsh-web；留空表示直接在目标主机执行。',
+      providerDshHome: '远端 DSH 主目录（可选）',
+      providerDshHomeHint: '默认 ~/.dsh；若远端设置了 DSH_HOME，可在这里填写。',
+      providerSave: '保存配置',
+      providerTest: '测试连接',
+      providerTesting: '测试中…',
+      providerTestOk: '连接成功',
+      providerTestFailed: '连接测试失败',
+      providerSessions: '远端会话',
+      providerSessionsHint: '在 session_* 工具里用 ssh-dshcli:<会话 id> 操作远端会话。',
+      providerSessionsRefresh: '刷新',
+      providerSessionsEmpty: '远端还没有会话。',
+      providerSessionsLoading: '读取中…',
+      providerSessionsFailed: '读取远端会话失败',
+      sshDshcliNeedsDshSsh: 'ssh-dshcli 提供方仅在安装并启用 dsh-ssh 插件后可用（复用 dsh-ssh 的鉴权与 SSH 通信）。'
     }
 
     const SETTINGS_EN = {
@@ -266,7 +298,35 @@ window.__ModuleLoader__.load({
       aboutHint: 'Other plugins can register a namespaced backend through the sessionProviders service; a session_id like <namespace>:... is routed to it.',
       version: 'Version',
       localNote: 'local is built in and cannot be removed.',
-      tools: 'tools'
+      tools: 'tools',
+      providerConfigured: 'configured',
+      providerBack: 'Back to providers',
+      providerNotFound: 'This provider is no longer registered.',
+      providerNamespace: 'Namespace',
+      providerTitle: 'Title',
+      providerSshDshcliSettings: 'SSH + DSH CLI settings',
+      providerSshDshcliHint: 'Reuses saved dsh-ssh targets: dsh-ssh owns authentication, host-key checks and SSH transport. Remote operations run through the remote dsh CLI and session store; the target needs node (Node 24+) and dsh.',
+      providerTarget: 'SSH target',
+      providerTargetChoose: 'Choose a saved dsh-ssh target',
+      providerTargetMissing: 'No saved dsh-ssh target yet; add and save one in the dsh-ssh settings first.',
+      providerTargetNoCredential: '(credential missing)',
+      providerTargetsFailed: 'Could not load dsh-ssh targets',
+      providerCommandPrefix: 'Remote command prefix (optional)',
+      providerCommandPrefixHint: 'Prefix placed before remote dsh / node, e.g. docker exec -i dsh-web; leave empty to run directly on the host.',
+      providerDshHome: 'Remote DSH home (optional)',
+      providerDshHomeHint: 'Defaults to ~/.dsh; set this when the remote DSH_HOME differs.',
+      providerSave: 'Save configuration',
+      providerTest: 'Test connection',
+      providerTesting: 'Testing…',
+      providerTestOk: 'Connection OK',
+      providerTestFailed: 'Connection test failed',
+      providerSessions: 'Remote sessions',
+      providerSessionsHint: 'Use ssh-dshcli:<session id> in session_* tools to operate a remote session.',
+      providerSessionsRefresh: 'Refresh',
+      providerSessionsEmpty: 'No remote sessions yet.',
+      providerSessionsLoading: 'Loading…',
+      providerSessionsFailed: 'Could not read remote sessions',
+      sshDshcliNeedsDshSsh: 'The ssh-dshcli provider is available only while the dsh-ssh plugin is installed and enabled (it supplies authentication and SSH transport).'
     }
 
     /**
@@ -1629,11 +1689,25 @@ window.__ModuleLoader__.load({
       '.su-kv{margin-top:6px}',
       '.su-kv b{color:var(--dsw-alias-label-primary);font-weight:600}',
       '.su-schema{margin:4px 0 0;padding:8px 10px;font-size:11px;line-height:1.45;max-height:220px;overflow:auto;border-radius:8px;background:rgba(0,0,0,.18);border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.18));white-space:pre-wrap;word-break:break-word}',
-      '.su-provider{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:10px;border:1px solid transparent;transition:background .12s}',
+      '.su-provider{display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;border-radius:10px;border:1px solid transparent;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background .12s,border-color .12s}',
       '.su-provider:hover{background:rgba(127,127,127,.07);border-color:var(--dsw-alias-border-l1,rgba(127,127,127,.18))}',
       '.su-provider-name{font-weight:600;font-size:13px}',
       '.su-provider-meta{font-size:11.5px;color:var(--dsw-alias-label-secondary);margin-top:2px}',
       '.su-chip{font-size:10.5px;padding:1px 7px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.3));color:var(--dsw-alias-label-secondary);margin-left:6px}',
+      '.su-provider-arrow{font-size:18px;line-height:1;color:var(--dsw-alias-label-secondary);flex-shrink:0}',
+      '.su-provider-back{border:0;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;cursor:pointer;padding:0;margin-bottom:10px}',
+      '.su-provider-back:hover{color:var(--dsw-alias-label-primary)}',
+      '.su-provider-detail-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:4px}',
+      '.su-provider-caps{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}',
+      '.su-provider-caps .su-chip{margin-left:0}',
+      '.su-provider-field{display:flex;flex-direction:column;gap:4px;margin-top:10px}',
+      '.su-provider-field-label{font-size:12px;font-weight:600}',
+      '.su-provider-input{width:100%;max-width:440px;padding:6px 10px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.28));border-radius:8px;background:var(--dsw-alias-bg-layer-1,#151519);color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px}',
+      '.su-provider-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}',
+      '.su-provider-status-ok{font-size:12px;color:var(--dsw-alias-state-success-primary,#39b97a);margin-top:10px}',
+      '.su-provider-sessions{display:flex;flex-direction:column;gap:4px}',
+      '.su-provider-session{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.16))}',
+      '.su-provider-session-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}',
       '.su-muted{font-size:12px;color:var(--dsw-alias-label-secondary)}'
     ].join(String.fromCharCode(10))
 
@@ -1651,6 +1725,11 @@ window.__ModuleLoader__.load({
       const [saved, setSaved] = React.useState('')
       const [expanded, setExpanded] = React.useState('')
       const [expandedGroups, setExpandedGroups] = React.useState({})
+      const [providerDetail, setProviderDetail] = React.useState('')
+      const [providerTargets, setProviderTargets] = React.useState({ state: 'idle', available: false, items: [], warnings: [] })
+      const [providerDraft, setProviderDraft] = React.useState({ target: '', commandPrefix: '', dshHome: '' })
+      const [providerTest, setProviderTest] = React.useState({ state: 'idle', message: '' })
+      const [providerSessions, setProviderSessions] = React.useState({ state: 'idle', items: [], total: 0, error: '' })
       const tokenRef = React.useRef('')
 
       const load = React.useCallback(() => {
@@ -1787,6 +1866,92 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const loadProviderTargets = () => {
+        setProviderTargets({ state: 'loading', available: false, items: [], warnings: [] })
+        settingsFetch(tokenRef, PROVIDER_TARGETS_URL).then(
+          (body) => setProviderTargets({
+            state: 'ready',
+            available: body?.available === true,
+            items: Array.isArray(body?.items) ? body.items : [],
+            warnings: Array.isArray(body?.warnings) ? body.warnings : []
+          }),
+          (err) => setProviderTargets({ state: 'error', available: false, items: [], warnings: [String(err?.message ?? err)] })
+        )
+      }
+
+      const loadProviderSessions = () => {
+        setProviderSessions({ state: 'loading', items: [], total: 0, error: '' })
+        settingsFetch(tokenRef, PROVIDER_SESSIONS_URL + '?namespace=ssh-dshcli').then(
+          (body) => setProviderSessions({
+            state: 'ready',
+            items: Array.isArray(body?.sessions) ? body.sessions : [],
+            total: typeof body?.total === 'number' ? body.total : 0,
+            error: ''
+          }),
+          (err) => setProviderSessions({ state: 'error', items: [], total: 0, error: String(err?.message ?? err) })
+        )
+      }
+
+      const openProvider = (namespace) => {
+        setProviderDetail(namespace)
+        setProviderTest({ state: 'idle', message: '' })
+        setProviderSessions({ state: 'idle', items: [], total: 0, error: '' })
+        if (namespace === 'ssh-dshcli') {
+          const saved = state?.providerSettings?.sshDshcli ?? {}
+          const draft = {
+            target: typeof saved.target === 'string' ? saved.target : '',
+            commandPrefix: typeof saved.commandPrefix === 'string' ? saved.commandPrefix : '',
+            dshHome: typeof saved.dshHome === 'string' ? saved.dshHome : ''
+          }
+          setProviderDraft(draft)
+          loadProviderTargets()
+          if (draft.target !== '') loadProviderSessions()
+        }
+      }
+
+      const saveProviderConfig = async () => {
+        if (busy) return
+        setBusy(true)
+        setError('')
+        setSaved('')
+        try {
+          const body = await settingsFetch(tokenRef, PROVIDER_CONFIG_URL, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ namespace: 'ssh-dshcli', config: providerDraft })
+          })
+          setState((current) => current === null ? current : {
+            ...current,
+            providerSettings: body?.providerSettings ?? current.providerSettings,
+            providers: body?.providers ?? current.providers
+          })
+          setSaved(t('saved'))
+        } catch (err) {
+          setError(t('saveFailed') + ': ' + String(err?.message ?? err))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const testProviderConnection = async () => {
+        if (busy) return
+        setProviderTest({ state: 'testing', message: t('providerTesting') })
+        try {
+          const body = await settingsFetch(tokenRef, PROVIDER_TEST_URL, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ namespace: 'ssh-dshcli', config: providerDraft })
+          })
+          setProviderTest({
+            state: 'ok',
+            message: t('providerTestOk') + ' · dsh ' + String(body?.version ?? '?') + ' · ' + t('providerSessions') + ': ' + String(body?.sessionCount ?? 0)
+          })
+          loadProviderSessions()
+        } catch (err) {
+          setProviderTest({ state: 'error', message: t('providerTestFailed') + ': ' + String(err?.message ?? err) })
+        }
+      }
+
       const tabs = [
         ['general', t('general')],
         ['permissions', t('permissions')],
@@ -1867,6 +2032,166 @@ window.__ModuleLoader__.load({
         ? h(OfficialSwitch, { checked, label: '', onChange })
         : h('input', { type: 'checkbox', checked, onChange })
 
+      const renderProviders = () => {
+        if (providerDetail !== '') {
+          const provider = state.providers.find((entry) => entry.namespace === providerDetail)
+          const back = h('button', {
+            type: 'button',
+            className: 'su-provider-back',
+            'data-su-provider-back': 'true',
+            onClick: () => setProviderDetail('')
+          }, '← ' + t('providerBack'))
+          if (provider === undefined) {
+            return h('div', { className: 'su-panel' },
+              h('div', { className: 'su-card' }, back, h('div', { className: 'su-muted' }, t('providerNotFound'))))
+          }
+          const sections = []
+          sections.push(h('div', { key: 'meta', className: 'su-card', 'data-provider-detail': provider.namespace },
+            back,
+            h('div', { className: 'su-provider-detail-head' },
+              h('div', { className: 'su-provider-name' }, provider.namespace,
+                provider.builtIn ? h('span', { className: 'su-chip' }, t('builtIn')) : null,
+                provider.configured ? h('span', { className: 'su-chip' }, t('providerConfigured')) : null),
+              h('div', { className: 'su-provider-meta' }, provider.title)),
+            h('div', { className: 'su-kv' }, h('b', null, t('providerNamespace') + ': '), provider.namespace),
+            h('div', { className: 'su-kv' }, h('b', null, t('providerTitle') + ': '), provider.title),
+            h('div', { className: 'su-kv' }, h('b', null, t('capabilities') + ': '),
+              h('div', { className: 'su-provider-caps' }, provider.capabilities.map((operation) => h('span', { key: operation, className: 'su-chip' }, operation)))),
+            provider.builtIn
+              ? null
+              : h('div', { className: 'su-provider-row' },
+                  h('button', {
+                    type: 'button',
+                    className: 'su-btn su-btn-danger',
+                    disabled: busy,
+                    'data-provider-remove': provider.namespace,
+                    onClick: () => Promise.resolve().then(() => removeProvider(provider.namespace)).then(() => setProviderDetail(''))
+                  }, t('remove')))))
+          if (provider.namespace === 'ssh-dshcli') {
+            if (state.dshSshAvailable === false) {
+              sections.push(h('div', { key: 'needs-ssh', className: 'su-card' },
+                h('div', { className: 'su-muted' }, t('sshDshcliNeedsDshSsh'))))
+            }
+            const targetItems = providerTargets.items
+            const targetOptions = targetItems.map((item) =>
+              h('option', { key: item.id, value: item.id },
+                (item.label !== undefined && item.label !== item.id ? item.label + ' · ' : '') +
+                item.username + '@' + item.host + ':' + item.port +
+                (item.credential === 'stored' ? '' : ' ' + t('providerTargetNoCredential'))))
+            if (providerDraft.target !== '' && !targetItems.some((item) => item.id === providerDraft.target)) {
+              targetOptions.unshift(h('option', { key: 'saved', value: providerDraft.target }, providerDraft.target))
+            }
+            const field = (label, hint, control) => h('label', { className: 'su-provider-field' },
+              h('span', { className: 'su-provider-field-label' }, label),
+              control,
+              hint === '' ? null : h('span', { className: 'su-muted' }, hint))
+            sections.push(h('div', { key: 'settings', className: 'su-card', 'data-provider-config': 'ssh-dshcli' },
+              h('div', { className: 'su-card-head' }, t('providerSshDshcliSettings')),
+              h('div', { className: 'su-card-desc' }, t('providerSshDshcliHint')),
+              providerTargets.state === 'loading' ? h('div', { className: 'su-muted' }, t('providerSessionsLoading')) : null,
+              providerTargets.state === 'error' ? h('div', { className: 'su-err' }, t('providerTargetsFailed') + ': ' + (providerTargets.warnings[0] ?? '')) : null,
+              providerTargets.state === 'ready' && targetItems.length === 0
+                ? h('div', { className: 'su-muted' }, t('providerTargetMissing'))
+                : field(t('providerTarget'), '', h('select', {
+                    className: 'su-provider-input',
+                    'aria-label': t('providerTarget'),
+                    'data-provider-target': 'true',
+                    value: providerDraft.target,
+                    onChange: (event) => {
+                      const value = String(event?.target?.value ?? '')
+                      setProviderDraft((current) => ({ ...current, target: value }))
+                    }
+                  },
+                    h('option', { value: '' }, t('providerTargetChoose')),
+                    targetOptions)),
+              field(t('providerCommandPrefix'), t('providerCommandPrefixHint'), h('input', {
+                type: 'text',
+                className: 'su-provider-input',
+                'aria-label': t('providerCommandPrefix'),
+                placeholder: 'docker exec -i dsh-web',
+                value: providerDraft.commandPrefix,
+                onChange: (event) => setProviderDraft((current) => ({ ...current, commandPrefix: String(event?.target?.value ?? '') }))
+              })),
+              field(t('providerDshHome'), t('providerDshHomeHint'), h('input', {
+                type: 'text',
+                className: 'su-provider-input',
+                'aria-label': t('providerDshHome'),
+                placeholder: '~/.dsh',
+                value: providerDraft.dshHome,
+                onChange: (event) => setProviderDraft((current) => ({ ...current, dshHome: String(event?.target?.value ?? '') }))
+              })),
+              h('div', { className: 'su-provider-row' },
+                h('button', {
+                  type: 'button',
+                  className: 'su-btn su-btn-primary',
+                  disabled: busy,
+                  'data-provider-save': 'ssh-dshcli',
+                  onClick: () => Promise.resolve().then(saveProviderConfig)
+                }, busy ? t('saving') : t('providerSave')),
+                h('button', {
+                  type: 'button',
+                  className: 'su-btn',
+                  disabled: busy || providerTest.state === 'testing',
+                  'data-provider-test': 'ssh-dshcli',
+                  onClick: () => Promise.resolve().then(testProviderConnection)
+                }, providerTest.state === 'testing' ? t('providerTesting') : t('providerTest'))),
+              providerTest.state === 'ok'
+                ? h('div', { className: 'su-provider-status-ok', 'data-provider-test-status': 'ok' }, providerTest.message)
+                : null,
+              providerTest.state === 'error'
+                ? h('div', { className: 'su-err', 'data-provider-test-status': 'error' }, providerTest.message)
+                : null))
+            const sessionRows = providerSessions.state === 'ready' && providerSessions.items.length > 0
+              ? providerSessions.items.map((row) => h('div', { key: row.sessionId, className: 'su-provider-session' },
+                  h('div', { className: 'su-provider-session-id' }, row.sessionId),
+                  h('div', { className: 'su-provider-meta' },
+                    (row.title !== undefined && row.title !== '' ? row.title : '—') +
+                    (row.updatedAt !== undefined ? ' · ' + row.updatedAt : ''))))
+              : h('div', { className: 'su-muted' },
+                  providerSessions.state === 'loading'
+                    ? t('providerSessionsLoading')
+                    : providerSessions.state === 'error'
+                      ? t('providerSessionsFailed') + ': ' + providerSessions.error
+                      : providerSessions.state === 'ready' ? t('providerSessionsEmpty') : t('providerSessionsHint'))
+            sections.push(h('div', { key: 'sessions', className: 'su-card', 'data-provider-sessions': 'ssh-dshcli' },
+              h('div', { className: 'su-card-head' }, t('providerSessions')),
+              h('div', { className: 'su-card-desc' }, t('providerSessionsHint')),
+              h('div', { className: 'su-provider-row' },
+                h('button', {
+                  type: 'button',
+                  className: 'su-btn',
+                  disabled: busy || providerSessions.state === 'loading',
+                  'data-provider-sessions-refresh': 'true',
+                  onClick: () => Promise.resolve().then(loadProviderSessions)
+                }, t('providerSessionsRefresh'))),
+              h('div', { className: 'su-provider-sessions' }, sessionRows)))
+          }
+          return h('div', { className: 'su-panel' }, sections)
+        }
+        return h('div', { className: 'su-panel' },
+          h('div', { className: 'su-card' },
+            h('div', { className: 'su-card-head' }, t('providers')),
+            state.providers.map((provider) => h('button', {
+              type: 'button',
+              key: provider.namespace,
+              className: 'su-provider',
+              'data-provider-card': provider.namespace,
+              onClick: () => openProvider(provider.namespace)
+            },
+              h('div', { style: { flex: 1, minWidth: 0, textAlign: 'left' } },
+                h('div', { className: 'su-provider-name' }, provider.namespace,
+                  provider.builtIn ? h('span', { className: 'su-chip' }, t('builtIn')) : null,
+                  provider.configured ? h('span', { className: 'su-chip' }, t('providerConfigured')) : null),
+                h('div', { className: 'su-provider-meta' },
+                  provider.title + ' · ' + t('capabilities') + ': ' + provider.capabilities.length)),
+              h('span', { className: 'su-provider-arrow', 'aria-hidden': true }, '›')))),
+          state.providers.length <= 1 ? h('div', { className: 'su-muted' }, t('emptyProviders')) : null,
+          state.dshSshAvailable === false
+            ? h('div', { className: 'su-muted', 'data-provider-unavailable': 'ssh-dshcli' }, t('sshDshcliNeedsDshSsh'))
+            : null,
+          h('div', { className: 'su-muted' }, t('localNote')))
+      }
+
       const panel = (() => {
         if (state === null) {
           return h('div', { className: 'su-card' },
@@ -1895,29 +2220,7 @@ window.__ModuleLoader__.load({
                 numberField('maxChars', t('maxChars'), 1, 1000000, 100))),
             saveBar(saveGeneral))
         }
-        if (tab === 'providers') {
-          return h('div', { className: 'su-panel' },
-            h('div', { className: 'su-card' },
-              h('div', { className: 'su-card-head' }, t('providers')),
-              state.providers.map((provider) => h('div', { key: provider.namespace, className: 'su-provider' },
-                h('div', { style: { flex: 1, minWidth: 0 } },
-                  h('div', { className: 'su-provider-name' }, provider.namespace,
-                    provider.builtIn ? h('span', { className: 'su-chip' }, t('builtIn')) : null),
-                  h('div', { className: 'su-provider-meta' },
-                    provider.title + ' · ' + t('capabilities') + ': ' + provider.capabilities.length)),
-                provider.builtIn
-                  ? null
-                  : h('button', {
-                      type: 'button',
-                      disabled: busy,
-                      className: 'su-btn su-btn-danger',
-                      onClick: () => Promise.resolve().then(() => removeProvider(provider.namespace))
-                    }, t('remove'))))),
-            state.providers.length <= 1
-              ? h('div', { className: 'su-muted' }, t('emptyProviders'))
-              : null,
-            h('div', { className: 'su-muted' }, t('localNote')))
-        }
+        if (tab === 'providers') return renderProviders()
         if (tab === 'about') {
           return h('div', { className: 'su-panel' },
             h('div', { className: 'su-card' },
@@ -2016,7 +2319,7 @@ window.__ModuleLoader__.load({
             className: 'su-tab',
             'data-active': tab === id ? 'true' : 'false',
             'aria-selected': tab === id,
-            onClick: () => setTab(id)
+            onClick: () => { setTab(id); if (id !== 'providers') setProviderDetail('') }
           }, label))),
         panel)
     }

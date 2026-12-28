@@ -2886,3 +2886,133 @@ test('ContinueNudge hides without its tool and asks twice when approval is requi
   assert.equal(JSON.parse(post.init.body).mode, 'continue')
   instance.unmount()
 })
+
+test('provider cards open a detail page and ssh-dshcli configures, tests and lists remote sessions', async () => {
+  const requests = []
+  let configured = false
+  let demoRemoved = false
+  let savedConfig = { target: '', commandPrefix: '', dshHome: '' }
+  const providersState = () => [
+    { namespace: 'local', title: 'This machine', capabilities: ['info', 'send'], builtIn: true, configurable: false },
+    { namespace: 'ssh-dshcli', title: 'SSH + DSH CLI', capabilities: ['exists', 'history', 'info', 'list', 'send', 'wait'], builtIn: true, configurable: true, configured },
+    ...(demoRemoved ? [] : [{ namespace: 'demo', title: 'Demo backend', capabilities: ['info'], builtIn: false, configurable: false }])
+  ]
+  const jsonResponse = (body) => ({ ok: true, status: 200, json: async () => body })
+  const fetch = async (url, init = {}) => {
+    requests.push({ url, method: init.method ?? 'GET', body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined })
+    if (url === '/session-utils/api/token') return jsonResponse({ token: 'test-token' })
+    if (url === '/session-utils/api/state') {
+      return jsonResponse({
+        ok: true, version: 'test', general: {}, approval: [], providers: providersState(),
+        dshSshAvailable: true, providerSettings: { sshDshcli: savedConfig }
+      })
+    }
+    if (url === '/session-utils/api/providers/targets') {
+      return jsonResponse({
+        ok: true, available: true, warnings: [],
+        items: [{ id: 'arch-dsh', host: '192.0.2.10', port: 22, username: 'dsh', label: 'arch', auth: 'key', approval: 'skip', credential: 'stored' }]
+      })
+    }
+    if (url.startsWith('/session-utils/api/providers/sessions')) {
+      return jsonResponse({
+        ok: true, total: 1,
+        sessions: [{ sessionId: 'session-r1', title: 'Remote One', updatedAt: '2026-01-01T00:00:00.000Z', running: false, live: false, blank: false, self: false }]
+      })
+    }
+    if (url === '/session-utils/api/providers/config') {
+      const body = JSON.parse(init.body)
+      savedConfig = body.config
+      configured = true
+      return jsonResponse({ ok: true, providerSettings: { sshDshcli: savedConfig }, providers: providersState() })
+    }
+    if (url === '/session-utils/api/providers/test') {
+      return jsonResponse({ ok: true, target: 'arch-dsh', version: '0.4.0-rc.1', sessionCount: 1 })
+    }
+    if (url === '/session-utils/api/providers/remove') {
+      demoRemoved = true
+      return jsonResponse({ ok: true, removed: true, providers: providersState() })
+    }
+    throw new Error('unexpected fetch ' + url)
+  }
+  const { ui, reactRuntime } = await loadClient({ fetch })
+  const inst = mount(ui.SettingsPage, {}, reactRuntime)
+  await flush(); await flush(); inst.rerender(); await flush(); inst.rerender()
+  button(inst.tree, '提供方').props.onClick()
+  inst.rerender()
+  const cards = all(inst.tree, (node) => node.props?.['data-provider-card'] !== undefined)
+  assert.deepEqual(cards.map((node) => node.props['data-provider-card']), ['local', 'ssh-dshcli', 'demo'])
+  assert.equal(all(inst.tree, (node) => node.type === 'button' && textOf(node).trim() === '移除').length, 0, 'remove lives in the detail page')
+
+  all(inst.tree, (node) => node.props?.['data-provider-card'] === 'ssh-dshcli')[0].props.onClick()
+  inst.rerender(); await flush(); await flush(); inst.rerender(); await flush(); inst.rerender()
+  assert.ok(all(inst.tree, (node) => node.props?.['data-provider-detail'] === 'ssh-dshcli')[0], 'ssh-dshcli detail opens')
+  assert.match(textOf(inst.tree), /SSH \+ DSH CLI 设置/)
+  assert.match(textOf(inst.tree), /exists/)
+  assert.match(textOf(inst.tree), /远端会话/)
+
+  const targetSelect = all(inst.tree, (node) => node.props?.['data-provider-target'] === 'true')[0]
+  assert.ok(targetSelect, 'target select renders')
+  assert.deepEqual(
+    all(targetSelect, (node) => node.type === 'option').map((option) => option.props.value),
+    ['', 'arch-dsh']
+  )
+  targetSelect.props.onChange({ target: { value: 'arch-dsh' } })
+  inst.rerender()
+  const prefixInput = all(inst.tree, (node) => node.props?.['aria-label'] === '远端命令前缀（可选）')[0]
+  assert.ok(prefixInput, 'command prefix input renders')
+  prefixInput.props.onChange({ target: { value: 'docker exec -i dsh-web' } })
+  inst.rerender()
+  const homeInput = all(inst.tree, (node) => node.props?.['aria-label'] === '远端 DSH 主目录（可选）')[0]
+  homeInput.props.onChange({ target: { value: '~/.dsh' } })
+  inst.rerender()
+
+  all(inst.tree, (node) => node.props?.['data-provider-save'] === 'ssh-dshcli')[0].props.onClick()
+  await flush(); await flush(); inst.rerender(); await flush(); inst.rerender()
+  const configRequest = requests.find((request) => request.url === '/session-utils/api/providers/config')
+  assert.deepEqual(plain(configRequest.body), {
+    namespace: 'ssh-dshcli',
+    config: { target: 'arch-dsh', commandPrefix: 'docker exec -i dsh-web', dshHome: '~/.dsh' }
+  })
+
+  all(inst.tree, (node) => node.props?.['data-provider-test'] === 'ssh-dshcli')[0].props.onClick()
+  await flush(); await flush(); inst.rerender(); await flush(); inst.rerender(); await flush(); inst.rerender()
+  const testRequest = requests.find((request) => request.url === '/session-utils/api/providers/test')
+  assert.deepEqual(plain(testRequest.body.config), { target: 'arch-dsh', commandPrefix: 'docker exec -i dsh-web', dshHome: '~/.dsh' })
+  assert.match(textOf(inst.tree), /连接成功/)
+  assert.match(textOf(inst.tree), /0\.4\.0-rc\.1/)
+  assert.match(textOf(inst.tree), /session-r1/)
+  assert.match(textOf(inst.tree), /Remote One/)
+
+  all(inst.tree, (node) => node.props?.['data-su-provider-back'] === 'true')[0].props.onClick()
+  inst.rerender()
+  all(inst.tree, (node) => node.props?.['data-provider-card'] === 'demo')[0].props.onClick()
+  inst.rerender()
+  assert.ok(all(inst.tree, (node) => node.props?.['data-provider-detail'] === 'demo')[0])
+  all(inst.tree, (node) => node.props?.['data-provider-remove'] === 'demo')[0].props.onClick()
+  await flush(); await flush(); inst.rerender(); await flush(); await flush(); inst.rerender(); await flush(); inst.rerender()
+  assert.equal(all(inst.tree, (node) => node.props?.['data-provider-card'] === 'demo').length, 0)
+  assert.ok(all(inst.tree, (node) => node.props?.['data-provider-card'] === 'ssh-dshcli')[0], 'back on the provider list')
+})
+
+test('the provider list explains that ssh-dshcli needs dsh-ssh when the service is absent', async () => {
+  const fetch = async (url) => {
+    if (url === '/session-utils/api/token') return { ok: true, status: 200, json: async () => ({ token: 'test-token' }) }
+    if (url === '/session-utils/api/state') {
+      return {
+        ok: true, status: 200,
+        json: async () => ({
+          ok: true, version: 'test', general: {}, approval: [],
+          providers: [{ namespace: 'local', title: 'This machine', capabilities: ['info'], builtIn: true, configurable: false }],
+          dshSshAvailable: false, providerSettings: { sshDshcli: { target: '', commandPrefix: '', dshHome: '' } }
+        })
+      }
+    }
+    throw new Error('unexpected fetch ' + url)
+  }
+  const { ui, reactRuntime } = await loadClient({ fetch })
+  const inst = mount(ui.SettingsPage, {}, reactRuntime)
+  await flush(); await flush(); inst.rerender(); await flush(); inst.rerender()
+  button(inst.tree, '提供方').props.onClick(); inst.rerender()
+  assert.ok(all(inst.tree, (node) => node.props?.['data-provider-unavailable'] === 'ssh-dshcli')[0])
+  assert.match(textOf(inst.tree), /dsh-ssh/)
+})

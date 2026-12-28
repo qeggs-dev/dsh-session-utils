@@ -56,6 +56,7 @@ import { compactionErrorMessage, summarizeCompaction } from './compaction.js'
 import { scanInWorkers } from './search-pool.js'
 import { activeScheduleSummaries, movedWorkspaceOrder, pendingInteractionKind, readingFlags, reusableBlankId } from './manager.js'
 import { CONCEPT_SKILLS, INITIAL_PROMPT, conceptSkillIndex } from './concepts.js'
+import { SSH_DSHCLI_NAMESPACE, createSshDshcliProvider, normalizeSshDshcliConfig, validateSshDshcliConfig } from './ssh-dshcli.js'
 import { belongsToWorkspace, workspaceDirectory, workspaceDirectoryAvailable, workspaceLabel, workspaceUsesEnvironment } from './workspace-env.js'
 
 /** Cordis plugin name used by Loader diagnostics. */
@@ -723,6 +724,14 @@ export function apply(ctx, config = {}) {
     allowCrossSessionApproval: config.allowCrossSessionApproval === true,
     maxSearchScan: Math.max(0, Math.floor(Number(config.maxSearchScan) || DEFAULT_SCAN_BUDGET)),
     maxUsageSessions: Math.max(1, Math.floor(Number(config.maxUsageSessions) || 200))
+  }
+
+  /**
+   * Persisted provider configuration. Only the built-in ssh-dshcli provider has
+   * editable settings; third-party providers keep their own configuration.
+   */
+  const providerSettings = {
+    sshDshcli: normalizeSshDshcliConfig(config.sshDshcli)
   }
 
 
@@ -3380,7 +3389,7 @@ export function apply(ctx, config = {}) {
       '每行带标题、所属工作区、id、运行/空闲、置顶状态、更新时间，当前会话标 [你]；还带管理器行状态：unread（未读提醒）、failed（未读且最新完成 turn 失败）、' +
       'pendingInteraction（approval / plan-review / question 等待交互）、schedules（固定投递到该会话的活动定时任务及其 nextRunAt）。' +
       '默认不列出子智能体与 side 来源的会话（include_subagents=true / include_side=true 可分别包含）。' +
-      '用 workspace 按工作区筛选（标题 / 路径 / id 都行），用 limit 限制条数。',
+      '用 workspace 按工作区筛选（标题 / 路径 / id 都行），用 limit 限制条数；namespace 可指定提供方命名空间（如 ssh-dshcli）列出远端会话。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -3412,6 +3421,10 @@ export function apply(ctx, config = {}) {
         include_side: {
           type: 'boolean',
           description: '是否把 origin=side 的侧栏对话也列出来，默认 false（新版会话管理器默认隐藏它们）。'
+        },
+        namespace: {
+          type: 'string',
+          description: '可选：提供方命名空间（如 ssh-dshcli）。省略或 local 时列出本机会话；其它命名空间调用对应 provider 的 list 操作。'
         }
       }
     },
@@ -3458,6 +3471,11 @@ export function apply(ctx, config = {}) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_list')
       await authorizeRead(exec, 'session_list')
+      const namespace = typeof input.namespace === 'string' ? input.namespace.trim().toLowerCase() : ''
+      if (namespace !== '' && namespace !== LOCAL_NAMESPACE) {
+        const remote = remoteTarget(namespace + ':list', 'list')
+        if (remote !== undefined) return remote.method({ ...input, namespace }, exec)
+      }
       const limit = Math.min(positiveInteger(input.limit, general.maxListedSessions), MAX_LIST_LIMIT)
       const offset = Math.max(0, Math.floor(Number(input.offset) || 0))
       const archived = archivedSet()
@@ -6276,6 +6294,7 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_wait')
+      await authorizeRead(exec, 'session_wait')
       const remote = remoteTarget(input.session_id, 'wait')
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
@@ -8606,9 +8625,9 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const input = args !== null && typeof args === 'object' ? args : {}
       const caller = callerSession(exec, 'session_history')
+      await authorizeRead(exec, 'session_history')
       const remote = remoteTarget(input.session_id, 'history')
       if (remote !== undefined) return remote.method({ ...input, sessionId: remote.ref }, exec)
-      await authorizeRead(exec, 'session_history')
       const rawTarget = typeof input.session_id === 'string' ? input.session_id.trim() : ''
       if (rawTarget.length === 0) throw new Error('session_id must not be empty: pass the Session whose history to read.')
       if (typeof ctx.sessionController?.events !== 'function') {
@@ -9122,6 +9141,24 @@ export function apply(ctx, config = {}) {
   syncLocalProviderCapabilities()
   providerRegistry.register(LOCAL_NAMESPACE, localProvider, { title: 'This machine' })
   syncLocalProviderCapabilities()
+
+  // The ssh-dshcli provider is available only while dsh-ssh exposes its
+  // `dshSsh` service: dsh-ssh owns the credentials, host-key pins, transport
+  // and audit trail; this provider only speaks the Session Utils operations.
+  ctx.inject(['dshSsh'], (scope) => {
+    const service = typeof scope.get === 'function' ? scope.get('dshSsh') : scope.dshSsh
+    if (service === undefined || typeof service.exec !== 'function') return
+    scope.effect(() => {
+      const provider = createSshDshcliProvider({
+        service,
+        getConfig: () => providerSettings.sshDshcli,
+        authorizeWrite,
+        defaultListLimit: () => general.maxListedSessions
+      })
+      providerRegistry.register(SSH_DSHCLI_NAMESPACE, provider, { title: 'SSH + DSH CLI' })
+      return () => { providerRegistry.unregister(SSH_DSHCLI_NAMESPACE) }
+    })
+  })
 
   /**
    * Resolve the exact Host Agent that owns one Session for the optional
@@ -10363,6 +10400,9 @@ export function apply(ctx, config = {}) {
       if (directory === undefined) return
       const saved = readPersistedSettings(directory)
       applyGeneralSettings(saved.general)
+      if (saved.providerSettings !== null && typeof saved.providerSettings === 'object' && !Array.isArray(saved.providerSettings)) {
+        providerSettings.sshDshcli = normalizeSshDshcliConfig(saved.providerSettings.sshDshcli)
+      }
       if (saved.tools !== null && typeof saved.tools === 'object' && !Array.isArray(saved.tools)) {
         for (const [name, enabled] of Object.entries(saved.tools)) {
           if (typeof enabled === 'boolean') applyToolEnabled(name, enabled)
@@ -10448,7 +10488,9 @@ export function apply(ctx, config = {}) {
       namespace: entry.namespace,
       title: entry.title,
       capabilities: [...entry.capabilities],
-      builtIn: entry.namespace === LOCAL_NAMESPACE
+      builtIn: entry.namespace === LOCAL_NAMESPACE || entry.namespace === SSH_DSHCLI_NAMESPACE,
+      configurable: entry.namespace === SSH_DSHCLI_NAMESPACE,
+      ...(entry.namespace === SSH_DSHCLI_NAMESPACE ? { configured: providerSettings.sshDshcli.target !== '' } : {})
     }))
   }
 
@@ -10496,6 +10538,18 @@ export function apply(ctx, config = {}) {
       throw new Error('The profile directory could not be resolved, so the settings cannot be saved.')
     }
     writePersistedSettings(directory, { ...readPersistedSettings(directory), general: { ...general } })
+  }
+
+  /** Persist the built-in ssh-dshcli provider configuration. */
+  async function persistProviderSettings() {
+    const directory = await profileDirectory()
+    if (directory === undefined) {
+      throw new Error('The profile directory could not be resolved, so the provider settings cannot be saved.')
+    }
+    writePersistedSettings(directory, {
+      ...readPersistedSettings(directory),
+      providerSettings: { sshDshcli: { ...providerSettings.sshDshcli } }
+    })
   }
 
 
@@ -10581,7 +10635,9 @@ export function apply(ctx, config = {}) {
         version: PLUGIN_VERSION,
         general: { ...general },
         approval: approvalState(),
-        providers: providerState()
+        providers: providerState(),
+        dshSshAvailable: ctx.get('dshSsh') !== undefined,
+        providerSettings: { sshDshcli: { ...providerSettings.sshDshcli } }
       })
     })
 
@@ -11827,13 +11883,178 @@ export function apply(ctx, config = {}) {
           return
         }
         const namespace = typeof body?.namespace === 'string' ? body.namespace.trim().toLowerCase() : ''
-        if (namespace === '' || namespace === LOCAL_NAMESPACE) {
-          sendSettingsJson(response, 400, { error: 'the local namespace cannot be removed' })
+        if (namespace === '' || namespace === LOCAL_NAMESPACE || namespace === SSH_DSHCLI_NAMESPACE) {
+          sendSettingsJson(response, 400, {
+            error: namespace === SSH_DSHCLI_NAMESPACE
+              ? 'the ssh-dshcli provider is built in and is managed from its provider page'
+              : 'the local namespace cannot be removed'
+          })
           return
         }
         const removed = providerRegistry.unregister(namespace)
         sendSettingsJson(response, 200, { ok: true, removed, providers: providerState() })
       }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
+    })
+
+    route('/session-utils/api/providers/targets', (request, response) => {
+      if (request.method !== 'GET') {
+        response.writeHead(405).end()
+        return
+      }
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request) || denyToken(request, response)) {
+        sendSettingsJson(response, 403, { error: 'forbidden' })
+        return
+      }
+      const service = ctx.get('dshSsh')
+      if (service === undefined || typeof service.listTargets !== 'function') {
+        sendSettingsJson(response, 200, {
+          ok: true,
+          available: false,
+          items: [],
+          warnings: ['dsh-ssh is not installed or not enabled, so ssh-dshcli targets are unavailable.']
+        })
+        return
+      }
+      Promise.resolve().then(() => service.listTargets()).then(
+        (value) => sendSettingsJson(response, 200, { ok: true, available: true, ...value }),
+        (error) => sendSettingsJson(response, 500, { error: messageOf(error) })
+      )
+    })
+
+    route('/session-utils/api/providers/config', (request, response) => {
+      if (request.method !== 'POST') {
+        response.writeHead(405).end()
+        return
+      }
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request) || denyToken(request, response)) {
+        sendSettingsJson(response, 403, { error: 'forbidden' })
+        return
+      }
+      readSettingsBody(request).then(async (text) => {
+        let body
+        try {
+          body = JSON.parse(text)
+        } catch {
+          sendSettingsJson(response, 400, { error: 'invalid JSON body' })
+          return
+        }
+        const namespace = typeof body?.namespace === 'string' ? body.namespace.trim().toLowerCase() : ''
+        if (namespace !== SSH_DSHCLI_NAMESPACE) {
+          sendSettingsJson(response, 400, { error: 'only the built-in ssh-dshcli provider has editable settings' })
+          return
+        }
+        let next
+        try {
+          next = validateSshDshcliConfig(body?.config)
+        } catch (error) {
+          sendSettingsJson(response, 400, { error: messageOf(error) })
+          return
+        }
+        const service = ctx.get('dshSsh')
+        if (next.target !== '' && service !== undefined && typeof service.listTargets === 'function') {
+          try {
+            const targets = await service.listTargets()
+            const items = Array.isArray(targets?.items) ? targets.items : []
+            if (!items.some((item) => item?.id === next.target)) {
+              sendSettingsJson(response, 400, { error: `unknown dsh-ssh target "${next.target}"` })
+              return
+            }
+          } catch (error) {
+            sendSettingsJson(response, 500, { error: messageOf(error) })
+            return
+          }
+        }
+        providerSettings.sshDshcli = next
+        try {
+          await persistProviderSettings()
+        } catch (error) {
+          sendSettingsJson(response, 500, { error: messageOf(error) })
+          return
+        }
+        sendSettingsJson(response, 200, {
+          ok: true,
+          providerSettings: { sshDshcli: { ...providerSettings.sshDshcli } },
+          providers: providerState()
+        })
+      }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
+    })
+
+    route('/session-utils/api/providers/test', (request, response) => {
+      if (request.method !== 'POST') {
+        response.writeHead(405).end()
+        return
+      }
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request) || denyToken(request, response)) {
+        sendSettingsJson(response, 403, { error: 'forbidden' })
+        return
+      }
+      readSettingsBody(request).then(async (text) => {
+        let body
+        try {
+          body = JSON.parse(text)
+        } catch {
+          sendSettingsJson(response, 400, { error: 'invalid JSON body' })
+          return
+        }
+        const namespace = typeof body?.namespace === 'string' ? body.namespace.trim().toLowerCase() : ''
+        if (namespace !== SSH_DSHCLI_NAMESPACE) {
+          sendSettingsJson(response, 400, { error: 'only ssh-dshcli can be tested here' })
+          return
+        }
+        const entry = providerRegistry.get(SSH_DSHCLI_NAMESPACE)
+        if (entry === undefined || typeof entry.provider.testConnection !== 'function') {
+          sendSettingsJson(response, 409, {
+            error: 'ssh-dshcli is unavailable: install and enable the dsh-ssh plugin (it supplies authentication and SSH transport).'
+          })
+          return
+        }
+        try {
+          const config = body?.config === undefined ? undefined : validateSshDshcliConfig(body.config)
+          const result = await entry.provider.testConnection(config)
+          sendSettingsJson(response, 200, result)
+        } catch (error) {
+          sendSettingsJson(response, 400, { error: messageOf(error) })
+        }
+      }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
+    })
+
+    route('/session-utils/api/providers/sessions', (request, response) => {
+      if (request.method !== 'GET') {
+        response.writeHead(405).end()
+        return
+      }
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request) || denyToken(request, response)) {
+        sendSettingsJson(response, 403, { error: 'forbidden' })
+        return
+      }
+      let url
+      try {
+        url = new URL(request.url ?? '', 'http://localhost')
+      } catch {
+        url = undefined
+      }
+      const namespace = String(url?.searchParams.get('namespace') ?? '').trim().toLowerCase()
+      const entry = namespace === '' ? undefined : providerRegistry.get(namespace)
+      if (entry === undefined) {
+        sendSettingsJson(response, 404, { error: `unknown provider "${namespace}"` })
+        return
+      }
+      if (typeof entry.provider.list !== 'function') {
+        sendSettingsJson(response, 400, { error: `provider "${namespace}" does not implement list` })
+        return
+      }
+      const requestedLimit = Number(url?.searchParams.get('limit'))
+      const limit = Number.isInteger(requestedLimit) && requestedLimit > 0
+        ? Math.min(requestedLimit, MAX_LIST_LIMIT)
+        : general.maxListedSessions
+      Promise.resolve().then(() => entry.provider.list({ limit }, {})).then(
+        (value) => sendSettingsJson(response, 200, value),
+        (error) => sendSettingsJson(response, 400, { error: messageOf(error) })
+      )
     })
   })
 }

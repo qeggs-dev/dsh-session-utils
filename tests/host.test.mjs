@@ -724,6 +724,7 @@ function harness(options = {}) {
 
   // The caller itself is a live Agent unless a test overrides its status.
   if (!state.agents.has(SELF_ID)) state.agents.set(SELF_ID, agentFor(SELF_ID))
+  if (options.dshSsh !== undefined) state.services.dshSsh = options.dshSsh
   if (options.withoutSkills === true) delete state.services.skills
   if (options.compaction === false) delete state.services.compaction
 
@@ -6399,4 +6400,180 @@ test('session_state reports pause, waits and running tools; session_info reports
     await pending
     unregister()
   }
+})
+
+/** A fake dshSsh service for ssh-dshcli provider tests. */
+function makeFakeDshSsh() {
+  const calls = []
+  const jobs = new Map()
+  const jsonResult = (body) => ({
+    ok: true, exitCode: 0, stdout: JSON.stringify(body), stderr: '', timedOut: false,
+    target: { id: 'arch-dsh', host: '192.0.2.10', port: 22, username: 'dsh' }, durationMs: 1
+  })
+  const textResult = (stdout) => ({
+    ok: true, exitCode: 0, stdout, stderr: '', timedOut: false,
+    target: { id: 'arch-dsh', host: '192.0.2.10', port: 22, username: 'dsh' }, durationMs: 1
+  })
+  const helper = (args) => {
+    if (args.action === 'ping') return { ok: true, home: '/root/.dsh', node: 'v26.15.0', count: 1 }
+    if (args.action === 'list') return {
+      ok: true, total: 1,
+      sessions: [{ sessionId: 'session-r1', title: 'Remote One', updatedAt: 1700000000000, stats: {} }]
+    }
+    if (args.action === 'inspect') {
+      if (args.sessionId === 'missing') return { ok: true, exists: false, sessionId: args.sessionId }
+      return {
+        ok: true, exists: true, sessionId: args.sessionId, title: 'Remote One',
+        header: { id: args.sessionId, createdAt: 1700000000000, cwd: '/workspace', agentPreset: 'standard' },
+        stats: { events: 5, firstSeq: 0, lastSeq: 4, firstTime: 1700000000001, lastTime: 1700000000004, turns: 1, assistantMessages: 1, userMessages: 1, toolCalls: 2, toolResults: 1, textChars: 5 },
+        eventTypes: { 'assistant/message': 1 },
+        createdAt: 1700000000000, updatedAt: 1700000000004
+      }
+    }
+    if (args.action === 'history') return {
+      ok: true, exists: true, sessionId: args.sessionId, title: 'Remote One', cursor: 2,
+      records: [{ type: 'assistant/message', seq: 2, data: { message: { content: [{ type: 'text', text: 'remote history' }] } } }],
+      hasMore: false
+    }
+    return { ok: false, error: 'unexpected action' }
+  }
+  const service = {
+    calls,
+    jobs,
+    async listTargets() {
+      return {
+        file: '/tmp/hosts.json', present: true, orphans: [], warnings: [],
+        items: [{ id: 'arch-dsh', host: '192.0.2.10', port: 22, username: 'dsh', label: 'arch', auth: 'key', approval: 'skip', credential: 'stored' }]
+      }
+    },
+    async exec(targetId, options = {}) {
+      const command = String(options.command ?? '')
+      calls.push({ targetId, ...options })
+      const match = /globalThis\.__ARGS=(.*?);eval\(Buffer\.from\(/s.exec(command)
+      if (match !== null) return jsonResult(helper(JSON.parse(match[1])))
+      if (command.includes('dsh --version')) return textResult('0.4.0-rc.1\n')
+      if (command.includes('dsh --profile headless')) {
+        const base = /(\/tmp\/dsh-session-utils-ssh-dshcli\/j-[0-9a-f-]+)\.out/.exec(command)?.[1]
+        if (base !== undefined) {
+          jobs.set(base, {
+            out: '{"type":"text","text":"remote reply"}\n{"type":"final","reason":{"kind":"completed"},"text":"remote reply"}\n',
+            err: '',
+            exit: '0\n'
+          })
+        }
+        return textResult('')
+      }
+      if (command.includes('test -f ') && command.includes('printf DONE')) return textResult('DONE')
+      if (command.includes('while [ ! -f "$f" ]')) return textResult('DONE')
+      for (const [base, files] of jobs.entries()) {
+        if (command.includes(base + '.exit')) return textResult(files.exit)
+        if (command.includes(base + '.out')) return textResult(files.out)
+        if (command.includes(base + '.err')) return textResult(files.err)
+      }
+      return textResult('')
+    }
+  }
+  return service
+}
+
+test('ssh-dshcli is registered only while dshSsh exists and its config routes persist and test', async () => {
+  const absent = harness({ webServer: true })
+  assert.equal(absent.state.services.sessionProviders.get('ssh-dshcli'), undefined)
+  const absentToken = JSON.parse((await callApi(absent, '/session-utils/api/token')).payload).token
+  const absentHeaders = { 'x-dsh-session-utils': absentToken, 'content-type': 'application/json', origin: 'dsh-app://app' }
+  const absentTargets = JSON.parse((await callApi(absent, '/session-utils/api/providers/targets', { headers: absentHeaders })).payload)
+  assert.equal(absentTargets.available, false)
+  const absentTest = await callApi(absent, '/session-utils/api/providers/test', {
+    method: 'POST', headers: absentHeaders, body: JSON.stringify({ namespace: 'ssh-dshcli' })
+  })
+  assert.equal(absentTest.status, 409)
+
+  const fake = makeFakeDshSsh()
+  const h = harness({ webServer: true, dshSsh: fake })
+  const entry = h.state.services.sessionProviders.get('ssh-dshcli')
+  assert.ok(entry, 'ssh-dshcli must be registered when dshSsh is available')
+  assert.deepEqual([...entry.capabilities].sort(), ['exists', 'history', 'info', 'list', 'send', 'wait'])
+  const token = JSON.parse((await callApi(h, '/session-utils/api/token')).payload).token
+  const headers = { 'x-dsh-session-utils': token, 'content-type': 'application/json', origin: 'dsh-app://app' }
+  const state = JSON.parse((await callApi(h, '/session-utils/api/state', { headers })).payload)
+  assert.equal(state.dshSshAvailable, true)
+  assert.deepEqual(state.providerSettings.sshDshcli, { target: '', commandPrefix: '', dshHome: '' })
+  const listed = state.providers.find((item) => item.namespace === 'ssh-dshcli')
+  assert.equal(listed.builtIn, true)
+  assert.equal(listed.configurable, true)
+  assert.equal(listed.configured, false)
+
+  const targets = JSON.parse((await callApi(h, '/session-utils/api/providers/targets', { headers })).payload)
+  assert.equal(targets.ok, true)
+  assert.equal(targets.available, true)
+  assert.equal(targets.items[0].id, 'arch-dsh')
+
+  const badTarget = await callApi(h, '/session-utils/api/providers/config', {
+    method: 'POST', headers, body: JSON.stringify({ namespace: 'ssh-dshcli', config: { target: 'no-such-target' } })
+  })
+  assert.equal(badTarget.status, 400)
+  const saved = await callApi(h, '/session-utils/api/providers/config', {
+    method: 'POST', headers,
+    body: JSON.stringify({ namespace: 'ssh-dshcli', config: { target: 'arch-dsh', commandPrefix: 'docker exec -i dsh-web', dshHome: '~/.dsh' } })
+  })
+  assert.equal(saved.status, 200)
+  const savedBody = JSON.parse(saved.payload)
+  assert.deepEqual(savedBody.providerSettings.sshDshcli, { target: 'arch-dsh', commandPrefix: 'docker exec -i dsh-web', dshHome: '~/.dsh' })
+  assert.equal(savedBody.providers.find((item) => item.namespace === 'ssh-dshcli').configured, true)
+  const persisted = JSON.parse(readFileSync(join(process.env.DSH_PROFILE_DIR, 'session-utils.json'), 'utf8'))
+  assert.equal(persisted.providerSettings.sshDshcli.target, 'arch-dsh')
+
+  const tested = JSON.parse((await callApi(h, '/session-utils/api/providers/test', {
+    method: 'POST', headers, body: JSON.stringify({ namespace: 'ssh-dshcli' })
+  })).payload)
+  assert.equal(tested.ok, true)
+  assert.equal(tested.version, '0.4.0-rc.1')
+  assert.equal(tested.sessionCount, 1)
+
+  const sessions = JSON.parse((await callApi(h, '/session-utils/api/providers/sessions', { headers, url: '/session-utils/api/providers/sessions?namespace=ssh-dshcli' })).payload)
+  assert.equal(sessions.total, 1)
+  assert.equal(sessions.sessions[0].sessionId, 'session-r1')
+
+  const removed = await callApi(h, '/session-utils/api/providers/remove', {
+    method: 'POST', headers, body: JSON.stringify({ namespace: 'ssh-dshcli' })
+  })
+  assert.equal(removed.status, 400)
+})
+
+test('ssh-dshcli namespaced tools route to the remote provider and session_send asks for approval', async () => {
+  const fake = makeFakeDshSsh()
+  const h = harness({
+    webServer: true,
+    dshSsh: fake,
+    mode: 'workspace-write',
+    config: { sshDshcli: { target: 'arch-dsh', commandPrefix: 'docker exec -i dsh-web', dshHome: '~/.dsh' } }
+  })
+  const list = await h.tools.get('session_list').execute({ description: 'list remote', namespace: 'ssh-dshcli', limit: 5 }, h.exec)
+  assert.equal(list.total, 1)
+  assert.equal(list.sessions[0].sessionId, 'session-r1')
+  assert.equal(list.sessions[0].title, 'Remote One')
+  assert.equal(list.sessions[0].self, false)
+  const exists = await h.tools.get('session_exists').execute({ description: 'remote exists', session_id: 'ssh-dshcli:missing' }, h.exec)
+  assert.equal(exists.exists, false)
+  const info = await h.tools.get('session_info').execute({ description: 'remote info', session_id: 'ssh-dshcli:session-r1' }, h.exec)
+  assert.equal(info.namespace, 'ssh-dshcli')
+  assert.equal(info.sessionId, 'session-r1')
+  assert.equal(info.title, 'Remote One')
+  assert.equal(info.stats.assistantMessages, 1)
+  const history = await h.tools.get('session_history').execute({ description: 'remote history', session_id: 'ssh-dshcli:session-r1', max_messages: 5 }, h.exec)
+  assert.equal(history.sessionId, 'session-r1')
+  assert.equal(history.records[0].seq, 2)
+  assert.equal(history.title, 'Remote One')
+  const sent = await h.tools.get('session_send').execute({ description: 'remote send', session_id: 'ssh-dshcli:session-r1', text: 'hi remote' }, h.exec)
+  assert.equal(sent.ok, true)
+  assert.equal(sent.resumed, true)
+  assert.match(sent.messageId, /^j-/u)
+  const approval = h.state.calls.find((call) => call.kind === 'approval' && call.request.toolName === 'session_send')
+  assert.ok(approval, 'remote session_send must use the normal write approval path')
+  assert.match(approval.request.reason, /ssh-dshcli/u)
+  assert.match(approval.request.reason, /arch-dsh/u)
+  const waited = await h.tools.get('session_wait').execute({ description: 'remote wait', session_id: 'ssh-dshcli:session-r1', timeout_ms: 5000 }, h.exec)
+  assert.equal(waited.produced, true)
+  assert.equal(waited.turnEnd, 'completed')
+  assert.deepEqual(waited.messages, [{ role: 'assistant', text: 'remote reply' }])
 })

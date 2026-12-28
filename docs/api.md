@@ -78,6 +78,18 @@ const report = api.providers.register('relay', {
 
 `providers.local()` 直接返回内置 `local` 后端对象（工具实际调用的同一个对象），便于其它插件复用它组合自己的操作；注册表不存在该命名空间时返回 `undefined`。注册后模型即可用 `relay:<ref>` 寻址；capability 由实现了哪些操作方法自动计算。
 
+## 内置 `ssh-dshcli` 提供方
+
+- 仅在 `dsh-ssh` 插件加载并提供 `dshSsh` 服务时通过 `ctx.inject(['dshSsh'], …)` 注册；服务不可用时该命名空间不存在。
+- 实现的操作：`resolve`、`list`、`exists`、`info`、`history`、`send`、`wait`；`send` 调用 `session_send` 的写审批路径，其余为只读。
+- 配置字段保存在 `session-utils.json` 的 `providerSettings.sshDshcli = { target, commandPrefix, dshHome }`；设置页接口：
+  - `GET /session-utils/api/providers/targets`：转发 dsh-ssh `listTargets()`（返回目标元数据与凭据是否可用，不返回凭据）；
+  - `POST /session-utils/api/providers/config`：`{ namespace: "ssh-dshcli", config }`，校验并持久化配置；
+  - `POST /session-utils/api/providers/test`：`{ namespace: "ssh-dshcli", config? }`，运行远端 helper 与 `dsh --version`，返回版本与远端会话数；
+  - `GET /session-utils/api/providers/sessions?namespace=ssh-dshcli`：调用 provider 的 `list` 供详情页显示远端会话；
+  - `POST /session-utils/api/providers/remove`：移除第三方提供方；内置 `local` / `ssh-dshcli` 返回 400。
+- `session_list` 新增可选参数 `namespace`，非 `local` 时调用对应 provider 的 `list`（见 [usage.md](usage.md)）。
+
 ## 错误语义
 
 | 情况 | 表现 |

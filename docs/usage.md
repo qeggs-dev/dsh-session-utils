@@ -203,7 +203,7 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 
 参数：`active`（boolean）、`workspace`（标题 / 路径 / id）、`workspace_id`（与 `workspace` 等价）、
 `limit`（默认 30，上限 100）、`offset`（跳过前多少行，默认 0）、`include_subagents`（默认 false）、
-`include_side`（默认 false）。
+`include_side`（默认 false）、`namespace`（可选，默认 `local`；传其它提供方命名空间时调用其 `list`，内置 `ssh-dshcli` 可列远端会话，见下文）。
 
 数据来自 `sessionController.list()`（`SessionSummary`：`running` / `blank` / `updatedAt` /
 `cwd` / `origin` / `parentSessionId`），工作区归属来自 `workspaceRegistry.list()` 的
@@ -278,7 +278,7 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 - 以上旧式 id 路径只在 `local` 命名空间生效；可读名、`local:self`、`local:parent` 也只在本地解析。
 
 **命名空间**：所有会话引用都接受可选的 `<namespace>:` 前缀（`local:session-xxx`、`remote:abc`），不带前缀时默认在 `local` 空间查询。
-`local` 是内置提供方；其它命名空间由插件通过 `sessionProviders` 服务注册（见 [providers.md](providers.md)），未注册的前缀会报 `Unsupported Session namespace`。`session_info` 的结果里带 `namespace`。
+`local` 是内置提供方；内置 `ssh-dshcli` 在安装并启用 dsh-ssh 时注册（见下文）；其它命名空间由插件通过 `sessionProviders` 服务注册（见 [providers.md](providers.md)），未注册的前缀会报 `Unsupported Session namespace`。`session_info` 的结果里带 `namespace`。
 
 **发起者快捷引用 `local:self`**：任何接受 Session ID 的工具，其 `session_id`（以及 `session_create` 的 `parent_session_id`）
 传 `local:self` 时，都会在执行前自动展开为发起这次工具调用的 Session id（子代理发起时就是该子代理自己的会话 id）。
@@ -597,6 +597,17 @@ zip 内只有一个 `session.json`：`format: "dsh-session-utils/session-export"
 - 事件经 live Session 的 `append(tmp, type, data)` 回放，`surfaceOp` / `sourceEventSeqs` 一并带上；
 - 中途某个事件回放失败时，会归档这个不完整的会话并报错；
 - 返回新会话 id、标题与回放的事件数。写操作，默认需要审批。
+
+## 远端提供方 ssh-dshcli
+
+安装并启用 `dsh-ssh` 后，Session Utils 自动注册内置提供方命名空间 `ssh-dshcli`（未安装时不注册，设置页提示需要 dsh-ssh）；它复用 dsh-ssh 的已保存目标做鉴权与 SSH 通信。在 **设置 → 会话工具 → 提供方** 点击 `ssh-dshcli` 卡片进入详情页，选择 SSH 目标、按需填写远端命令前缀（例如 `docker exec -i dsh-web`）与远端 DSH 主目录（默认 `~/.dsh`），保存后可测试连接并查看远端会话。
+
+- `session_list({ namespace: "ssh-dshcli" })`：列出远端 `DSH_HOME/sessions` 里的会话（id / 标题 / 更新时间）；
+- `session_exists({ session_id: "ssh-dshcli:<id>" })`、`session_info(...)`、`session_history(..., before_seq? / through_seq? / max_messages?)`：读取远端会话日志（`session-*.jsonl(.zstd)`）；
+- `session_send({ session_id: "ssh-dshcli:<id>", text: "..." })`：在远端后台运行 `dsh --profile headless --json --session-id <id>`，走 `session_send` 的写审批；
+- `session_wait({ session_id: "ssh-dshcli:<id>", timeout_ms })`：等待该轮结束并返回最终助手文本与 `turnEnd`。
+
+边界：远端需要 `node`（Node 24+）与 `dsh`，且 headless 可用的凭据已经配置在远端；每次 `send` 只能有一个未完成的运行，状态仅保存在当前 DSH 进程；`callback` 不支持；未实现的操作（如 `fork` / `archive` / `model`）会报 `Provider "ssh-dshcli" does not implement <op>`；远端会话按冷会话读取，不反映远端 Web 进程的实时状态。接口与测试说明见 [providers.md](providers.md)。
 
 ## 会话中的 ToolView
 

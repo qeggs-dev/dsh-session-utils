@@ -106,11 +106,18 @@
 
 ## 提供方
 
-列出 `sessionProviders` 注册表里的命名空间：
+列出 `sessionProviders` 注册表里的命名空间（卡片式）：
 
-- 每行显示 `namespace:`、title、能力数量；
-- 内置 `local` 标「内置」，不能移除；
-- 第三方命名空间可以「移除」，但只是从当前进程的注册表里移除；提供方插件重新加载或 DSH 重启后会重新注册。
+- 每张卡片显示 `namespace`、title、能力数量、内置 / 已配置标记；**点击卡片进入提供方详情页**（左上角「返回提供方」回到列表）；
+- 详情页展示 namespace、title 与能力列表；内置 `local` 与 `ssh-dshcli` 标「内置」，不能移除；
+- 第三方命名空间在详情页「移除」，只是从当前进程注册表移除；提供方插件重新加载或 DSH 重启后会重新注册；
+- `ssh-dshcli` 仅在安装并启用 dsh-ssh 插件后可用（复用 dsh-ssh 的鉴权与 SSH 通信）；未安装时提供方页显示说明。详情页包含：
+  - **SSH 目标**：从 dsh-ssh 已保存目标里选择（缺少凭据的目标会标注）；
+  - **远端命令前缀**（可选）：执行远端 `dsh` / `node` 前加的前缀，如 `docker exec -i dsh-web`；
+  - **远端 DSH 主目录**（可选）：默认 `~/.dsh`；
+  - **保存配置**：写入 `session-utils.json` 的 `providerSettings.sshDshcli`；**测试连接**：运行远端 helper 与 `dsh --version`，返回远端 DSH 版本与会话数；
+  - **远端会话**：列出远端会话 id / 标题 / 更新时间，用 `ssh-dshcli:<会话 id>` 在 `session_*` 工具中操作。
+- 设置页的提供方接口（与其他设置接口一样需要浏览器准入、Origin 检查与 `x-dsh-session-utils` 页面令牌）：`GET /session-utils/api/providers/targets`、`POST /session-utils/api/providers/config`、`POST /session-utils/api/providers/test`、`GET /session-utils/api/providers/sessions?namespace=ssh-dshcli`、`POST /session-utils/api/providers/remove`；`GET /session-utils/api/state` 额外返回 `dshSshAvailable` 与 `providerSettings`。
 
 ## 关于
 

@@ -298,6 +298,7 @@ function harness(options = {}) {
       return value
     },
     inject(deps, callback) {
+      if (options.skipInject === true) return () => {}
       if (!deps.every((dep) => state.services[dep] !== undefined)) return () => {}
       const child = Object.create(ctx)
       for (const dep of deps) child[dep] = state.services[dep]
@@ -5404,4 +5405,20 @@ test('session_utils_tools reports optional tools unavailable when their Host sea
     assert.equal(typeof tool.reason, 'string')
     assert.ok(tool.reason.length > 0)
   }
+})
+
+test('session_compact registers from the immediate probe and late internal/service event even without nested inject', async () => {
+  const direct = harness({ skipInject: true })
+  assert.ok(direct.tools.get('session_compact'), 'an already mounted compaction service registers without waiting for ctx.inject')
+  assert.ok(direct.state.services.sessionUtils.operations().includes('session_compact'))
+  const missing = harness({ skipInject: true, compaction: false })
+  assert.equal(missing.tools.get('session_compact'), undefined, 'still absent when the service is not mounted')
+  const service = {
+    async compactNow() { return null }
+  }
+  missing.state.services.compaction = service
+  const listener = missing.state.listeners.get('internal/service')
+  assert.equal(typeof listener, 'function', 'the plugin listens for late service mounts')
+  listener('compaction', service)
+  assert.ok(missing.tools.get('session_compact'), 'late compaction availability registers the tool')
 })

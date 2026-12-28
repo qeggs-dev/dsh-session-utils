@@ -5350,7 +5350,14 @@ export function apply(ctx, config = {}) {
 
   // Compaction is an optional DSH capability seam: keep the tool absent when
   // no compaction engine is mounted, just like the optional sleep/wait tools.
-  ctx.inject(['compaction'], (compactionCtx) => {
+  // Some Host load orders mount the service after this plugin applies, and a
+  // nested `ctx.inject` child fiber has been observed not to activate in that
+  // case; combine an immediate availability probe with both late signals
+  // (dependency injection and Cordis's `internal/service`) and register once.
+  let compactToolRegistered = false
+  const registerCompactTool = () => {
+    if (compactToolRegistered || ctx.get('compaction') === undefined) return
+    compactToolRegistered = true
     registerTool(ctx.tools, {
       name: 'session_compact',
       description:
@@ -5442,7 +5449,11 @@ export function apply(ctx, config = {}) {
         )
         let rawResult
         try {
-          rawResult = await compactionCtx.compaction.compactNow(targetAgent, exec.signal)
+          const compaction = ctx.get('compaction')
+          if (compaction === undefined || typeof compaction.compactNow !== 'function') {
+            throw new Error('The compaction service is not mounted on this Host.')
+          }
+          rawResult = await compaction.compactNow(targetAgent, exec.signal)
         } catch (error) {
           throw new Error(compactionErrorMessage(error, exec.signal?.aborted === true))
         }
@@ -5455,7 +5466,15 @@ export function apply(ctx, config = {}) {
         return { ...summary, waitedMs }
       }
     })
-  })
+  }
+  if (ctx.get('compaction') !== undefined) {
+    registerCompactTool()
+  } else {
+    ctx.on('internal/service', (serviceName) => {
+      if (serviceName === 'compaction') registerCompactTool()
+    })
+    ctx.inject(['compaction'], () => { registerCompactTool() })
+  }
 
   // ── session_send ────────────────────────────────────────────────────────
 

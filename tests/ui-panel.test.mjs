@@ -2557,3 +2557,30 @@ test('management dialog styles and copy cover the new controls in both languages
     assert.ok(key in ui.UI_PANEL_EN, 'missing English management key ' + key)
   }
 })
+
+
+test('SessionManageDialog keeps Escape layered above an open inner select', async () => {
+  const listeners = new Map()
+  let openMenu = true
+  const document = {
+    addEventListener(type, listener) { listeners.set(type, listener) },
+    removeEventListener(type) { listeners.delete(type) },
+    querySelector(selector) {
+      return selector === '.su-ui-modal .su-ui-select-menu' && openMenu ? {} : null
+    }
+  }
+  const { ui, reactRuntime } = await loadClient({ document })
+  const { instance, calls } = await mountManageDialog(ui, reactRuntime)
+  const onKeyDown = listeners.get('keydown')
+  assert.equal(typeof onKeyDown, 'function')
+  onKeyDown({ key: 'Escape', defaultPrevented: false })
+  assert.equal(calls.some((call) => call[0] === 'close'), false, 'an open inner select consumes Escape first')
+  onKeyDown({ key: 'Escape', defaultPrevented: true })
+  assert.equal(calls.some((call) => call[0] === 'close'), false, 'a prevented Escape is ignored')
+  onKeyDown({ key: 'Escape', defaultPrevented: false })
+  assert.equal(calls.some((call) => call[0] === 'close'), false)
+  openMenu = false
+  onKeyDown({ key: 'Escape', defaultPrevented: false })
+  assert.equal(calls.some((call) => call[0] === 'close'), true, 'without an inner select Escape closes the dialog')
+  instance.unmount()
+})

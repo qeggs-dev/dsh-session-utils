@@ -3658,7 +3658,7 @@ window.__ModuleLoader__.load({
           close()
         }
         const onKeyDown = (event) => {
-          if (event.key === 'Escape') close()
+          if (event.key === 'Escape' && event.defaultPrevented !== true) close()
         }
         document.addEventListener('mousedown', onPointerDown)
         document.addEventListener('keydown', onKeyDown)
@@ -4507,7 +4507,9 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (typeof document === 'undefined' || document === null || typeof document.addEventListener !== 'function') return undefined
         const onKeyDown = (event) => {
-          if (event.key === 'Escape' && typeof props.onClose === 'function') props.onClose()
+          if (event.key !== 'Escape' || event.defaultPrevented === true) return
+          if (typeof document.querySelector === 'function' && document.querySelector('.su-ui-modal .su-ui-select-menu') !== null) return
+          if (typeof props.onClose === 'function') props.onClose()
         }
         document.addEventListener('keydown', onKeyDown)
         return () => {

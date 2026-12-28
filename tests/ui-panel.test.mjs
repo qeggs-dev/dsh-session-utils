@@ -793,6 +793,13 @@ test('WorkspacesView drags workspace rows through the left handle and calls the 
   rowNode(tree, 'ws-a').props.onRowDragOver('ws-a', overEvent(2))
   tree = instance.rerender()
   assert.equal(rowNode(tree, 'ws-a').props.dragMarker, 'before')
+  const preview = mount(ui.WorkspaceRow, rowNode(tree, 'ws-a').props, reactRuntime)
+  assert.equal(byClass(preview.tree, 'su-ui-ws')[0].props['data-su-drop'], 'before', 'the row renders the insertion marker from dragMarker')
+  assert.equal(byClass(preview.tree, 'su-ui-ws')[0].props['data-su-dragging'], undefined)
+  preview.unmount()
+  const sourcePreview = mount(ui.WorkspaceRow, rowNode(tree, 'ws-c').props, reactRuntime)
+  assert.equal(byClass(sourcePreview.tree, 'su-ui-ws')[0].props['data-su-dragging'], 'true', 'the dragged row dims through data-su-dragging')
+  sourcePreview.unmount()
   rowNode(tree, 'ws-a').props.onRowDrop('ws-a', { preventDefault() {} })
   await flush()
   tree = instance.rerender()
@@ -926,22 +933,36 @@ test('UiSelect renders a rounded custom listbox with mouse, keyboard and outside
   assert.equal(all(tree, (node) => node.props?.role === 'listbox').length, 0, 'selecting closes the listbox')
   assert.equal(listeners.has('mousedown'), false, 'outside listener is removed after close')
 
-  // Keyboard: ArrowDown opens, moves to the next option and Enter selects it.
+  // Keyboard: focus stays on the trigger, ArrowDown opens and moves, Enter selects.
   instance.rerender({ ...props, value: 'ws-a' })
   tree = instance.tree
   trigger = all(tree, (node) => node.type === 'button' && node.props?.['aria-haspopup'] === 'listbox')[0]
-  trigger.props.onKeyDown({ key: 'ArrowDown', preventDefault() {} })
+  let prevented = 0
+  trigger.props.onKeyDown({ key: 'ArrowDown', preventDefault() { prevented += 1 } })
   tree = instance.rerender()
   let menu = all(tree, (node) => node.props?.role === 'listbox')[0]
   assert.ok(menu)
-  menu.props.onKeyDown({ key: 'ArrowDown', preventDefault() {} })
+  assert.equal(menu.props.tabIndex, -1)
+  assert.equal(prevented, 1)
+  trigger = all(tree, (node) => node.type === 'button' && node.props?.['aria-haspopup'] === 'listbox')[0]
+  trigger.props.onKeyDown({ key: 'ArrowDown', preventDefault() {} })
   tree = instance.rerender()
   menu = all(tree, (node) => node.props?.role === 'listbox')[0]
   const active = all(menu, (node) => node.props?.role === 'option' && node.props?.['data-active'] === 'true')[0]
   assert.equal(active.props['data-value'], 'ws-b')
-  menu.props.onKeyDown({ key: 'Enter', preventDefault() {} })
+  trigger = all(tree, (node) => node.type === 'button' && node.props?.['aria-haspopup'] === 'listbox')[0]
+  trigger.props.onKeyDown({ key: 'Enter', preventDefault() {} })
   tree = instance.rerender()
   assert.deepEqual(changes, ['ws-a', 'ws-b'])
+  assert.equal(all(tree, (node) => node.props?.role === 'listbox').length, 0)
+
+  // Keyboard: Escape on the focused trigger closes the listbox; the listbox handler stays available.
+  trigger = all(tree, (node) => node.type === 'button' && node.props?.['aria-haspopup'] === 'listbox')[0]
+  trigger.props.onKeyDown({ key: 'ArrowUp', preventDefault() {} })
+  tree = instance.rerender()
+  trigger = all(tree, (node) => node.type === 'button' && node.props?.['aria-haspopup'] === 'listbox')[0]
+  trigger.props.onKeyDown({ key: 'Escape', preventDefault() {} })
+  tree = instance.rerender()
   assert.equal(all(tree, (node) => node.props?.role === 'listbox').length, 0)
 
   // Escape closes, and an outside mousedown closes via the document listener.

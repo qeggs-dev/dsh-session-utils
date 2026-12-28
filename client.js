@@ -3265,6 +3265,7 @@ window.__ModuleLoader__.load({
       const [open, setOpen] = React.useState(false)
       const [activeIndex, setActiveIndex] = React.useState(-1)
       const rootRef = React.useRef(null)
+      const menuRef = React.useRef(null)
       const close = () => {
         setOpen(false)
         setActiveIndex(-1)
@@ -3289,11 +3290,42 @@ window.__ModuleLoader__.load({
         close()
         if (next !== value && typeof props.onChange === 'function') props.onChange(next)
       }
+      React.useEffect(() => {
+        if (!open) return undefined
+        const list = menuRef.current
+        if (list === null || typeof list.querySelector !== 'function') return undefined
+        const active = list.querySelector('[data-active="true"]')
+        if (active !== null && typeof active.scrollIntoView === 'function') {
+          active.scrollIntoView({ block: 'nearest' })
+        }
+        return undefined
+      }, [open, activeIndex])
       const onTriggerKeyDown = (event) => {
+        if (event.key === 'Escape') {
+          if (open) {
+            event.preventDefault()
+            close()
+          }
+          return
+        }
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault()
-          setOpen(true)
-          setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0)
+          if (!open) {
+            setOpen(true)
+            setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0)
+            return
+          }
+          if (options.length === 0) return
+          const delta = event.key === 'ArrowDown' ? 1 : -1
+          setActiveIndex((previous) => {
+            const base = previous < 0 ? Math.max(0, selectedIndex) : previous
+            return (base + delta + options.length) % options.length
+          })
+          return
+        }
+        if (event.key === 'Enter' && open && activeIndex >= 0 && activeIndex < options.length) {
+          event.preventDefault()
+          choose(options[activeIndex].value)
         }
       }
       const onMenuKeyDown = (event) => {
@@ -3344,6 +3376,8 @@ window.__ModuleLoader__.load({
               role: 'listbox',
               'aria-label': props['aria-label'],
               'data-menu-material': '',
+              ref: menuRef,
+              tabIndex: -1,
               onKeyDown: onMenuKeyDown
             }, options.map((option, index) => h('button', {
               key: String(option.value),
@@ -3478,7 +3512,7 @@ window.__ModuleLoader__.load({
       return h('div', {
         className: 'su-ui-ws',
         'data-su-workspace-row': id,
-        'data-su-drop': props.dropMarker === 'before' || props.dropMarker === 'after' ? props.dropMarker : undefined,
+        'data-su-drop': props.dragMarker === 'before' || props.dragMarker === 'after' ? props.dragMarker : undefined,
         'data-su-dragging': props.dragging === true ? 'true' : undefined,
         onDragOver: (event) => {
           if (typeof props.onRowDragOver === 'function') props.onRowDragOver(id, event)

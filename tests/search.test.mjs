@@ -7,6 +7,7 @@ import {
   compilePattern,
   findAll,
   isSearchMode,
+  iterateChunks,
   resolveSlice
 } from '../search.js'
 
@@ -144,4 +145,28 @@ test('findAll stops at the requested limit and restarts for the next chunk', () 
   assert.deepEqual(findAll(regex, 'abcdef', { limit: 0 }), [])
   assert.equal(findAll(regex, 'abcdef').length, 6)
   assert.deepEqual(findAll(regex, 'xyz', { limit: 2 }).map((hit) => hit.index), [0, 1])
+})
+
+test('iterateChunks lazily yields the same chunks as collectChunks', () => {
+  for (const mode of SEARCH_MODES) {
+    assert.deepEqual([...iterateChunks(EVENTS, mode)], collectChunks(EVENTS, mode), mode)
+  }
+  assert.throws(() => iterateChunks(EVENTS, 'nope'), /Unknown search mode/)
+})
+
+test('iterateChunks stops projecting once the consumer breaks', () => {
+  let laterReads = 0
+  const events = [
+    { type: 'assistant/message', seq: 1, data: { message: { content: [{ type: 'text', text: 'first answer' }] } } },
+    {
+      get type() {
+        laterReads += 1
+        throw new Error('a lazy consumer must not touch later events')
+      }
+    }
+  ]
+  const iterator = iterateChunks(events, 'context')
+  assert.equal(iterator.next().value.text, 'first answer')
+  iterator.return()
+  assert.equal(laterReads, 0)
 })

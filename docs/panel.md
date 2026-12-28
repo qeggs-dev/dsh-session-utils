@@ -61,7 +61,7 @@
 
 ### Host UI 接口：`POST /session-utils/api/search`
 
-搜索框的 Host 入口，复用 `session_search` 的只读核心 `runSessionSearch()`，不是第二套搜索逻辑。
+搜索框的 Host 入口，复用 `session_search` 的只读核心 `runSessionSearch()`，不是第二套搜索逻辑；流式（有界批次解压、类型前置过滤、预算提前停止）与 worker 堆上限对工具和搜索框同时生效。
 
 - 鉴权：先 `GET /session-utils/api/token`（浏览器准入）取页面令牌；POST 必须带 `x-dsh-session-utils`，且 Origin 须为同源/桌面页或省略。禁止来源返回 403。
 - 请求 JSON：`pattern`（必填非空正则）、可选 `mode`（8 种枚举之一，默认 `session_log`）、`workspace_id`、`case_sensitive`、`include_archived`、`include_subagents`、`limit`、`max_sessions`、`max_scan`、`concurrency`。

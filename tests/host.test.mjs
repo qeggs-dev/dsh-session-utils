@@ -8,11 +8,12 @@
 
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { Readable } from 'node:stream'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { zstdCompressSync } from 'node:zlib'
 
 // Keep the settings file out of the real profile while tests run.
 process.env.DSH_PROFILE_DIR = mkdtempSync(join(tmpdir(), 'dsh-session-utils-test-'))
@@ -6102,4 +6103,42 @@ test('session management action route supports export, gated compaction and gate
   const noDelete = await harnessWithDeleteTools({ withoutDeleteSession: true })
   out = await panelPost(noDelete, path, await panelAuth(noDelete), { sessionId: 'session-source', action: 'remove' })
   assert.equal(out.status, 409)
+})
+
+test('session_search streams a cold zstd log from its persistence location and prefers the listed title', async () => {
+  const h = harness()
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-search-host-'))
+  try {
+    const events = [
+      { type: 'session/title', seq: 0, time: 1, data: { title: 'Old log title' } },
+      { type: 'assistant/message', seq: 1, time: 2, data: { message: { content: [{ type: 'text', text: 'zstdneedle in the log' }] } } },
+      { type: 'session/title', seq: 2, time: 3, data: { title: 'Newer log title' } }
+    ]
+    const logPath = join(directory, 'session.v4.jsonl.zstd')
+    writeFileSync(logPath, Buffer.concat(events.map((event) => zstdCompressSync(Buffer.from(JSON.stringify(event) + '\n')))))
+    h.addSession('session-zstd', {
+      events,
+      summary: { updatedAt: 9000, projections: { values: { title: 'Projection title' } } }
+    })
+    const persistence = h.ctx.sessionPersistence
+    const originalStat = persistence.stat
+    persistence.stat = async function statWithLocation(id, options) {
+      const base = await originalStat.call(this, id, options)
+      if (id !== 'session-zstd') return base
+      return { ...base, sizeBytes: statSync(logPath).size, location: { path: logPath } }
+    }
+
+    const result = await h.tools.get('session_search').execute(
+      { description: 'test', pattern: 'zstdneedle', mode: 'context', max_sessions: 100 },
+      h.exec
+    )
+    assert.equal(result.total, 1)
+    assert.equal(result.workers, 1, 'the cold log with a disk location is scanned by the worker pool')
+    assert.equal(result.sessions[0].sessionId, 'session-zstd')
+    assert.equal(result.sessions[0].title, 'Projection title', 'the listed current title wins over a title read from the log prefix')
+    assert.equal(result.sessions[0].matches[0].match, 'zstdneedle')
+    assert.equal(result.sessions[0].matches[0].type, 'assistant/message')
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
 })

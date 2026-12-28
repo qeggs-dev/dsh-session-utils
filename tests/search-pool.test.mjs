@@ -169,3 +169,50 @@ test('a failed worker job falls back without stopping the other jobs', async () 
     rmSync(directory, { recursive: true, force: true })
   }
 })
+
+test('search pool scans a large multi-frame log inside a 64 MB worker heap', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-search-pool-'))
+  try {
+    // ~10 MB of low-compressibility text across 2500 append frames: the old
+    // whole-log decode + event + chunk arrays did not fit a small worker heap,
+    // while the streaming batched scanner must return every match.
+    let seed = 0x9e3779b9
+    const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/'
+    const randomText = (length) => {
+      let text = ''
+      for (let index = 0; index < length; index += 1) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+        text += alphabet[seed >>> 26]
+      }
+      return text
+    }
+    const events = [titleEvent('old large title', 0)]
+    for (let seq = 1; seq <= 2500; seq += 1) {
+      const prefix = seq === 1 || seq === 2500 ? 'needleLarge ' : ''
+      events.push(userEvent(prefix + randomText(4000), seq))
+    }
+    events.push(titleEvent('new large title', 2501))
+    const job = { index: 0, ...writeLog(directory, 'large', events) }
+    const created = []
+    const state = { terminations: 0 }
+    const results = await scanInWorkers([job], {
+      concurrency: 1,
+      mode: 'user_input',
+      pattern: 'needleLarge',
+      caseSensitive: false,
+      maxMatches: 10,
+      workerResourceLimits: { maxOldGenerationSizeMb: 64 },
+      createWorker: trackedWorkerFactory(created, state)
+    })
+    assert.equal(created.length, 1)
+    assert.equal(state.terminations, 0)
+    const result = results.get(0)
+    assert.ok(result, 'the degraded worker must still finish the job')
+    assert.equal(result.error, undefined)
+    assert.equal(result.title, 'new large title')
+    assert.equal(result.count, 2)
+    assert.deepEqual(result.matches.map((match) => match.seq), [1, 2500])
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})

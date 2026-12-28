@@ -15,6 +15,14 @@
 import { Worker } from 'node:worker_threads'
 
 /**
+ * Default old-generation heap cap per search worker. A streaming scan fits well
+ * below this in practice (it holds one compressed log and a bounded batch); the
+ * cap turns a pathological log into a recoverable worker error instead of
+ * letting several workers exhaust memory and abort the whole Host process.
+ */
+export const SEARCH_WORKER_MAX_OLD_GEN_MB = 128
+
+/**
  * Scan cold log files in parallel worker threads.
  *
  * @param {{ index: number, path: string, size?: number }[]} jobs - files to scan.
@@ -28,7 +36,8 @@ import { Worker } from 'node:worker_threads'
  *   onResult?: (result: object) => void,
  *   shouldStop?: () => boolean,
  *   workerUrl?: URL,
- *   createWorker?: (url: URL, options: object) => Worker
+ *   createWorker?: (url: URL, options: object) => Worker,
+ *   workerResourceLimits?: object
  * }} options - scan settings and optional factories for tests.
  * @returns {Promise<Map<number, object>>} results keyed by scan index.
  */
@@ -49,6 +58,7 @@ export async function scanInWorkers(jobs, options) {
   }
   const workerUrl = options.workerUrl ?? new URL('./search-worker.js', import.meta.url)
   const createWorker = options.createWorker ?? ((url, workerOptions) => new Worker(url, workerOptions))
+  const resourceLimits = options.workerResourceLimits ?? { maxOldGenerationSizeMb: SEARCH_WORKER_MAX_OLD_GEN_MB }
   const control = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
   const stopView = new Int32Array(control)
   let stopped = false
@@ -63,6 +73,7 @@ export async function scanInWorkers(jobs, options) {
   try {
     const pending = slices.filter((slice) => slice.jobs.length > 0).map((slice) => new Promise((resolve) => {
       const worker = createWorker(workerUrl, {
+        resourceLimits,
         workerData: {
           jobs: slice.jobs,
           mode: options.mode,

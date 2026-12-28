@@ -327,7 +327,7 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 | `limit` | 20 | 返回哪些匹配：数字 `N` = 取前 N 条；对象 `{s, e}` 是**含两端**的切片，省略 `s` 从头、省略 `e` 到末尾，负数从末尾倒数（`-1` 是最后一条，所以 `{s: 0, e: -1}` 是全部）。只影响返回内容，`total` 始终是扫描到的全部匹配数 |
 | `max_sessions` | 50 | 最多扫描多少个会话（按最近活跃排序，上限 500） |
 | `max_scan` | 500 | 最大扫描预算：扫描到这么多条匹配就停止并返回；达到时 `stoppedEarly=true`，`total` 是停止前已找到的数量；0 = 不限（最多仍收集 20000 条） |
-| `concurrency` | CPU 核心数 | 并行读取 / 匹配的并发数（1–16） |
+| `concurrency` | `min(CPU 核心数, 8)` | 并行读取 / 匹配的并发数（1–16；默认最多 8，可用该参数手动调高） |
 
 `mode` 与事件/内容块的对应关系：
 
@@ -371,7 +371,9 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 
 **管理面板搜索框**：侧栏「会话工具」的搜索页用同一个只读核心（`runSessionSearch`），可选全部 8 种范围与工作区范围，每次最多显示前 50 条匹配，详情与 UI 接口见 [panel.md](panel.md)。
 
-**并行扫描**：冷会话如果 persistence 给了日志文件路径（`snapshot.location.path`），整条链路（读文件 → zstd 解帧 → JSONL 解析 → 分桶 → 正则匹配）都放进 worker 线程，默认并发 = `min(CPU 可用核心数, 16)`，可用 `concurrency` 调；worker 按日志大小均衡分片，失败的会话回退到主线程的 persistence 读取（live 会话始终走主线程的内存快照）。结果里的 `durationMs` 是扫描耗时、`workers` 是实际由 worker 处理的会话数。
+**并行扫描与流式读取**：冷会话如果 persistence 给了日志文件路径（`snapshot.location.path`），整条链路（读文件 → zstd 解帧 → JSONL 解析 → 分桶 → 正则匹配）都放进 worker 线程，默认并发 = `min(CPU 可用核心数, 8)`（可用 `concurrency` 调高到 16）；worker 按压缩日志大小均衡分片，每个 worker 的旧生代堆上限为 128 MB，任何 worker 失败时其未完成会话由主线程继续处理（仍按流式扫描，不把整份日志读成事件数组）。live 会话始终走主线程的内存快照，同样惰性逐事件投影。结果里的 `durationMs` 是扫描耗时、`workers` 是实际由 worker 处理的会话数。
+
+**低内存设计**：日志是拼接的 zstd 帧（每次追加可能只有几百字节），逐帧调用解压开销很大，整份解压成字符串再 `JSON.parse` 成大数组又会在大日志上耗尽堆内存。因此扫描按多个完整帧组成有界批次（≤ 512 KB 压缩字节且 ≤ 2048 帧）调用一次 `zstdDecompressSync`，逐批解析与匹配后立即释放；解析前按 `mode` 与 `session/title` 的 `"type"` 字段做行级过滤，只对可能相关的事件 `JSON.parse`（`session_log` 需要全部事件，仍逐批处理）。内存只与「单个压缩文件 + 一个批次」相关，不随解压后日志大小增长；命中达到会话/全局预算时在批次与文本块之间检查并立即停止，不再解压后续帧。`session/title` 始终被读取用于结果标题，但 Host 会优先采用会话列表里的当前标题投影。
 
 `limit` 按「返回条目数」截断：达到上限后仍会继续扫描并统计 `total`，只是不再收集条目；
 若某个会话的条目在截断之后，它可能不出现在 `sessions` 里（`total` 仍包含它）。

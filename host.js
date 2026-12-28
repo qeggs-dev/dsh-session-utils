@@ -41,7 +41,8 @@ import { availableParallelism, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { SEARCH_MODES, collectChunks, compilePattern, findAll, isSearchMode, resolveSlice } from './search.js'
+import { SEARCH_MODES, compilePattern, findAll, isSearchMode, iterateChunks, resolveSlice } from './search.js'
+import { scanLogFile } from './search-log.js'
 import { LOCAL_NAMESPACE, PROVIDER_OPERATIONS, createSessionProviderRegistry, expandCallerSessionRefs, splitNamespacedRef } from './providers.js'
 import { createZip, readZip } from './archive.js'
 import { createPauseGate } from './pause.js'
@@ -96,11 +97,14 @@ const DEFAULT_SCAN_SESSIONS = 50
 const MAX_SCAN_SESSIONS = 500
 const MAX_SEARCH_CONCURRENCY = 16
 
+/** Default search workers: one per CPU up to 8 (more adds memory, not speed). */
+const DEFAULT_SEARCH_CONCURRENCY = 8
+
 /** Parallel reads for `session_search`, sized to the host's CPU cores. */
 function defaultSearchConcurrency() {
   try {
     const cores = availableParallelism()
-    return Math.max(1, Math.min(Number.isInteger(cores) ? cores : 4, MAX_SEARCH_CONCURRENCY))
+    return Math.max(1, Math.min(Number.isInteger(cores) ? cores : 4, DEFAULT_SEARCH_CONCURRENCY))
   } catch {
     return 4
   }
@@ -4256,7 +4260,7 @@ export function apply(ctx, config = {}) {
           type: 'integer',
           minimum: 1,
           maximum: MAX_SEARCH_CONCURRENCY,
-          description: `并行读取 / 匹配的并发数，默认取本机 CPU 可用核心数（1–${MAX_SEARCH_CONCURRENCY}）。`
+          description: `并行读取 / 匹配的并发数，默认为本机 CPU 可用核心数且最多 ${DEFAULT_SEARCH_CONCURRENCY}（1–${MAX_SEARCH_CONCURRENCY}，可手动调高）。`
         },
         max_scan: {
           type: 'integer',
@@ -4432,6 +4436,38 @@ export function apply(ctx, config = {}) {
             return
           }
           const summary = scanned[index]
+          // A cold Session with an on-disk log that a worker did not return
+          // (worker error or skipped slice) is scanned here with the same
+          // bounded streaming scanner instead of loading the whole log into
+          // the Host heap.
+          const location = locations[index]
+          if (location !== undefined) {
+            const owned = owner.get(summary.sessionId)
+            try {
+              const result = scanLogFile(location.path, {
+                mode,
+                regex,
+                maxMatches: sessionCap,
+                shouldStop
+              })
+              if (result.aborted) {
+                stoppedEarly = true
+                return
+              }
+              perSession[index] = {
+                ...(result.title === undefined ? {} : { title: result.title }),
+                workspace: owned?.title,
+                count: result.count,
+                matches: result.matches
+              }
+              foundCount += result.count
+              if (shouldStop()) stoppedEarly = true
+              continue
+            } catch {
+              perSession[index] = { unreadable: true }
+              continue
+            }
+          }
           let inspection
           try {
             inspection = await inspectTarget(summary.sessionId, signal)
@@ -4441,11 +4477,12 @@ export function apply(ctx, config = {}) {
           }
           const owned = owner.get(summary.sessionId)
           const title = await titleOfSummary(summary, signal)
-          const chunks = collectChunks(Array.isArray(inspection.events) ? inspection.events : [], mode)
           const matches = []
           let count = 0
           let full = false
-          for (const chunk of chunks) {
+          // Iterate lazily so a live, very large Session never materialises every
+          // searchable chunk at once, and a reached budget stops the walk early.
+          for (const chunk of iterateChunks(Array.isArray(inspection.events) ? inspection.events : [], mode)) {
             if (full) break
             const remaining = sessionCap - count
             if (remaining <= 0) {
@@ -4495,9 +4532,13 @@ export function apply(ctx, config = {}) {
         if (result.matches.length < result.count) capped = true
         if (result.count === 0) continue
         const nodeIndex = nodes.length
+        // A worker that stopped at its match budget may not have reached a
+        // later rename, so prefer the listed Session's current title projection.
+        const summaryTitle = titleFromValues(scanned[index]?.projections?.values)
+        const title = summaryTitle ?? result.title
         nodes.push({
           sessionId: scanned[index].sessionId,
-          ...(result.title === undefined ? {} : { title: result.title }),
+          ...(title === undefined ? {} : { title }),
           ...(result.workspace === undefined ? {} : { workspace: result.workspace }),
           count: result.count
         })

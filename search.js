@@ -89,19 +89,26 @@ function jsonOf(data) {
 }
 
 /**
- * Project one Session's events onto one bucket.
+ * Lazily project one Session's events onto one bucket.
  *
  * @param {readonly object[]} events - committed Session events (oldest first).
  * @param {string} mode - one of {@link SEARCH_MODES}.
- * @returns {{ seq?: number, type: string, role?: string, text: string }[]} chunks
- *   that `mode` should search; empty text chunks are dropped.
+ * @returns {IterableIterator<{ seq?: number, type: string, role?: string, text: string }>}
+ *   generator of chunks that `mode` should search; empty text chunks are dropped.
  * @throws {Error} for an unknown mode.
  */
-export function collectChunks(events, mode) {
+export function iterateChunks(events, mode) {
   if (!isSearchMode(mode)) {
     throw new Error(`Unknown search mode "${String(mode)}"; use ${SEARCH_MODES.join(' / ')}.`)
   }
-  const chunks = []
+  return projectChunks(events, mode)
+}
+
+/**
+ * Generator body for {@link iterateChunks}: yields one chunk at a time so a
+ * large Session never has to materialise every searchable text at once.
+ */
+function* projectChunks(events, mode) {
   for (const event of Array.isArray(events) ? events : []) {
     if (event === null || typeof event !== 'object') continue
     const seq = typeof event.seq === 'number' ? event.seq : undefined
@@ -109,13 +116,13 @@ export function collectChunks(events, mode) {
     const data = event.data !== null && typeof event.data === 'object' ? event.data : {}
 
     if (mode === 'session_log') {
-      chunks.push({ seq, type, text: `${type} ${jsonOf(data)}` })
+      yield { seq, type, text: `${type} ${jsonOf(data)}` }
       continue
     }
 
     if (mode === 'title') {
       if (type === 'session/title' && typeof data.title === 'string') {
-        chunks.push({ seq, type, text: data.title })
+        if (data.title.length > 0) yield { seq, type, text: data.title }
       }
       continue
     }
@@ -127,7 +134,8 @@ export function collectChunks(events, mode) {
         ? 'user_input'
         : (INJECTED_SOURCES.has(kind) ? 'context_inject' : 'non_user_input')
       if (bucket !== mode) continue
-      chunks.push({ seq, type, role: 'user', text: textOf(data.content) })
+      const text = textOf(data.content)
+      if (text.length > 0) yield { seq, type, role: 'user', text }
       continue
     }
 
@@ -135,13 +143,15 @@ export function collectChunks(events, mode) {
       if (type === 'tool/call') {
         const name = typeof data.name === 'string' ? data.name : ''
         const args = typeof data.arguments === 'string' ? data.arguments : jsonOf(data.arguments ?? null)
-        chunks.push({ seq, type, role: 'tool', text: `${name} ${args}`.trim() })
+        const text = `${name} ${args}`.trim()
+        if (text.length > 0) yield { seq, type, role: 'tool', text }
         continue
       }
       if (type === 'assistant/message') {
         for (const block of Array.isArray(data.message?.content) ? data.message.content : []) {
           if (block !== null && typeof block === 'object' && (block.type === 'tool-call' || block.type === 'tool_use')) {
-            chunks.push({ seq, type, role: 'assistant', text: callText(block) })
+            const text = callText(block)
+            if (text.length > 0) yield { seq, type, role: 'assistant', text }
           }
         }
       }
@@ -151,24 +161,36 @@ export function collectChunks(events, mode) {
     if (mode === 'thinking') {
       if (type !== 'assistant/message') continue
       const text = reasoningOf(data.message?.content)
-      if (text.length > 0) chunks.push({ seq, type, role: 'assistant', text })
+      if (text.length > 0) yield { seq, type, role: 'assistant', text }
       continue
     }
 
     if (mode === 'context') {
       if (type === 'assistant/message') {
         const text = textOf(data.message?.content)
-        if (text.length > 0) chunks.push({ seq, type, role: 'assistant', text })
+        if (text.length > 0) yield { seq, type, role: 'assistant', text }
         continue
       }
       if (type === 'tool/result') {
         const content = data.message?.content ?? data.content
         const text = textOf(content)
-        if (text.length > 0) chunks.push({ seq, type, role: 'tool', text })
+        if (text.length > 0) yield { seq, type, role: 'tool', text }
       }
     }
   }
-  return chunks.filter((chunk) => typeof chunk.text === 'string' && chunk.text.length > 0)
+}
+
+/**
+ * Project one Session's events onto one bucket.
+ *
+ * @param {readonly object[]} events - committed Session events (oldest first).
+ * @param {string} mode - one of {@link SEARCH_MODES}.
+ * @returns {{ seq?: number, type: string, role?: string, text: string }[]} chunks
+ *   that `mode` should search; empty text chunks are dropped.
+ * @throws {Error} for an unknown mode.
+ */
+export function collectChunks(events, mode) {
+  return Array.from(iterateChunks(events, mode))
 }
 
 /**

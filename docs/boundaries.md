@@ -40,6 +40,7 @@
   Electron / Node 24 在 worker 构造 zstd 解压上下文期间被 terminate 会触发原生断言
   `init_done_ && "close before init"`（Host 进程 exit 134）。worker 在读帧、切块与任务之间检查停止标志并自然退出；
   `findAll` 也按剩余匹配预算截断，避免 `pattern: "."` 这类通配正则在大文本上生成海量匹配对象。
+- `session_search` 的日志扫描按有界批次解压拼接的 zstd 帧（每次最多 512 KB 压缩字节 / 2048 帧），逐批解析、匹配后释放，不把整份日志解压成大字符串或事件/文本块数组；达到匹配预算后不再读取后续帧。每个 worker 设置 `maxOldGenerationSizeMb: 128` 的堆上限，worker 失败时其未完成会话回到主线程的同一流式扫描器，避免整份日志回退到 Host 主堆导致 OOM。内存上界仍包含每个并发 worker 当前持有的压缩日志字节与本批次解码结果，因此默认并发限制为 8（可手动调高），不是按整份解压后体积增长。
 - 专属管理面板需要 Client `workspaces` 服务；缺少时不注册入口，工具与设置页不受影响。会话已读/未读按钮依赖可选的 `uiSession:sessionStatus` 服务，缺失时给出不可用提示；归档、置顶与打开依赖 `uiWorkspace`，对应操作在缺失时失败并显示原因。会话管理弹窗在详情或操作接口不可用时显示可读错误；冷会话不会因打开弹窗而被激活（只读投影/日志），但执行模型、权限、继续或压缩等写操作会按需恢复目标 Agent。面板的永久删除与压缩入口严格跟随设置开关：`session_remove` / `session_compact` 默认关闭时只显示说明不显示按钮；完全权限切换必须行内二次确认；移动仅改工作区记账，旧 Host 的跨目录迁移请用 `session_move`。
 - 管理面板的 UI 搜索接口 `POST /session-utils/api/search` 只读、需页面令牌与浏览器准入，不经过 Agent 工具审批；它与 `session_search` 一样扫描最近活跃的会话（默认 50 个，扫描预算由设置决定），因此不会自动穷举所有历史。面板每次只显示前 50 条匹配，`total` 不受显示条数影响。
 

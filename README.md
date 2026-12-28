@@ -9,7 +9,7 @@
 <p>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2f5fc4?style=flat-square"></a>
   <a href="https://github.com/qeggs-dev/dsh-session-utils"><img alt="DSH plugin" src="https://img.shields.io/badge/DSH-plugin-2f5fc4?style=flat-square"></a>
-  <img alt="Version" src="https://img.shields.io/badge/version-0.27.1-informational?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.27.2-informational?style=flat-square">
   <img alt="Tools" src="https://img.shields.io/badge/tools-60-2f5fc4?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/qeggs-dev/dsh-session-utils?style=flat-square">
   <img alt="Issues" src="https://img.shields.io/github/issues/qeggs-dev/dsh-session-utils?style=flat-square">
@@ -40,7 +40,7 @@
 - **命名空间提供方**：`local` 内置；其它插件可通过 `sessionProviders` 或 `sessionUtils.providers` 注册后端，`session_id` 写成 `ns:...` 即会路由过去
 - **插件接口**：`sessionUtils` 服务让其它插件直接触发同一批操作（`execute(name, args, { agent })` + `operations()` / `describe()`），与模型工具共用实现、审批与审计，详见 [docs/api.md](docs/api.md)
 - **文档与工具目录**：`session_utils_docs` 返回概念提示词与技能索引；`session_utils_tools` 是只读、无需审批的工具目录查询，返回全部 60 个插件工具（包括未注册：设置中关闭的、因可选 Host 服务缺失而不可用的）及其分组、active/registered/enabled/status、approval（`false` 即无需审批）、write/readOnly、defaultEnabled、timeout、description 与未激活原因，可选 `group` / `status` 过滤和 `include_schemas` 输出参数与返回 schema。设置页把它们统一归入「文档」分类
-- **输入框 Token 总用量（合并自 `@local/dsh-usage-total`）**：在输入框下方的 Token 用量旁显示本会话 + 全部子代理（含嵌套）的「总计」读数；仅在 设置 → 通用设置 → 性能与用量 为 **详细** 时出现，简洁模式隐藏。点击展开主会话 / 子代理（个数、运行中个数）/ 合计三行，全部来自客户端已有的 `tokenUsage` 投影与 `subagentCatalog`，**没有 Host 请求、轮询或额外模型调用**；旧 `dsh-usage-total` 插件不再需要启用（entry id 为 `session-utils-usage-total`，避免重复读数）。
+- **输入框 Token 总用量（合并自 `@local/dsh-usage-total`）**：在输入框下方的 Token 用量旁显示本会话 + 全部子代理（含嵌套）的「总计」读数；仅在 设置 → 通用设置 → 性能与用量 为 **详细** 时出现，简洁模式隐藏。点击展开主会话 / 子代理（个数、运行中个数）/ 合计三行：主会话与已知子代理先读客户端 `tokenUsage` 投影与 `subagentCatalog`，发现子代理后再用页面令牌调用只读 `GET /session-utils/api/usage?session_id=...` 从 Host 读取完整后代树，补齐客户端列表中缺失的旧/冷子代理（不再把实际有用的子代理误报为 0 或「尚无用量记录」）。仅在加载、目录变化或重新打开面板时请求，**没有轮询或额外模型调用**；接口失败时保留客户端聚合回退。旧 `dsh-usage-total` 插件不再需要启用（entry id 为 `session-utils-usage-total`，避免重复读数）。
 - **ToolView**：60 个工具视图全部注册自定义会话行视图（Host 实际注册数随可选服务/接口略有增减，完整清单见设置页）：官方图标 + 中英双语标题，折叠行只显示本次调用的 `description`（操作目的），不回显参数值、消息正文或结果字段；展开后是格式化输入/输出卡片，失败时保留目的摘要并标成错误色、原始错误输出在展开区可见，复用宿主 `DisclosureRow` 与主题 token，并覆盖内置 `session_search` 行
 - **事件驱动工具栏**：暂停开关、等待/转后台按钮通过每会话共享的 SSE 事件流接收 Host 推送（暂停闸门、等待中心、工具外壳只在状态变化时通知）；首帧快照、事件去重、25 秒心跳与断线退避重连，替代原先两个 1.2 秒轮询
 - **专属管理面板**：侧栏「会话工具」进入三页签管理面板——**工作区**（列表/添加/行内重命名/上下移动/确认删除/新建会话）、**会话**（实时列表，按标题或 ID、工作区、归档/子代理筛选，打开/置顶/已读未读/重命名/归档/取消归档，活跃会话先确认停止再归档）、**搜索会话**（专用搜索框，自选 8 种搜索范围与工作区范围，区分大小写/归档/子代理开关，分组结果点击打开）。工作区与会话操作走 DSH 官方授权 Controller，搜索复用 `session_search` 的只读核心与页面令牌接口，详见 [docs/panel.md](docs/panel.md)

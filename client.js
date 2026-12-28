@@ -137,6 +137,7 @@ window.__ModuleLoader__.load({
     const TOOL_BACKGROUND_URL = '/session-utils/api/tool/background'
     const CONTINUE_TRIGGER_URL = '/session-utils/api/continue/trigger'
     const LIVE_EVENTS_URL = '/session-utils/api/events'
+    const USAGE_URL = '/session-utils/api/usage'
 
     /**
      * Shared token cache for the composer controls' POST actions. One cache
@@ -2361,6 +2362,68 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * Normalize the Host usage response for the viewed Session.
+     * @param {unknown} payload - JSON from /session-utils/api/usage.
+     * @param {string} sessionId - the viewed Session id.
+     * @returns {{sessionId: string, sessions: number, recorded: number, running: number, mainTokens: number | undefined, subagentTokens: number} | null}
+     *   the authoritative descendants aggregate, or null when unusable.
+     */
+    function hostUsageSummary(payload, sessionId) {
+      if (payload === null || typeof payload !== 'object' || payload.ok !== true) return null
+      if (payload.sessionId !== sessionId) return null
+      const raw = payload.subagents
+      if (raw === null || typeof raw !== 'object') return null
+      const count = (value) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0)
+      const sessions = count(raw.sessions)
+      const main = payload.main !== null && typeof payload.main === 'object'
+        ? usageTotal({
+          uncachedInputTokens: payload.main.inputTokens,
+          cacheReadTokens: payload.main.cacheReadTokens,
+          cacheWriteTokens: payload.main.cacheWriteTokens,
+          outputTokens: payload.main.outputTokens
+        })
+        : undefined
+      return {
+        sessionId,
+        sessions,
+        recorded: Math.min(sessions, count(raw.recorded)),
+        running: Math.min(sessions, count(raw.running)),
+        mainTokens: main,
+        subagentTokens: count(raw.tokens)
+      }
+    }
+
+    /**
+     * Merge Host-authoritative subagent usage with the Client's live projections.
+     * The Host fills descendants whose list rows/projections never reached the
+     * Client; the Client keeps the live main reading and any fresher local totals.
+     * @param {object | null} summary - client-side aggregate.
+     * @param {object | null | undefined} hostUsage - normalized Host aggregate.
+     * @param {object | undefined} mainUsage - live main tokenUsage projection.
+     * @returns {object | null} the display aggregate.
+     */
+    function mergeUsageSummary(summary, hostUsage, mainUsage) {
+      if (summary === null) return null
+      if (hostUsage === null || hostUsage === undefined) return summary
+      const liveMain = usageTotal(mainUsage)
+      const mainTokens = liveMain !== undefined && liveMain > 0
+        ? liveMain
+        : (hostUsage.mainTokens ?? summary.mainTokens)
+      const sessions = Math.max(summary.sessions, hostUsage.sessions)
+      const recorded = Math.min(sessions, Math.max(summary.recorded, hostUsage.recorded))
+      const running = Math.min(sessions, Math.max(summary.running, hostUsage.running))
+      const subagentTokens = Math.max(summary.subagentTokens, hostUsage.subagentTokens)
+      return {
+        sessions,
+        recorded,
+        running,
+        mainTokens,
+        subagentTokens,
+        total: mainTokens + subagentTokens
+      }
+    }
+
     /** Compact token count with the platform's own number vocabulary. */
     function formatTokens(value, t) {
       const scaled = (next) => (next >= 100 ? String(Math.round(next)) : String(Math.round(next * 10) / 10))
@@ -2438,10 +2501,34 @@ window.__ModuleLoader__.load({
 
       const [open, setOpen] = React.useState(false)
       const [box, setBox] = React.useState(null)
+      const [hostUsage, setHostUsage] = React.useState(null)
+      const [usageRefresh, setUsageRefresh] = React.useState(0)
+      const discoveredSessions = summary === null ? 0 : summary.sessions
       const rootRef = React.useRef(null)
       const panelRef = React.useRef(null)
 
-      const visible = mode === DETAILED && summary !== null && summary.total > 0
+      // Old/cold subagent rows and projections may never reach the Client, so
+      // ask the Host for the authoritative tree aggregate when descendants exist.
+      React.useEffect(() => {
+        if (sessionId === '' || discoveredSessions === 0) {
+          setHostUsage(null)
+          return undefined
+        }
+        let cancelled = false
+        apiGet(`${USAGE_URL}?session_id=${encodeURIComponent(sessionId)}`)
+          .then((payload) => {
+            if (cancelled) return
+            const next = hostUsageSummary(payload, sessionId)
+            if (next !== null) setHostUsage(next)
+          })
+          .catch(() => {})
+        return () => { cancelled = true }
+      }, [sessionId, discoveredSessions, usageRefresh])
+
+      const activeUsage = hostUsage !== null && hostUsage.sessionId === sessionId
+        ? mergeUsageSummary(summary, hostUsage, mainUsage)
+        : summary
+      const visible = mode === DETAILED && activeUsage !== null && activeUsage.total > 0
 
       // A different Session, a detail-level change, or a total that dropped to
       // zero retires the panel instead of leaving a reading that no longer
@@ -2528,9 +2615,9 @@ window.__ModuleLoader__.load({
 
       if (!visible) return null
 
-      const totalText = formatTokens(summary.total, t)
-      const exactTotal = formatExactTokens(summary.total, t)
-      const pending = summary.sessions - summary.recorded
+      const totalText = formatTokens(activeUsage.total, t)
+      const exactTotal = formatExactTokens(activeUsage.total, t)
+      const pending = activeUsage.sessions - activeUsage.recorded
 
       const toggle = () => {
         if (open) {
@@ -2541,6 +2628,7 @@ window.__ModuleLoader__.load({
           left: PANEL_INSET, top: 8, maxWidth: PANEL_MAX_WIDTH, maxHeight: PANEL_MAX_HEIGHT
         })
         setOpen(true)
+        setUsageRefresh((value) => value + 1)
       }
 
       const panel = open && box !== null
@@ -2572,11 +2660,11 @@ window.__ModuleLoader__.load({
             'dl',
             { className: 'session-utils-usage-details' },
             h('dt', null, t('usage.dialog.main')),
-            h('dd', null, formatExactTokens(summary.mainTokens, t)),
-            h('dt', null, summary.running > 0
-              ? t('usage.dialog.subagentsRunning', { count: summary.sessions, running: summary.running })
-              : t('usage.dialog.subagents', { count: summary.sessions })),
-            h('dd', null, formatExactTokens(summary.subagentTokens, t)),
+            h('dd', null, formatExactTokens(activeUsage.mainTokens, t)),
+            h('dt', null, activeUsage.running > 0
+              ? t('usage.dialog.subagentsRunning', { count: activeUsage.sessions, running: activeUsage.running })
+              : t('usage.dialog.subagents', { count: activeUsage.sessions })),
+            h('dd', null, formatExactTokens(activeUsage.subagentTokens, t)),
             h('dt', null, t('usage.dialog.total')),
             h('dd', { 'data-total': '' }, exactTotal)
           ),
@@ -4170,6 +4258,8 @@ window.__ModuleLoader__.load({
         usageTotal,
         descendantIds,
         summarizeUsage,
+        hostUsageSummary,
+        mergeUsageSummary,
         formatTokens,
         formatExactTokens,
         UsageTotalPill,

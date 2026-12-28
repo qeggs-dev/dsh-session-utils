@@ -762,6 +762,33 @@ export function apply(ctx, config = {}) {
   const providerRegistry = createSessionProviderRegistry()
   ctx.provide('sessionProviders', providerRegistry)
 
+  /** Built-in provider, assigned after every local tool has been registered. */
+  let localProvider
+
+  /**
+   * Keep the local provider aligned with tools that register conditionally
+   * (optional services) or start disabled (permanent removal).
+   */
+  const syncLocalProviderCapabilities = () => {
+    if (localProvider === undefined) return
+    for (const [operation, toolName] of [
+      ['compact', 'session_compact'],
+      ['remove', 'session_remove'],
+      ['cancelSleep', 'session_cancel_sleep'],
+      ['cancelWait', 'session_cancel_wait']
+    ]) {
+      if (definitions.has(toolName) && typeof localProvider[operation] !== 'function') {
+        localProvider[operation] = async (args, exec) => runLocalTool(toolName, args, exec)
+      }
+    }
+    const entry = providerRegistry.get(LOCAL_NAMESPACE)
+    if (entry !== undefined) {
+      const capabilities = PROVIDER_OPERATIONS.filter((operation) => typeof localProvider[operation] === 'function' &&
+        !(operation === 'remove' && disabledTools.has('session_remove')))
+      entry.capabilities.splice(0, entry.capabilities.length, ...capabilities)
+    }
+  }
+
   /** Tool definitions by name, so the local provider can delegate to them. */
   const definitions = new Map()
 
@@ -856,14 +883,7 @@ export function apply(ctx, config = {}) {
     }
     // Keep the built-in local provider's advertised capabilities in step with
     // the only provider operation that maps to a default-off high-risk tool.
-    if (name === 'session_remove') {
-      const localEntry = providerRegistry.get(LOCAL_NAMESPACE)
-      if (localEntry !== undefined && typeof localEntry.provider.remove === 'function') {
-        const index = localEntry.capabilities.indexOf('remove')
-        if (enabled && index < 0) localEntry.capabilities.push('remove')
-        else if (!enabled && index >= 0) localEntry.capabilities.splice(index, 1)
-      }
-    }
+    if (name === 'session_remove') syncLocalProviderCapabilities()
     return true
   }
 
@@ -3835,6 +3855,89 @@ export function apply(ctx, config = {}) {
 
   // ── session_total_usage ─────────────────────────────────────────────────
 
+  /**
+   * Aggregate recorded token usage for one Session and all of its descendants.
+   *
+   * Shared by the `session_total_usage` tool and the Total usage panel API so
+   * both report the same tree, bucket definitions and truncation scope.
+   *
+   * @param {string} targetId - root Session of the aggregation.
+   * @param {AbortSignal | undefined} signal - cancellation.
+   * @param {{ forceSubagent?: boolean, titles?: boolean }} [options] - root mode override and title lookup.
+   * @returns {Promise<object>} mode, selected ids, scope, totals and per-Session rows.
+   */
+  async function collectSessionUsageTree(targetId, signal, options = {}) {
+    const listed = await ctx.sessionController.list({}, signal)
+    const items = Array.isArray(listed?.items) ? listed.items : []
+    const byId = new Map(items.map((summary) => [summary.sessionId, summary]))
+    const children = new Map()
+    for (const summary of items) {
+      if (typeof summary.parentSessionId !== 'string') continue
+      if (!children.has(summary.parentSessionId)) children.set(summary.parentSessionId, [])
+      children.get(summary.parentSessionId).push(summary.sessionId)
+    }
+    const targetSummary = byId.get(targetId)
+    const mode = targetSummary?.origin === 'subagent' || options.forceSubagent === true ? 'subagent' : 'root'
+    const MAX = general.maxUsageSessions
+    const ids = []
+    const queue = [targetId]
+    const seen = new Set()
+    while (queue.length > 0 && ids.length <= MAX) {
+      const id = queue.shift()
+      if (seen.has(id)) continue
+      seen.add(id)
+      ids.push(id)
+      for (const child of children.get(id) ?? []) queue.push(child)
+    }
+    const truncated = ids.length > MAX
+    const selected = ids.slice(0, MAX)
+    const totals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }
+    const perSession = []
+    let readable = 0
+    let unreadable = 0
+    for (const id of selected) {
+      let events
+      try {
+        const found = await inspectTarget(id, signal)
+        events = Array.isArray(found.events) ? found.events : []
+        readable += 1
+      } catch {
+        unreadable += 1
+        continue
+      }
+      const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }
+      let turns = 0
+      for (const event of events) {
+        if (event.type === 'turn/end') turns += 1
+        if (event.type !== 'assistant/message') continue
+        const found = event.data?.usage
+        if (found === null || typeof found !== 'object') continue
+        for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens']) {
+          const value = Number(found[key])
+          if (Number.isFinite(value) && value > 0) usage[key] += value
+        }
+      }
+      usage.totalTokens = usage.inputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheWriteTokens
+      for (const key of Object.keys(totals)) totals[key] += usage[key]
+      const summary = byId.get(id)
+      const title = options.titles === false || summary === undefined ? undefined : await titleOfSummary(summary, signal)
+      perSession.push({
+        sessionId: id,
+        ...(title === undefined ? {} : { title }),
+        events: events.length,
+        turns,
+        ...usage
+      })
+    }
+    return {
+      mode,
+      selected,
+      scope: { mode, sessions: selected.length, readable, unreadable, ...(truncated ? { truncated } : {}) },
+      totals,
+      perSession
+    }
+  }
+
   registerTool(ctx.tools, {
     name: 'session_total_usage',
     description:
@@ -3916,74 +4019,13 @@ export function apply(ctx, config = {}) {
       const targetId = targetRef.id
       const inspection = await inspectTarget(targetId, exec.signal)
       await assertScopeIn(caller, targetId, inspection.meta.cwd, await resolveWorkspaceArg(input))
-      const listed = await ctx.sessionController.list({}, exec.signal)
-      const items = Array.isArray(listed?.items) ? listed.items : []
-      const byId = new Map(items.map((summary) => [summary.sessionId, summary]))
-      const children = new Map()
-      for (const summary of items) {
-        if (typeof summary.parentSessionId !== 'string') continue
-        if (!children.has(summary.parentSessionId)) children.set(summary.parentSessionId, [])
-        children.get(summary.parentSessionId).push(summary.sessionId)
-      }
-      const targetSummary = byId.get(targetId)
-      const mode = targetSummary?.origin === 'subagent' || targetRef.subagent ? 'subagent' : 'root'
-      const MAX = general.maxUsageSessions
-      const ids = []
-      const queue = [targetId]
-      const seen = new Set()
-      while (queue.length > 0 && ids.length <= MAX) {
-        const id = queue.shift()
-        if (seen.has(id)) continue
-        seen.add(id)
-        ids.push(id)
-        for (const child of children.get(id) ?? []) queue.push(child)
-      }
-      const truncated = ids.length > MAX
-      const selected = ids.slice(0, MAX)
-      const totals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }
-      const perSession = []
-      let readable = 0
-      let unreadable = 0
-      for (const id of selected) {
-        let events
-        try {
-          const found = await inspectTarget(id, exec.signal)
-          events = Array.isArray(found.events) ? found.events : []
-          readable += 1
-        } catch {
-          unreadable += 1
-          continue
-        }
-        const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 }
-        let turns = 0
-        for (const event of events) {
-          if (event.type === 'turn/end') turns += 1
-          if (event.type !== 'assistant/message') continue
-          const found = event.data?.usage
-          if (found === null || typeof found !== 'object') continue
-          for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens']) {
-            const value = Number(found[key])
-            if (Number.isFinite(value) && value > 0) usage[key] += value
-          }
-        }
-        usage.totalTokens = usage.inputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheWriteTokens
-        for (const key of Object.keys(totals)) totals[key] += usage[key]
-        const summary = byId.get(id)
-        const title = summary === undefined ? undefined : await titleOfSummary(summary, exec.signal)
-        perSession.push({
-          sessionId: id,
-          ...(title === undefined ? {} : { title }),
-          events: events.length,
-          turns,
-          ...usage
-        })
-      }
+      const collected = await collectSessionUsageTree(targetId, exec.signal, { forceSubagent: targetRef.subagent === true })
       return {
         ok: true,
         sessionId: targetId,
-        scope: { mode, sessions: selected.length, readable, unreadable, ...(truncated ? { truncated } : {}) },
-        totals,
-        perSession
+        scope: collected.scope,
+        totals: collected.totals,
+        perSession: collected.perSession
       }
     }
   })
@@ -5466,6 +5508,7 @@ export function apply(ctx, config = {}) {
         return { ...summary, waitedMs }
       }
     })
+    syncLocalProviderCapabilities()
   }
   if (ctx.get('compaction') !== undefined) {
     registerCompactTool()
@@ -5974,6 +6017,7 @@ export function apply(ctx, config = {}) {
         }
       }
     })
+    syncLocalProviderCapabilities()
   })
 
   // ── session_cancel_wait ─────────────────────────────────────────────────
@@ -6141,6 +6185,7 @@ export function apply(ctx, config = {}) {
         }
       }
     })
+    syncLocalProviderCapabilities()
   })
 
   // ── session_archive ─────────────────────────────────────────────────────
@@ -8424,7 +8469,7 @@ export function apply(ctx, config = {}) {
    * consumers can use `sessionProviders.get('local')` without duplicating
    * logic. Tools keep their direct local path to avoid an extra hop.
    */
-  const localProvider = {
+  localProvider = {
     resolve: async (ref, context) => {
       const resolved = await resolveLocalSessionRef(ref, context?.signal, context?.tool ?? 'session', context?.agent, { allowRelativeParent: true })
       return {
@@ -8443,15 +8488,11 @@ export function apply(ctx, config = {}) {
     create: (args, exec) => runLocalTool('session_create', args, exec),
     setInfo: (args, exec) => runLocalTool('session_set_info', args, exec),
     model: (args, exec) => runLocalTool('session_model', args, exec),
-    compact: (args, exec) => runLocalTool('session_compact', args, exec),
     send: (args, exec) => runLocalTool('session_send', args, exec),
     wait: (args, exec) => runLocalTool('session_wait', args, exec),
     fork: (args, exec) => runLocalTool('session_fork', args, exec),
     archive: (args, exec) => runLocalTool('session_archive', args, exec),
     unarchive: (args, exec) => runLocalTool('session_unarchive', args, exec),
-    ...(typeof ctx.workspaceRegistry?.deleteSession === 'function'
-      ? { remove: (args, exec) => runLocalTool('session_remove', args, exec) }
-      : {}),
     reorder: (args, exec) => runLocalTool('session_reorder', args, exec),
     ungroup: (args, exec) => runLocalTool('session_ungroup', args, exec),
     history: (args, exec) => runLocalTool('session_history', args, exec),
@@ -8473,9 +8514,8 @@ export function apply(ctx, config = {}) {
     lastStep: (args, exec) => runLocalTool('session_last_step', args, exec),
     totalUsage: (args, exec) => runLocalTool('session_total_usage', args, exec),
     access: (args, exec) => runLocalTool('session_access', args, exec),
-    cancelSleep: (args, exec) => runLocalTool('session_cancel_sleep', args, exec),
-    cancelWait: (args, exec) => runLocalTool('session_cancel_wait', args, exec)
   }
+  syncLocalProviderCapabilities()
   providerRegistry.register(LOCAL_NAMESPACE, localProvider, { title: 'This machine' })
   if (disabledTools.has('session_remove')) {
     const localEntry = providerRegistry.get(LOCAL_NAMESPACE)
@@ -10248,6 +10288,52 @@ export function apply(ctx, config = {}) {
           sendSettingsJson(response, 400, { error: messageOf(error) })
         }
       }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
+    })
+
+    // Read-only aggregate for the Total usage pill: the page's client state
+    // may not hold old subagents' projections, so the Host sums its own logs.
+    route('/session-utils/api/usage', (request, response) => {
+      if (request.method !== 'GET') {
+        response.writeHead(405).end()
+        return
+      }
+      if (denyUnadmitted(request, response) || denyToken(request, response)) return
+      let sessionId = ''
+      try {
+        sessionId = (new URL(request.url ?? '/', 'http://localhost').searchParams.get('session_id') ?? '').trim()
+      } catch {
+        sessionId = ''
+      }
+      if (sessionId.length === 0) {
+        sendSettingsJson(response, 400, { error: 'session_id is required' })
+        return
+      }
+      collectSessionUsageTree(sessionId, undefined, { titles: false }).then((collected) => {
+        const main = collected.perSession.find((row) => row.sessionId === sessionId) ?? null
+        if (main === null) {
+          sendSettingsJson(response, 404, { error: `Session ${sessionId} not found or unreadable` })
+          return
+        }
+        const descendants = collected.perSession.filter((row) => row.sessionId !== sessionId)
+        const sessions = Math.max(0, collected.scope.sessions - 1)
+        const recorded = descendants.filter((row) => row.totalTokens > 0).length
+        const running = collected.selected.filter((id) => id !== sessionId && statusOf(id) === 'running').length
+        sendSettingsJson(response, 200, {
+          ok: true,
+          sessionId,
+          mode: collected.mode,
+          scope: collected.scope,
+          main,
+          subagents: {
+            sessions,
+            recorded,
+            pending: Math.max(0, sessions - recorded),
+            running,
+            tokens: descendants.reduce((sum, row) => sum + row.totalTokens, 0)
+          },
+          totals: collected.totals
+        })
+      }).catch((error) => sendSettingsJson(response, 500, { error: messageOf(error) }))
     })
 
     route('/session-utils/api/providers/remove', (request, response) => {

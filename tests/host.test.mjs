@@ -19,6 +19,7 @@ process.env.DSH_PROFILE_DIR = mkdtempSync(join(tmpdir(), 'dsh-session-utils-test
 
 import { apply, inject, name } from '../host.js'
 import { CONCEPT_SKILLS, INITIAL_PROMPT, conceptSkillIndex } from '../concepts.js'
+import { PROVIDER_OPERATIONS } from '../providers.js'
 
 const TEST_WORKSPACE_ROOT = mkdtempSync(join(tmpdir(), 'dsh-session-utils-workspace-'))
 const CALLER_CWD = join(TEST_WORKSPACE_ROOT, 'demo')
@@ -2378,7 +2379,7 @@ test('session_wait rejects a wait that would close a wait cycle through the chai
 })
 
 test('the built-in local provider is registered with every operation', async () => {
-  const h = harness()
+  const h = harness({ sleepControl: {}, waitControl: {} })
   const registry = h.state.services.sessionProviders
   assert.ok(registry !== undefined)
   const local = registry.get('local')
@@ -2387,6 +2388,135 @@ test('the built-in local provider is registered with every operation', async () 
   for (const operation of ['exists', 'info', 'list', 'subagents', 'search', 'active', 'stop', 'cancel', 'create', 'setInfo', 'model', 'compact', 'send', 'wait', 'fork', 'archive', 'unarchive', 'pin', 'move', 'cancelSleep', 'cancelWait', 'access']) {
     assert.equal(typeof local.provider[operation], 'function', operation)
   }
+})
+
+test('the local provider advertises exactly its implemented operations and syncs optional capabilities', async () => {
+  const h = harness({ sleepControl: {}, waitControl: {} })
+  const registry = h.state.services.sessionProviders
+  const local = registry.get('local')
+  assert.ok(local, 'the local provider is registered')
+  assert.equal(local.namespace, 'local')
+  assert.equal(local.title, 'This machine')
+  const expected = PROVIDER_OPERATIONS.filter((operation) => operation !== 'remove')
+  assert.deepEqual([...local.capabilities], expected, 'capabilities follow PROVIDER_OPERATIONS order')
+  for (const operation of expected) {
+    assert.equal(typeof local.provider[operation], 'function', 'local provider implements ' + operation)
+    await assert.rejects(
+      () => local.provider[operation]({}, h.exec),
+      /description is required/,
+      'local provider ' + operation + ' delegates to its registered tool contract'
+    )
+  }
+  assert.equal(typeof local.provider.remove, 'function', 'deleteSession is available in the harness')
+  assert.equal(local.capabilities.includes('remove'), false, 'default-off removal is not advertised')
+  await assert.rejects(
+    () => local.provider.remove({ description: 'must stay disabled' }, h.exec),
+    /disabled in Session Utils settings/
+  )
+
+  const enabled = await harnessWithDeleteTools({ sleepControl: {}, waitControl: {} })
+  const enabledLocal = enabled.state.services.sessionProviders.get('local')
+  assert.deepEqual([...enabledLocal.capabilities], PROVIDER_OPERATIONS, 'enabling removal restores the full capability list in order')
+  await assert.rejects(
+    () => enabledLocal.provider.remove({ description: 'still needs a session' }, enabled.exec),
+    /session_id must not be empty|session_id is required/
+  )
+
+  const missing = harness({ compaction: false })
+  const withoutCompact = missing.state.services.sessionProviders.get('local')
+  assert.equal(withoutCompact.capabilities.includes('compact'), false, 'no compaction service means no compact capability')
+  assert.equal(typeof withoutCompact.provider.compact, 'undefined')
+  for (const operation of ['cancelSleep', 'cancelWait']) {
+    assert.equal(withoutCompact.capabilities.includes(operation), false, 'missing optional service hides ' + operation)
+    assert.equal(typeof withoutCompact.provider[operation], 'undefined', 'missing optional service has no local method: ' + operation)
+  }
+  missing.state.services.compaction = { async compactNow() { return null } }
+  const listener = missing.state.listeners.get('internal/service')
+  assert.equal(typeof listener, 'function')
+  listener('compaction', missing.state.services.compaction)
+  assert.ok(missing.tools.get('session_compact'), 'late compaction mount registers the tool')
+  assert.equal(withoutCompact.capabilities.includes('compact'), true, 'late mount adds compact to the local provider')
+  assert.equal(typeof withoutCompact.provider.compact, 'function')
+  assert.deepEqual(
+    [...withoutCompact.capabilities],
+    PROVIDER_OPERATIONS.filter((operation) => !['remove', 'cancelSleep', 'cancelWait'].includes(operation)),
+    'late capability sync preserves operation order without inventing absent optional services'
+  )
+})
+
+test('the local provider resolves Session references and delegates read operations identically', async () => {
+  const h = harness()
+  h.addSession('session-root', {
+    events: [
+      { type: 'assistant/message', seq: 0, time: 1, data: { message: { content: [] }, usage: { inputTokens: 10, outputTokens: 5 } } },
+      { type: 'turn/end', seq: 1, time: 2, data: { turn: 1, reason: { kind: 'completed' } } }
+    ]
+  })
+  h.addSession('session-child', {
+    meta: { parentSession: 'session-root', origin: 'subagent' },
+    summary: { parentSessionId: 'session-root', origin: 'subagent' },
+    events: [
+      { type: 'assistant/message', seq: 0, time: 1, data: { message: { content: [] }, usage: { inputTokens: 40, outputTokens: 8 } } }
+    ]
+  })
+  h.addSession('session-grand', {
+    meta: { parentSession: 'session-child', origin: 'subagent' },
+    summary: { parentSessionId: 'session-child', origin: 'subagent' },
+    events: [
+      { type: 'assistant/message', seq: 0, time: 1, data: { message: { content: [] }, usage: { inputTokens: 3, outputTokens: 2 } } }
+    ]
+  })
+  const local = h.state.services.sessionProviders.get('local')
+  const root = await local.provider.resolve('session-root', { tool: 'test' })
+  assert.deepEqual(root, { sessionId: 'session-root', path: ['session-root'], kind: 'session' })
+  const child = await local.provider.resolve('session-root/session-child', { tool: 'test' })
+  assert.deepEqual(child, {
+    sessionId: 'session-child',
+    parentId: 'session-root',
+    path: ['session-root', 'session-child'],
+    kind: 'subagent'
+  })
+  const flat = await local.provider.resolve('session-root/session-grand', { tool: 'test' })
+  assert.equal(flat.sessionId, 'session-grand')
+  assert.equal(flat.parentId, 'session-root')
+  assert.equal(flat.flat, true)
+  await assert.rejects(() => local.provider.resolve('', { tool: 'test' }), /session_id must be/)
+  await assert.rejects(
+    () => local.provider.resolve('session-root/session-missing', { tool: 'test' }),
+    /not a valid subagent path/
+  )
+
+  const cases = [
+    ['info', { session_id: 'session-root' }],
+    ['list', { limit: 10 }],
+    ['subagents', { session_id: 'session-root' }],
+    ['totalUsage', { session_id: 'session-root' }],
+    ['projections', { session_id: 'session-root' }],
+    ['state', { session_id: 'session-root' }]
+  ]
+  const toolNames = {
+    info: 'session_info',
+    list: 'session_list',
+    subagents: 'session_subagent_list',
+    totalUsage: 'session_total_usage',
+    projections: 'session_projections',
+    state: 'session_state'
+  }
+  for (const [operation, args] of cases) {
+    const description = 'local provider ' + operation + ' parity'
+    const viaTool = await h.tools.get(toolNames[operation]).execute({ description, ...args }, h.exec)
+    const viaProvider = await local.provider[operation]({ description, ...args }, h.exec)
+    assert.deepEqual(viaProvider, viaTool, operation + ' returns the tool result unchanged')
+  }
+
+  const total = await local.provider.totalUsage({ description: 'local usage', session_id: 'session-root' }, h.exec)
+  assert.equal(total.totals.totalTokens, 68)
+  assert.equal(total.perSession.length, 3)
+  assert.equal(total.purpose, 'local usage')
+  const childTotal = await local.provider.totalUsage({ description: 'child usage', session_id: 'session-root/session-child' }, h.exec)
+  assert.equal(childTotal.scope.mode, 'subagent')
+  assert.equal(childTotal.totals.totalTokens, 53)
+  assert.equal(childTotal.perSession.length, 2, 'a subagent provider target covers only its own subtree')
 })
 
 test('a namespaced reference dispatches the whole tool to a registered provider', async () => {
@@ -2844,6 +2974,88 @@ test('session_total_usage sums a root tree and, for a subagent, only its own sub
   assert.equal(child.scope.mode, 'subagent')
   assert.equal(child.totals.inputTokens, 100)
   assert.equal(child.perSession.length, 1)
+})
+
+test('Host usage API sums every descendant and reports recorded, pending and running counts', async () => {
+  const h = harness({ webServer: true })
+  const usageEvent = (usage, seq = 0) => ({ type: 'assistant/message', seq, time: 1, data: { message: { content: [] }, usage } })
+  h.addSession('session-root', {
+    events: [
+      usageEvent({ inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 1 }),
+      { type: 'turn/end', seq: 1, time: 2, data: { turn: 1, reason: { kind: 'completed' } } }
+    ]
+  })
+  h.addSession('session-child', {
+    meta: { parentSession: 'session-root', origin: 'subagent' },
+    summary: { parentSessionId: 'session-root', origin: 'subagent' },
+    events: [usageEvent({ inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 })]
+  })
+  h.addSession('session-grand', {
+    meta: { parentSession: 'session-child', origin: 'subagent' },
+    summary: { parentSessionId: 'session-child', origin: 'subagent' },
+    events: [usageEvent({ inputTokens: 1, outputTokens: 2 })]
+  })
+  h.addSession('session-pending', {
+    meta: { parentSession: 'session-root', origin: 'subagent' },
+    summary: { parentSessionId: 'session-root', origin: 'subagent' },
+    events: [{ type: 'user/message', seq: 0, time: 1, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'start' }] } }]
+  })
+  h.state.agents.set('session-child', h.agentFor('session-child', 'running'))
+  const token = JSON.parse((await callApi(h, '/session-utils/api/token')).payload).token
+  const headers = { 'x-dsh-session-utils': token }
+  const usageUrl = '/session-utils/api/usage'
+
+  let res = await callApi(h, usageUrl, { method: 'POST', headers })
+  assert.equal(res.status, 405)
+  res = await callApi(h, usageUrl, { headers })
+  assert.equal(res.status, 400)
+  assert.match(res.payload, /session_id is required/)
+  res = await callApi(h, usageUrl, { url: usageUrl + '?session_id=session-root' })
+  assert.equal(res.status, 403, 'usage route requires the page token')
+  res = await callApi(h, usageUrl, {
+    url: usageUrl + '?session_id=session-root',
+    headers: { 'x-dsh-session-utils': 'wrong-token' }
+  })
+  assert.equal(res.status, 403)
+
+  res = await callApi(h, usageUrl, { url: usageUrl + '?session_id=session-root', headers })
+  assert.equal(res.status, 200)
+  const payload = JSON.parse(res.payload)
+  assert.equal(payload.ok, true)
+  assert.equal(payload.sessionId, 'session-root')
+  assert.equal(payload.mode, 'root')
+  assert.deepEqual(payload.scope, { mode: 'root', sessions: 4, readable: 4, unreadable: 0 })
+  assert.equal(payload.main.totalTokens, 18)
+  assert.equal(payload.main.inputTokens, 10)
+  assert.equal(payload.main.outputTokens, 5)
+  assert.equal(payload.main.cacheReadTokens, 2)
+  assert.equal(payload.main.cacheWriteTokens, 1)
+  assert.deepEqual(payload.subagents, {
+    sessions: 3,
+    recorded: 2,
+    pending: 1,
+    running: 1,
+    tokens: 153
+  })
+  assert.equal(payload.totals.totalTokens, 171)
+
+  const viaTool = await h.tools.get('session_total_usage').execute(
+    { description: 'compare Host API with the tool', session_id: 'session-root' },
+    h.exec
+  )
+  assert.deepEqual(payload.totals, viaTool.totals, 'the panel API and session_total_usage share one aggregator')
+  assert.equal(payload.totals.totalTokens, 171)
+
+  res = await callApi(h, usageUrl, { url: usageUrl + '?session_id=session-child', headers })
+  const childPayload = JSON.parse(res.payload)
+  assert.equal(childPayload.mode, 'subagent')
+  assert.equal(childPayload.subagents.sessions, 1, 'a subagent target counts only its descendants')
+  assert.equal(childPayload.subagents.tokens, 3)
+  assert.equal(childPayload.main.totalTokens, 150)
+
+  res = await callApi(h, usageUrl, { url: usageUrl + '?session_id=session-missing', headers })
+  assert.equal(res.status, 404)
+  assert.match(res.payload, /not found/)
 })
 
 function textOfBlocks(blocks) {

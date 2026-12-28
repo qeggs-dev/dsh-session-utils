@@ -1412,6 +1412,152 @@ test('merged Total usage pill renders in Detailed mode, opens the split panel an
   instance.unmount()
 })
 
+test('Host usage payloads normalize and merge with missing client projections', async () => {
+  const { ui } = await loadClient()
+  const payload = {
+    ok: true,
+    sessionId: 'root',
+    main: { inputTokens: 1000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    subagents: { sessions: 9, recorded: 9, pending: 0, running: 2, tokens: 52000 }
+  }
+  const host = ui.hostUsageSummary(payload, 'root')
+  assert.deepEqual(plain(host), {
+    sessionId: 'root',
+    sessions: 9,
+    recorded: 9,
+    running: 2,
+    mainTokens: 1000,
+    subagentTokens: 52000
+  })
+  assert.equal(ui.hostUsageSummary(payload, 'other'), null, 'a response for another Session is ignored')
+  assert.equal(ui.hostUsageSummary({ ...payload, ok: false }, 'root'), null)
+  assert.equal(ui.hostUsageSummary({ ...payload, subagents: null }, 'root'), null)
+  const clamped = ui.hostUsageSummary({
+    ...payload,
+    subagents: { sessions: 2, recorded: 99, running: 5, tokens: -4 }
+  }, 'root')
+  assert.equal(clamped.sessions, 2)
+  assert.equal(clamped.recorded, 2)
+  assert.equal(clamped.running, 2)
+  assert.equal(clamped.subagentTokens, 0)
+
+  const clientSummary = { sessions: 1, running: 1, recorded: 0, mainTokens: 1200, subagentTokens: 0, total: 1200 }
+  const merged = ui.mergeUsageSummary(clientSummary, host, { uncachedInputTokens: 1300 })
+  assert.deepEqual(plain(merged), {
+    sessions: 9,
+    recorded: 9,
+    running: 2,
+    mainTokens: 1300,
+    subagentTokens: 52000,
+    total: 53300
+  })
+  const withExtraLocalChild = ui.mergeUsageSummary(
+    { sessions: 10, running: 1, recorded: 1, mainTokens: 0, subagentTokens: 500, total: 500 },
+    { ...host, sessions: 9, recorded: 9, mainTokens: 1000 },
+    undefined
+  )
+  assert.deepEqual(plain(withExtraLocalChild), {
+    sessions: 10,
+    recorded: 9,
+    running: 2,
+    mainTokens: 1000,
+    subagentTokens: 52000,
+    total: 53000
+  })
+  assert.equal(ui.mergeUsageSummary(clientSummary, null, {}), clientSummary, 'no Host answer keeps the client summary')
+  assert.equal(ui.mergeUsageSummary(null, host, {}), null)
+})
+
+test('merged Total usage pill fills subagent tokens from the Host usage API', async () => {
+  const requests = []
+  let hostTokens = 5000
+  const jsonResponse = (body) => ({ ok: true, status: 200, json: async () => body })
+  const fetch = async (url, init = {}) => {
+    requests.push({ url, headers: init.headers ?? {} })
+    if (url === '/session-utils/api/token') return jsonResponse({ token: 'usage-token' })
+    if (url === '/session-utils/api/usage?session_id=root') {
+      return jsonResponse({
+        ok: true,
+        sessionId: 'root',
+        mode: 'root',
+        main: { inputTokens: 900, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        subagents: { sessions: 2, recorded: 2, pending: 0, running: 0, tokens: hostTokens }
+      })
+    }
+    throw new Error('unexpected fetch ' + url)
+  }
+  const document = {
+    addEventListener() {},
+    removeEventListener() {},
+    body: {},
+    head: {}
+  }
+  const { ui, reactRuntime } = await loadClient({ fetch, document })
+  const translate = (dict) => (key, vars = {}) => {
+    if (key === 'number.thousand') return vars.value + 'K'
+    if (key === 'number.million') return vars.value + 'M'
+    const template = dict[key] ?? key
+    return template.replace(/\{(\w+)\}/g, (_, name) => String(vars[name] ?? ''))
+  }
+  const t = translate(ui.USAGE_ZH)
+  const byId = { root: { id: 'root' } }
+  const projectionsBySession = {
+    root: {
+      values: {
+        subagentCatalog: [
+          { id: 'old-a', mode: 'continuable' },
+          { id: 'old-b', mode: 'continuable' },
+          { id: 'external', mode: 'external' }
+        ]
+      }
+    }
+  }
+  const props = {
+    t,
+    sessionId: 'root',
+    useProjection: (key) => (key === 'tokenUsage' ? { uncachedInputTokens: 1000 } : undefined),
+    useSessions: (selector) => selector({ byId, projectionsBySession }),
+    usePerformanceUsage: (selector) => selector('detailed')
+  }
+  const instance = mount(ui.UsageTotalPill, props, reactRuntime)
+  assert.ok(instance.tree, 'the pill renders from the client catalog before the Host answer')
+  await flush()
+  await flush()
+  let tree = instance.rerender()
+  assert.ok(requests.some((request) => request.url === '/session-utils/api/token'), 'the page token is fetched first')
+  const usageRequest = requests.find((request) => request.url === '/session-utils/api/usage?session_id=root')
+  assert.ok(usageRequest, 'the pill asks the Host for authoritative usage')
+  assert.equal(usageRequest.headers['x-dsh-session-utils'], 'usage-token')
+  let pill = all(tree, (node) => node.type === 'button')[0]
+  assert.match(textOf(pill), /总计 6K/, 'Host subagent usage replaces the zero reading')
+  all(tree, (node) => node.type === 'button')[0].props.onClick()
+  tree = instance.rerender()
+  await flush()
+  await flush()
+  tree = instance.rerender()
+  let panel = all(tree, (node) => node.props?.role === 'dialog')[0]
+  let panelText = textOf(panel)
+  assert.match(panelText, /子代理（2 个）/)
+  assert.match(panelText, /5,000/)
+  assert.match(panelText, /6,000/)
+  assert.equal(panelText.includes('尚无用量记录'), false, 'Host-recorded subagents are no longer pending')
+
+  hostTokens = 7000
+  tree = instance.rerender()
+  all(tree, (node) => node.type === 'button')[0].props.onClick()
+  tree = instance.rerender()
+  all(tree, (node) => node.type === 'button')[0].props.onClick()
+  tree = instance.rerender()
+  await flush()
+  await flush()
+  tree = instance.rerender()
+  panel = all(tree, (node) => node.props?.role === 'dialog')[0]
+  panelText = textOf(panel)
+  assert.match(panelText, /7,000/, 'reopening the panel refreshes the Host aggregate')
+  assert.match(textOf(all(tree, (node) => node.type === 'button')[0]), /总计 8K/)
+  instance.unmount()
+})
+
 test('apply registers the merged Total usage dock entry and follows performanceUsage live', async () => {
   let performanceUsage = 'compact'
   let listener = null

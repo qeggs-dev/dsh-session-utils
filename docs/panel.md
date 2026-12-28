@@ -57,6 +57,15 @@
 - 请求 JSON：`pattern`（必填非空正则）、可选 `mode`（8 种枚举之一，默认 `session_log`）、`workspace_id`、`case_sensitive`、`include_archived`、`include_subagents`、`limit`、`max_sessions`、`max_scan`、`concurrency`。
 - 响应：与 `session_search` 结果相同（`ok`、`total`、`returned`、`truncated`、`sessions` 等）；空 pattern、非法 mode/JSON、非法正则、未知工作区返回 400 与可读 `error`。该接口不注册给模型，只是 UI 的只读传输层。
 
+### Host UI 接口：`GET /session-utils/api/usage`
+
+输入框 Total 用量面板的只读 Host 入口，复用 `session_total_usage` 的 `collectSessionUsageTree()` 聚合核心，用来补齐客户端会话列表/投影中缺失的旧或冷子代理用量。
+
+- 鉴权：与 `GET /session-utils/api/state` 相同，需要浏览器准入与 `x-dsh-session-utils` 页面令牌（令牌同样来自 `GET /session-utils/api/token`）；缺令牌或错误令牌返回 403。
+- 请求：`GET /session-utils/api/usage?session_id=<id>`；`session_id` 必填（缺失返回 400）。
+- 响应：`{ ok, sessionId, mode, scope, main, subagents: { sessions, recorded, pending, running, tokens }, totals }`；`main` 与 `totals` 的桶定义与 `session_total_usage` 相同；`subagents.sessions` 只统计后代会话，`recorded` 为其中总用量 > 0 的后代数，`pending = sessions - recorded`，`tokens` 为后代总用量。未知或不可读会话返回 404。
+- 该接口不注册给模型，只读日志聚合，不修改会话、不审批、不调用模型；面板仅在加载、发现子代理数量变化或重新打开面板时请求，不轮询。
+
 ## 兼容与边界
 
 - 面板需要 Client `workspaces` 服务；缺少时不注册面板入口，其余工具与设置页仍可用。

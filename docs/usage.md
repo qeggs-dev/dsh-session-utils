@@ -610,9 +610,10 @@ zip 内只有一个 `session.json`：`format: "dsh-session-utils/session-export"
 原 `@local/dsh-usage-total` 插件的功能已并入本插件：在 `conversation.composer.dock` 的 `usage` 读数之后注册 `session-utils-usage-total`（order 2），显示本会话 + 全部子代理（含嵌套）的 **总计**。
 
 - 只在 设置 → 通用设置 → 性能与用量 为 **详细** 时出现；**简洁** 模式与没有子代理的会话不显示，避免干扰原有简洁读数；设置变化通过 `configForms` 实时跟随，无需刷新。
-- 数字全部来自客户端已有状态：主会话读当前会话的 `tokenUsage` 投影；子代理读会话列表行的 `projectionValues.tokenUsage` 与 `projectionsBySession[id].values.tokenUsage`；成员关系是列表行 `parentId`（仅 `origin: subagent`）与各会话 `subagentCatalog` 投影的并集，目录里 `mode: external` 的外部子代理不计入。
+- 主会话与客户端已知子代理先读已有状态：主会话读当前会话的 `tokenUsage` 投影；子代理读会话列表行的 `projectionValues.tokenUsage` 与 `projectionsBySession[id].values.tokenUsage`；成员关系是列表行 `parentId`（仅 `origin: subagent`）与各会话 `subagentCatalog` 投影的并集，目录里 `mode: external` 的外部子代理不计入。
+- 客户端列表行/投影可能拿不到旧或冷子代理的 `tokenUsage`（目录里仍有它们，导致旧版面板显示 0）。因此只要发现子代理，面板会用页面令牌请求只读 `GET /session-utils/api/usage?session_id=<本会话>`，Host 复用 `session_total_usage` 的同一会话树聚合核心（`collectSessionUsageTree`）返回主会话、全部后代合计、`recorded` / `pending` / `running` 与 `tokens`；客户端再与本地投影合并（主会话实时读数优先、子代理与计数取较大值），补齐缺失的旧子代理。
 - 点击读数打开总计面板：标题 + 精确合计（千分位）、主会话、子代理（个数；有运行时显示运行中个数）、合计三行；有子代理尚无用量记录时额外显示「其中 N 个尚无用量记录」，底部注明包含嵌套子代理。面板使用宿主 `--dsw-specific-menu` 材质、菜单阴影和主题 token，按视口自动选择上下方向与最大高度；点击外部或 Esc 关闭，滚动/缩放时重新贴靠。
-- 没有 Host 请求、没有轮询、没有额外模型调用；旧 `dsh-usage-total` 独立插件不再需要启用（若同时启用会出现两个读数）。
+- Host 用量接口只在面板加载、发现子代理数量变化或重新打开面板时请求一次（响应带 `cache-control: no-store`），没有轮询、没有额外模型调用；接口失败时静默保留客户端聚合，并在下次打开面板时重试。旧 `dsh-usage-total` 独立插件不再需要启用（若同时启用会出现两个读数）。
 
 ## 客户端：复制会话 ID
 

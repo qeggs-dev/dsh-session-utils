@@ -95,9 +95,9 @@ async resolve(ref, { signal, tool, namespace, agent }) {
 { namespace: 'local', title: 'This machine', capabilities: [最多 38 个操作] }
 ```
 
-它的每个操作都委托给本插件自己的工具实现；外部可以直接通过 `ctx.sessionProviders.get('local').provider` 调用。工具处理本地引用时仍走直接路径，不经过 provider 这一跳。
+它的每个操作都委托给本插件自己的工具实现；外部可以直接通过 `ctx.sessionProviders.get('local').provider` 调用。工具处理本地引用时仍走直接路径，不经过 provider 这一跳。`resolve` 返回 `{ sessionId, parentId?, path, kind: 'session'|'subagent', flat? }`，支持普通 id、`root/child` / `root/descendant` 路径与可读 agent 名（外部消费者应传入不带命名空间前缀的 ref）。单元测试覆盖能力清单与顺序、可选能力同步、禁用 `remove` 拒绝、引用解析及与模型工具结果的一致性。
 
-`remove` 只在 Host 的 `workspaceRegistry.deleteSession` 可用时出现在 `local` 能力中（否则共 37 个操作）；`session_remove_archived` 与工作区环境类工具只提供模型工具入口，不列入 provider 操作。
+`remove` 只在 Host 的 `workspaceRegistry.deleteSession` 可用且用户启用 `session_remove` 后出现在 `local` 能力中（禁用时调用会被拒绝）；`compact` / `cancelSleep` / `cancelWait` 只在对应可选工具注册后暴露（`compaction` / `sleepControl` / `waitControl` 服务缺失时不广告，服务晚挂载后自动补齐并按 `PROVIDER_OPERATIONS` 顺序排列）；`session_remove_archived` 与工作区环境类工具只提供模型工具入口，不列入 provider 操作。
 
 ## 示例
 

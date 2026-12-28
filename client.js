@@ -184,6 +184,7 @@ window.__ModuleLoader__.load({
       groupWorkspace: '工作区',
       groupBoard: '工作区任务板',
       groupDanger: '永久删除（高危）',
+    groupArchive: '归档',
       groupDocs: '文档',
       groupApprovals: '审批',
       groupOther: '其他',
@@ -246,6 +247,7 @@ window.__ModuleLoader__.load({
       groupWorkspace: 'Workspaces',
       groupBoard: 'Workspace task board',
       groupDanger: 'Permanent removal (high risk)',
+    groupArchive: 'Archived',
       groupDocs: 'Documentation',
       groupApprovals: 'Approvals',
       groupOther: 'Other',
@@ -285,7 +287,7 @@ window.__ModuleLoader__.load({
         id: 'session-manage',
         labelKey: 'groupSessionManage',
         tools: Object.freeze([
-          'session_create', 'session_set_info', 'session_model', 'session_compact', 'session_send',
+          'session_create', 'session_set_info', 'session_model', 'session_send',
           'session_wait', 'session_cancel_sleep', 'session_cancel_wait', 'session_cancel',
           'session_stop', 'session_jump_wait', 'session_acquiesce_and_continue', 'session_pin',
           'session_mark', 'session_reorder', 'session_ungroup', 'session_fork', 'session_move',
@@ -311,11 +313,6 @@ window.__ModuleLoader__.load({
         ])
       },
       {
-        id: 'danger',
-        labelKey: 'groupDanger',
-        tools: Object.freeze(['session_remove', 'session_remove_archived'])
-      },
-      {
         id: 'docs',
         labelKey: 'groupDocs',
         tools: Object.freeze(['session_utils_docs', 'session_utils_tools'])
@@ -324,6 +321,16 @@ window.__ModuleLoader__.load({
         id: 'approvals',
         labelKey: 'groupApprovals',
         tools: Object.freeze(['session_approval_pass'])
+      },
+      {
+        id: 'archive',
+        labelKey: 'groupArchive',
+        tools: Object.freeze(['session_compact'])
+      },
+      {
+        id: 'danger',
+        labelKey: 'groupDanger',
+        tools: Object.freeze(['session_remove', 'session_remove_archived'])
       }
     ])
 
@@ -666,6 +673,8 @@ window.__ModuleLoader__.load({
       'ui.workspaces.titleRequired': '工作区标题不能为空。',
       'ui.workspaces.failed': '操作失败：{message}',
       'ui.workspaces.footer': '删除只注销工作区，目录、会话日志与历史都会保留。',
+      'ui.row.more': '更多操作',
+      'ui.row.drag': '拖动以调整顺序',
       'ui.search.inputLabel': '搜索内容',
       'ui.search.placeholder': '输入正则表达式，例如 TODO|FIXME',
       'ui.search.submit': '搜索',
@@ -787,6 +796,8 @@ window.__ModuleLoader__.load({
       'ui.workspaces.titleRequired': 'Workspace title cannot be blank.',
       'ui.workspaces.failed': 'Operation failed: {message}',
       'ui.workspaces.footer': 'Deleting only unregisters the workspace; folders, session logs and history remain.',
+      'ui.row.more': 'More actions',
+      'ui.row.drag': 'Drag to reorder',
       'ui.search.inputLabel': 'Search sessions',
       'ui.search.placeholder': 'Enter a regular expression, e.g. TODO|FIXME',
       'ui.search.submit': 'Search',
@@ -3107,7 +3118,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    const UI_PANEL_CSS = "\n.su-console{height:100%;width:100%;min-width:0;box-sizing:border-box;overflow-y:auto;background-color:var(--dsw-alias-bg-base);background-image:radial-gradient(900px 360px at 8% -10%,color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent),transparent 70%);background-repeat:no-repeat;color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.55}\n.su-console *{box-sizing:border-box}\n.su-console [hidden]{display:none!important}\n.su-console-inner{display:flex;flex-direction:column;gap:20px;width:100%;max-width:1040px;min-height:100%;margin:0 auto;padding:32px clamp(24px,4vw,52px) 56px}\n.su-console-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px 20px}\n.su-console-brand{display:flex;align-items:center;gap:14px;min-width:0}\n.su-console-mark{display:flex;flex:none;align-items:center;justify-content:center;width:46px;height:46px;border-radius:14px;background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-foreground,#fff);box-shadow:0 12px 26px -14px color-mix(in srgb,var(--dsw-alias-state-business-primary) 65%,transparent)}\n.su-console-heading{display:flex;flex-direction:column;gap:3px;min-width:0}\n.su-console-title{margin:0;font-size:24px;line-height:30px;font-weight:650;letter-spacing:-.025em}\n.su-console-sub{margin:0;font-size:13px;line-height:1.6;color:var(--dsw-alias-label-secondary)}\n.su-console-meta{display:flex;align-items:center;gap:8px;flex:none}\n.su-console-badge{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)) 80%,transparent);color:var(--dsw-alias-label-secondary);font-size:11.5px;font-weight:500;backdrop-filter:blur(8px)}\n.su-console-badge::before{content:'';width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent)}\n.su-console-tabs{display:inline-flex;align-self:flex-start;align-items:center;gap:4px;padding:4px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:15px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)) 78%,transparent);box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent);backdrop-filter:blur(10px)}\n.su-console-tab{display:inline-flex;align-items:center;gap:7px;min-height:34px;padding:6px 16px;border:0;border-radius:11px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12.5px;font-weight:500;cursor:pointer;transition:background .16s ease,color .16s ease,box-shadow .16s ease}\n.su-console-tab:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}\n.su-console-tab[data-active=\"true\"]{background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary);font-weight:650;box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent)}\n.su-console-tab-icon{display:inline-flex;align-items:center;justify-content:center}\n.su-console button:focus-visible,.su-console input:focus-visible,.su-console select:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}\n.su-ui-view{display:flex;flex-direction:column;gap:16px;min-width:0}\n.su-ui-card{display:flex;flex-direction:column;gap:14px;min-width:0;padding:20px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:18px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent),0 14px 34px -28px color-mix(in srgb,var(--dsw-alias-label-primary) 42%,transparent)}\n.su-ui-add-card,.su-ui-search-hero{background:linear-gradient(145deg,color-mix(in srgb,var(--dsw-alias-state-business-primary) 7%,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base))),var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)) 58%)}\n.su-ui-card-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 16px}\n.su-ui-card-heading{display:flex;align-items:flex-start;gap:10px;min-width:0}\n.su-ui-icon-tile{display:inline-flex;flex:none;align-items:center;justify-content:center;width:34px;height:34px;border-radius:11px;background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary)}\n.su-ui-icon-tile-sm{width:28px;height:28px;border-radius:9px}\n.su-ui-card-title{margin:0;font-size:14px;line-height:1.45;font-weight:650;letter-spacing:-.005em}\n.su-ui-desc{margin:3px 0 0;font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary)}\n.su-ui-muted{font-size:12px;color:var(--dsw-alias-label-secondary)}\n.su-ui-loading{display:inline-flex;align-items:center;gap:8px}\n.su-ui-loading::before{content:'';flex:none;width:13px;height:13px;border-radius:50%;border:2px solid color-mix(in srgb,var(--dsw-alias-label-primary) 16%,transparent);border-top-color:var(--dsw-alias-state-business-primary);animation:su-ui-spin .8s linear infinite}\n@keyframes su-ui-spin{to{transform:rotate(360deg)}}\n.su-ui-notice{display:flex;align-items:flex-start;gap:8px;padding:10px 13px;border:1px solid transparent;border-radius:12px;font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}\n.su-ui-notice[data-tone=\"ok\"]{color:var(--dsw-alias-state-success-primary);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 9%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 24%,transparent)}\n.su-ui-notice[data-tone=\"error\"]{color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 9%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 24%,transparent)}\n.su-ui-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:34px;padding:6px 13px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.28));border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px;font-weight:500;line-height:1.3;white-space:nowrap;cursor:pointer;box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent);transition:background .14s ease,border-color .14s ease,color .14s ease,transform .14s ease,box-shadow .14s ease}\n.su-ui-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);transform:translateY(-1px)}\n.su-ui-btn:active:not(:disabled){transform:translateY(0)}\n.su-ui-btn:disabled{opacity:.46;cursor:default;box-shadow:none}\n.su-ui-btn-primary{border-color:transparent;background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-foreground,#fff);font-weight:650;box-shadow:0 8px 18px -10px color-mix(in srgb,var(--dsw-alias-state-business-primary) 62%,transparent)}\n.su-ui-btn-primary:hover:not(:disabled){background:var(--dsw-alias-state-business-primary);filter:brightness(1.06)}\n.su-ui-btn-danger{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 38%,transparent)}\n.su-ui-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 11%,transparent)}\n.su-ui-btn-sm{min-height:30px;padding:4px 10px;border-radius:9px;font-size:12px}\n.su-ui-icon-btn{flex:none;width:30px;height:30px;min-height:30px;padding:0}\n.su-ui-ws-actions>.su-ui-btn:not(.su-ui-btn-primary),.su-ui-session-actions>.su-ui-btn:not(.su-ui-btn-primary){border-color:transparent;background:transparent;color:var(--dsw-alias-label-secondary);box-shadow:none}\n.su-ui-ws-actions>.su-ui-btn:hover:not(:disabled),.su-ui-session-actions>.su-ui-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}\n.su-ui-ws-actions>.su-ui-btn.su-ui-btn-danger:not(:disabled):hover{color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent)}\n.su-ui-form-row{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto;align-items:end;gap:10px}\n.su-ui-field{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}\n.su-ui-input{width:100%;min-width:0;height:38px;padding:7px 12px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.28));border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:1.3;transition:border-color .14s ease,box-shadow .14s ease,background .14s ease}\n.su-ui-input:hover{border-color:color-mix(in srgb,var(--dsw-alias-label-primary) 24%,transparent)}\n.su-ui-input:focus-visible{box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 14%,transparent)}\n.su-ui-input::placeholder{color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));opacity:.82}\nselect.su-ui-input{cursor:pointer;padding-right:30px}\n.su-ui-ws-list{display:flex;flex-direction:column;gap:2px;margin:0 -10px -6px}\n.su-ui-ws{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px 16px;padding:11px 10px;border-radius:13px;transition:background .14s ease}\n.su-ui-ws:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent)}\n.su-ui-ws-icon{display:inline-flex;flex:none;align-items:center;justify-content:center;width:36px;height:36px;border-radius:11px;background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary)}\n.su-ui-ws-main{display:flex;flex:1 1 260px;flex-direction:column;gap:3px;min-width:0}\n.su-ui-ws-title-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-width:0}\n.su-ui-ws-title{font-size:13.5px;font-weight:650;letter-spacing:-.005em;overflow-wrap:anywhere}\n.su-ui-ws-meta{font-size:11.5px;color:var(--dsw-alias-label-secondary);white-space:nowrap}\n.su-ui-path{display:block;max-width:100%;overflow:hidden;color:var(--dsw-alias-label-secondary);font:11.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;text-overflow:ellipsis;white-space:nowrap}\n.su-ui-ws-actions{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:3px;margin-left:auto}\n.su-ui-ws-rename,.su-ui-session-rename{display:flex;flex:1 1 240px;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}\n.su-ui-ws-rename .su-ui-input,.su-ui-session-rename .su-ui-input{flex:1 1 180px;height:30px;min-width:0;max-width:320px;padding:4px 9px;font-size:12.5px}\n.su-ui-confirm,.su-ui-session-confirm{display:flex;flex:1 0 100%;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:10px 12px;border-radius:12px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,transparent);font-size:12px}\n.su-ui-confirm-actions{display:flex;flex-wrap:wrap;gap:6px}\n.su-ui-search-card{gap:16px;padding:22px}\n.su-ui-search-main{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px}\n.su-ui-search-field{display:flex;flex:1 1 320px;flex-direction:column;gap:6px;min-width:0;font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}\n.su-ui-search-box{position:relative;display:flex;align-items:center}\n.su-ui-search-glyph{position:absolute;left:13px;display:flex;color:var(--dsw-alias-label-secondary);pointer-events:none;transition:color .14s ease}\n.su-ui-search-box:focus-within .su-ui-search-glyph{color:var(--dsw-alias-state-business-primary)}\n.su-ui-search-input{width:100%;height:46px;padding:8px 14px 8px 40px;border-radius:14px;font-size:14px;background:var(--dsw-alias-bg-base)}\n.su-ui-search-main>.su-ui-btn-primary{min-height:46px;padding:0 24px;border-radius:14px;font-size:13.5px}\n.su-ui-search-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:10px}\n.su-ui-flags{display:flex;flex-wrap:wrap;gap:8px 18px}\n.su-ui-check{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:pointer}\n.su-ui-check input{width:15px;height:15px;margin:0;accent-color:var(--dsw-alias-state-business-primary)}\n.su-ui-scope-hint{margin:0;padding:7px 11px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 6%,transparent);font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary)}\n.su-ui-results{display:flex;flex-direction:column;gap:12px;min-width:0}\n.su-ui-summary{display:flex;flex-wrap:wrap;align-items:center;gap:5px 14px;padding:10px 13px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.2));border-radius:13px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}\n.su-ui-summary strong{color:var(--dsw-alias-label-primary);font-weight:650}\n.su-ui-result{display:flex;flex-direction:column;gap:10px;min-width:0;padding:15px 16px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:15px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-label-primary) 3%,transparent);transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease}\n.su-ui-result:hover{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 32%,var(--dsw-alias-border-l1,rgba(127,127,127,.22)));box-shadow:0 12px 26px -22px color-mix(in srgb,var(--dsw-alias-label-primary) 38%,transparent);transform:translateY(-1px)}\n.su-ui-result-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;width:100%;padding:2px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}\n.su-ui-result-leading{display:inline-flex;flex:none;align-items:center;justify-content:center;width:32px;height:32px;border-radius:10px;background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary)}\n.su-ui-result-head>.su-ui-result-count{margin-top:2px}\n.su-ui-result-head:hover .su-ui-result-title{color:var(--dsw-alias-state-business-primary)}\n.su-ui-result-title{font-size:13.5px;font-weight:650;letter-spacing:-.005em;overflow-wrap:anywhere;transition:color .14s ease}\n.su-ui-result-meta{display:flex;flex-wrap:wrap;gap:3px 10px;margin-top:3px;font-size:11.5px;color:var(--dsw-alias-label-secondary)}\n.su-ui-result-count{flex:none;padding:3px 9px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));border-radius:999px;font-size:11px;font-weight:500;white-space:nowrap;color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,var(--dsw-alias-label-primary) 3%,transparent)}\n.su-ui-matches{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none}\n.su-ui-match{display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px;padding:7px 9px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent)}\n.su-ui-badge{flex:none;padding:1px 6px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));border-radius:6px;font:10.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--dsw-alias-label-secondary);white-space:nowrap}\n.su-ui-snippet{flex:1 1 220px;min-width:0;font-size:12px;line-height:1.55;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere;white-space:pre-wrap}\n.su-ui-empty-card{align-items:center;justify-content:center;padding:30px 20px;text-align:center}\n.su-ui-empty-icon{display:inline-flex;align-items:center;justify-content:center;width:42px;height:42px;border-radius:13px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent);color:var(--dsw-alias-label-secondary)}\n.su-ui-filter-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:10px}\n.su-ui-session-list{display:flex;flex-direction:column;gap:2px;margin:0 -10px -6px}\n.su-ui-session{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px 14px;padding:11px 10px;border-radius:13px;transition:background .14s ease}\n.su-ui-session:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent)}\n.su-ui-session-avatar{display:inline-flex;flex:none;align-items:center;justify-content:center;width:36px;height:36px;border-radius:11px;background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary);transition:box-shadow .14s ease,background .14s ease,color .14s ease}\n.su-ui-session-avatar[data-running=\"true\"]{box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent)}\n.su-ui-session-avatar[data-archived=\"true\"]{background:color-mix(in srgb,var(--dsw-alias-label-primary) 6%,transparent);color:var(--dsw-alias-label-secondary)}\n.su-ui-session-main{display:flex;flex:1 1 260px;flex-direction:column;gap:3px;min-width:0}\n.su-ui-session-title-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px 8px;min-width:0}\n.su-ui-session-title{font-size:13.5px;font-weight:650;letter-spacing:-.005em;overflow-wrap:anywhere}\n.su-ui-session-rename{flex:1 1 100%}\n.su-ui-session-meta{display:flex;flex-wrap:wrap;gap:2px 8px;min-width:0;font-size:11.5px;color:var(--dsw-alias-label-secondary)}\n.su-ui-session-id{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}\n.su-ui-session-actions{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:3px;margin-left:auto;justify-content:flex-end}\n.su-ui-state{display:inline-flex;align-items:center;padding:1px 8px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:999px;font-size:10.5px;font-weight:500;line-height:1.55;color:var(--dsw-alias-label-secondary);white-space:nowrap}\n.su-ui-state[data-tone=\"running\"]{color:var(--dsw-alias-state-business-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 38%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 7%,transparent)}\n.su-ui-state[data-tone=\"unread\"]{color:var(--dsw-alias-state-business-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 30%,transparent)}\n.su-ui-state[data-tone=\"failed\"]{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 38%,transparent)}\n.su-ui-pager{display:flex;justify-content:center;margin-top:10px}\n@media (max-width:767px){\n.su-console-inner{padding:24px 18px 38px}\n.su-console-title{font-size:21px}\n.su-console-tabs{align-self:stretch;justify-content:space-between}\n.su-console-tab{flex:1;justify-content:center;padding-inline:10px}\n.su-ui-card{padding:16px;border-radius:16px}\n.su-ui-search-card{padding:18px}\n.su-ui-form-row,.su-ui-search-controls,.su-ui-filter-grid{grid-template-columns:1fr}\n.su-ui-ws-actions,.su-ui-session-actions{margin-left:0;justify-content:flex-start}\n.su-ui-ws-icon,.su-ui-session-avatar{width:32px;height:32px;border-radius:10px}\n}\n@media (pointer:coarse){\n.su-ui-input,.su-ui-search-input{font-size:16px}\n}\n@media (prefers-reduced-motion:reduce){\n.su-ui-loading::before{animation:none}\n.su-ui-btn,.su-ui-ws,.su-ui-session,.su-ui-result,.su-ui-input,.su-console-tab{transition:none!important}\n.su-ui-btn:hover:not(:disabled),.su-ui-result:hover{transform:none!important}\n}\n"
+    const UI_PANEL_CSS = "\n.su-console{height:100%;width:100%;min-width:0;box-sizing:border-box;overflow-y:auto;background-color:var(--dsw-alias-bg-base);background-image:radial-gradient(900px 360px at 8% -10%,color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent),transparent 70%);background-repeat:no-repeat;color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.55}\n.su-console *{box-sizing:border-box}\n.su-console [hidden]{display:none!important}\n.su-console-inner{display:flex;flex-direction:column;gap:20px;width:100%;max-width:1040px;min-height:100%;margin:0 auto;padding:32px clamp(24px,4vw,52px) 56px}\n.su-console-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px 20px}\n.su-console-brand{display:flex;align-items:center;gap:14px;min-width:0}\n.su-console-mark{display:flex;flex:none;align-items:center;justify-content:center;width:46px;height:46px;border-radius:14px;background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-foreground,#fff);box-shadow:0 12px 26px -14px color-mix(in srgb,var(--dsw-alias-state-business-primary) 65%,transparent)}\n.su-console-heading{display:flex;flex-direction:column;gap:3px;min-width:0}\n.su-console-title{margin:0;font-size:24px;line-height:30px;font-weight:650;letter-spacing:-.025em}\n.su-console-sub{margin:0;font-size:13px;line-height:1.6;color:var(--dsw-alias-label-secondary)}\n.su-console-meta{display:flex;align-items:center;gap:8px;flex:none}\n.su-console-badge{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)) 80%,transparent);color:var(--dsw-alias-label-secondary);font-size:11.5px;font-weight:500;backdrop-filter:blur(8px)}\n.su-console-badge::before{content:'';width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent)}\n.su-console-tabs{display:inline-flex;align-self:flex-start;align-items:center;gap:4px;padding:4px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:15px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)) 78%,transparent);box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent);backdrop-filter:blur(10px)}\n.su-console-tab{display:inline-flex;align-items:center;gap:7px;min-height:34px;padding:6px 16px;border:0;border-radius:11px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12.5px;font-weight:500;cursor:pointer;transition:background .16s ease,color .16s ease,box-shadow .16s ease}\n.su-console-tab:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}\n.su-console-tab[data-active=\"true\"]{background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary);font-weight:650;box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent)}\n.su-console-tab-icon{display:inline-flex;align-items:center;justify-content:center}\n.su-console button:focus-visible,.su-console input:focus-visible,.su-console select:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}\n.su-ui-view{display:flex;flex-direction:column;gap:16px;min-width:0}\n.su-ui-card{display:flex;flex-direction:column;gap:14px;min-width:0;padding:20px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:18px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent),0 14px 34px -28px color-mix(in srgb,var(--dsw-alias-label-primary) 42%,transparent)}\n.su-ui-add-card,.su-ui-search-hero{background:linear-gradient(145deg,color-mix(in srgb,var(--dsw-alias-state-business-primary) 7%,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base))),var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)) 58%)}\n.su-ui-card-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 16px}\n.su-ui-card-heading{display:flex;align-items:flex-start;gap:10px;min-width:0}\n.su-ui-icon-tile{display:inline-flex;flex:none;align-items:center;justify-content:center;width:34px;height:34px;border-radius:11px;background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary)}\n.su-ui-icon-tile-sm{width:28px;height:28px;border-radius:9px}\n.su-ui-card-title{margin:0;font-size:14px;line-height:1.45;font-weight:650;letter-spacing:-.005em}\n.su-ui-desc{margin:3px 0 0;font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary)}\n.su-ui-muted{font-size:12px;color:var(--dsw-alias-label-secondary)}\n.su-ui-loading{display:inline-flex;align-items:center;gap:8px}\n.su-ui-loading::before{content:'';flex:none;width:13px;height:13px;border-radius:50%;border:2px solid color-mix(in srgb,var(--dsw-alias-label-primary) 16%,transparent);border-top-color:var(--dsw-alias-state-business-primary);animation:su-ui-spin .8s linear infinite}\n@keyframes su-ui-spin{to{transform:rotate(360deg)}}\n.su-ui-notice{display:flex;align-items:flex-start;gap:8px;padding:10px 13px;border:1px solid transparent;border-radius:12px;font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}\n.su-ui-notice[data-tone=\"ok\"]{color:var(--dsw-alias-state-success-primary);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 9%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 24%,transparent)}\n.su-ui-notice[data-tone=\"error\"]{color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 9%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 24%,transparent)}\n.su-ui-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:34px;padding:6px 13px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.28));border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px;font-weight:500;line-height:1.3;white-space:nowrap;cursor:pointer;box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent);transition:background .14s ease,border-color .14s ease,color .14s ease,transform .14s ease,box-shadow .14s ease}\n.su-ui-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);transform:translateY(-1px)}\n.su-ui-btn:active:not(:disabled){transform:translateY(0)}\n.su-ui-btn:disabled{opacity:.46;cursor:default;box-shadow:none}\n.su-ui-btn-primary{border-color:transparent;background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-foreground,#fff);font-weight:650;box-shadow:0 8px 18px -10px color-mix(in srgb,var(--dsw-alias-state-business-primary) 62%,transparent)}\n.su-ui-btn-primary:hover:not(:disabled){background:var(--dsw-alias-state-business-primary);filter:brightness(1.06)}\n.su-ui-btn-danger{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 38%,transparent)}\n.su-ui-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 11%,transparent)}\n.su-ui-btn-sm{min-height:30px;padding:4px 10px;border-radius:9px;font-size:12px}\n.su-ui-icon-btn{flex:none;width:30px;height:30px;min-height:30px;padding:0}\n.su-ui-ws-actions>.su-ui-btn:not(.su-ui-btn-primary),.su-ui-session-actions>.su-ui-btn:not(.su-ui-btn-primary){border-color:transparent;background:transparent;color:var(--dsw-alias-label-secondary);box-shadow:none}\n.su-ui-ws-actions>.su-ui-btn:hover:not(:disabled),.su-ui-session-actions>.su-ui-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}\n.su-ui-ws-actions>.su-ui-btn.su-ui-btn-danger:not(:disabled):hover{color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent)}\n.su-ui-form-row{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto;align-items:end;gap:10px}\n.su-ui-field{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}\n.su-ui-input{width:100%;min-width:0;height:38px;padding:7px 12px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.28));border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:1.3;transition:border-color .14s ease,box-shadow .14s ease,background .14s ease}\n.su-ui-input:hover{border-color:color-mix(in srgb,var(--dsw-alias-label-primary) 24%,transparent)}\n.su-ui-input:focus-visible{box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 14%,transparent)}\n.su-ui-input::placeholder{color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));opacity:.82}\n.su-ui-ws-list{display:flex;flex-direction:column;gap:2px;margin:0 -10px -6px}\n.su-ui-ws{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px 16px;padding:11px 10px;border-radius:13px;transition:background .14s ease}\n.su-ui-ws:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent)}\n.su-ui-ws-icon{display:inline-flex;flex:none;align-items:center;justify-content:center;width:36px;height:36px;border-radius:11px;background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary)}\n.su-ui-ws-main{display:flex;flex:1 1 260px;flex-direction:column;gap:3px;min-width:0}\n.su-ui-ws-title-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-width:0}\n.su-ui-ws-title{font-size:13.5px;font-weight:650;letter-spacing:-.005em;overflow-wrap:anywhere}\n.su-ui-ws-meta{font-size:11.5px;color:var(--dsw-alias-label-secondary);white-space:nowrap}\n.su-ui-path{display:block;max-width:100%;overflow:hidden;color:var(--dsw-alias-label-secondary);font:11.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;text-overflow:ellipsis;white-space:nowrap}\n.su-ui-ws-actions{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:3px;margin-left:auto}\n.su-ui-ws-rename,.su-ui-session-rename{display:flex;flex:1 1 240px;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}\n.su-ui-ws-rename .su-ui-input,.su-ui-session-rename .su-ui-input{flex:1 1 180px;height:30px;min-width:0;max-width:320px;padding:4px 9px;font-size:12.5px}\n.su-ui-confirm,.su-ui-session-confirm{display:flex;flex:1 0 100%;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:10px 12px;border-radius:12px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,transparent);font-size:12px}\n.su-ui-confirm-actions{display:flex;flex-wrap:wrap;gap:6px}\n.su-ui-search-card{gap:16px;padding:22px}\n.su-ui-search-main{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px}\n.su-ui-search-field{display:flex;flex:1 1 320px;flex-direction:column;gap:6px;min-width:0;font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}\n.su-ui-search-box{position:relative;display:flex;align-items:center}\n.su-ui-search-glyph{position:absolute;left:13px;display:flex;color:var(--dsw-alias-label-secondary);pointer-events:none;transition:color .14s ease}\n.su-ui-search-box:focus-within .su-ui-search-glyph{color:var(--dsw-alias-state-business-primary)}\n.su-ui-search-input{width:100%;height:46px;padding:8px 14px 8px 40px;border-radius:14px;font-size:14px;background:var(--dsw-alias-bg-base)}\n.su-ui-search-main>.su-ui-btn-primary{min-height:46px;padding:0 24px;border-radius:14px;font-size:13.5px}\n.su-ui-search-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:10px}\n.su-ui-flags{display:flex;flex-wrap:wrap;gap:8px 18px}\n.su-ui-check{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:pointer}\n.su-ui-check input{width:15px;height:15px;margin:0;accent-color:var(--dsw-alias-state-business-primary)}\n.su-ui-scope-hint{margin:0;padding:7px 11px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 6%,transparent);font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary)}\n.su-ui-results{display:flex;flex-direction:column;gap:12px;min-width:0}\n.su-ui-summary{display:flex;flex-wrap:wrap;align-items:center;gap:5px 14px;padding:10px 13px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.2));border-radius:13px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}\n.su-ui-summary strong{color:var(--dsw-alias-label-primary);font-weight:650}\n.su-ui-result{display:flex;flex-direction:column;gap:10px;min-width:0;padding:15px 16px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:15px;background:var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base));box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-label-primary) 3%,transparent);transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease}\n.su-ui-result:hover{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 32%,var(--dsw-alias-border-l1,rgba(127,127,127,.22)));box-shadow:0 12px 26px -22px color-mix(in srgb,var(--dsw-alias-label-primary) 38%,transparent);transform:translateY(-1px)}\n.su-ui-result-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;width:100%;padding:2px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}\n.su-ui-result-leading{display:inline-flex;flex:none;align-items:center;justify-content:center;width:32px;height:32px;border-radius:10px;background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary)}\n.su-ui-result-head>.su-ui-result-count{margin-top:2px}\n.su-ui-result-head:hover .su-ui-result-title{color:var(--dsw-alias-state-business-primary)}\n.su-ui-result-title{font-size:13.5px;font-weight:650;letter-spacing:-.005em;overflow-wrap:anywhere;transition:color .14s ease}\n.su-ui-result-meta{display:flex;flex-wrap:wrap;gap:3px 10px;margin-top:3px;font-size:11.5px;color:var(--dsw-alias-label-secondary)}\n.su-ui-result-count{flex:none;padding:3px 9px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));border-radius:999px;font-size:11px;font-weight:500;white-space:nowrap;color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,var(--dsw-alias-label-primary) 3%,transparent)}\n.su-ui-matches{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none}\n.su-ui-match{display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px;padding:7px 9px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent)}\n.su-ui-badge{flex:none;padding:1px 6px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.24));border-radius:6px;font:10.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--dsw-alias-label-secondary);white-space:nowrap}\n.su-ui-snippet{flex:1 1 220px;min-width:0;font-size:12px;line-height:1.55;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere;white-space:pre-wrap}\n.su-ui-empty-card{align-items:center;justify-content:center;padding:30px 20px;text-align:center}\n.su-ui-empty-icon{display:inline-flex;align-items:center;justify-content:center;width:42px;height:42px;border-radius:13px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent);color:var(--dsw-alias-label-secondary)}\n.su-ui-filter-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:10px}\n.su-ui-session-list{display:flex;flex-direction:column;gap:2px;margin:0 -10px -6px}\n.su-ui-session{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px 14px;padding:11px 10px;border-radius:13px;transition:background .14s ease}\n.su-ui-session:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent)}\n.su-ui-session-avatar{display:inline-flex;flex:none;align-items:center;justify-content:center;width:36px;height:36px;border-radius:11px;background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary);transition:box-shadow .14s ease,background .14s ease,color .14s ease}\n.su-ui-session-avatar[data-running=\"true\"]{box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent)}\n.su-ui-session-avatar[data-archived=\"true\"]{background:color-mix(in srgb,var(--dsw-alias-label-primary) 6%,transparent);color:var(--dsw-alias-label-secondary)}\n.su-ui-session-main{display:flex;flex:1 1 260px;flex-direction:column;gap:3px;min-width:0}\n.su-ui-session-title-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px 8px;min-width:0}\n.su-ui-session-title{font-size:13.5px;font-weight:650;letter-spacing:-.005em;overflow-wrap:anywhere}\n.su-ui-session-rename{flex:1 1 100%}\n.su-ui-session-meta{display:flex;flex-wrap:wrap;gap:2px 8px;min-width:0;font-size:11.5px;color:var(--dsw-alias-label-secondary)}\n.su-ui-session-id{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}\n.su-ui-session-actions{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:3px;margin-left:auto;justify-content:flex-end}\n.su-ui-state{display:inline-flex;align-items:center;padding:1px 8px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.22));border-radius:999px;font-size:10.5px;font-weight:500;line-height:1.55;color:var(--dsw-alias-label-secondary);white-space:nowrap}\n.su-ui-state[data-tone=\"running\"]{color:var(--dsw-alias-state-business-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 38%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 7%,transparent)}\n.su-ui-state[data-tone=\"unread\"]{color:var(--dsw-alias-state-business-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 30%,transparent)}\n.su-ui-state[data-tone=\"failed\"]{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 38%,transparent)}\n.su-ui-pager{display:flex;justify-content:center;margin-top:10px}\n\n.su-ui-row-menu{position:relative;flex:none}\n.su-ui-kebab{color:var(--dsw-alias-label-secondary)}\n.su-ui-kebab:hover:not(:disabled){color:var(--dsw-alias-label-primary)}\n.su-ui-menu{position:absolute;right:0;top:calc(100% + 6px);z-index:60;display:flex;flex-direction:column;gap:2px;min-width:170px;padding:5px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.26));border-radius:13px;background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(18px));box-shadow:var(--dsw-elevation-panel,0 16px 38px -20px rgba(0,0,0,.45));animation:su-ui-menu-in .12s ease}\n.su-ui-menu-item{display:flex;align-items:center;width:100%;min-height:32px;padding:6px 10px;border:0;border-radius:9px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px;line-height:1.35;text-align:left;white-space:nowrap;cursor:pointer;transition:background .12s ease,color .12s ease}\n.su-ui-menu-item:hover:not(:disabled),.su-ui-menu-item:focus-visible{background:var(--dsw-alias-interactive-bg-hover)}\n.su-ui-menu-item:disabled{opacity:.42;cursor:default}\n.su-ui-menu-item[data-danger=\"true\"]{color:var(--dsw-alias-state-error-primary)}\n.su-ui-menu-item[data-danger=\"true\"]:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent)}\n.su-ui-drag-handle{display:inline-flex;flex:none;align-items:center;justify-content:center;width:20px;height:30px;margin-left:-6px;border-radius:7px;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));cursor:grab;user-select:none;transition:background .12s ease,color .12s ease,opacity .12s ease}\n.su-ui-drag-handle:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}\n.su-ui-drag-handle:active{cursor:grabbing}\n.su-ui-drag-handle[data-disabled=\"true\"]{opacity:.35;cursor:default;pointer-events:none}\n.su-ui-ws[data-su-dragging=\"true\"]{opacity:.52}\n.su-ui-ws[data-su-drop=\"before\"]{box-shadow:inset 0 2px 0 var(--dsw-alias-state-business-primary)}\n.su-ui-ws[data-su-drop=\"after\"]{box-shadow:inset 0 -2px 0 var(--dsw-alias-state-business-primary)}\n.su-ui-select{position:relative;min-width:0;width:100%}\n.su-ui-select-trigger{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;height:38px;padding:7px 10px 7px 12px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.28));border-radius:12px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:1.3;text-align:left;cursor:pointer;transition:border-color .14s ease,background .14s ease,box-shadow .14s ease}\n.su-ui-select-trigger:hover{border-color:color-mix(in srgb,var(--dsw-alias-label-primary) 24%,transparent);background:var(--dsw-alias-interactive-bg-hover)}\n.su-ui-select-trigger[data-open=\"true\"]{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent)}\n.su-ui-select-value{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.su-ui-select-chevron{display:inline-flex;flex:none;color:var(--dsw-alias-label-secondary);transition:transform .16s ease}\n.su-ui-select-trigger[data-open=\"true\"] .su-ui-select-chevron{transform:rotate(180deg)}\n.su-ui-select-menu{position:absolute;top:calc(100% + 6px);left:0;right:0;z-index:50;display:flex;flex-direction:column;gap:2px;max-height:260px;overflow:auto;padding:5px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.26));border-radius:14px;background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-1,var(--dsw-alias-bg-base)));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(18px));box-shadow:var(--dsw-elevation-panel,0 16px 38px -20px rgba(0,0,0,.45));animation:su-ui-menu-in .12s ease}\n@keyframes su-ui-menu-in{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}\n.su-ui-select-option{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-height:32px;padding:6px 9px 6px 11px;border:0;border-radius:9px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px;line-height:1.35;text-align:left;cursor:pointer;transition:background .12s ease,color .12s ease}\n.su-ui-select-option:hover,.su-ui-select-option[data-active=\"true\"]{background:var(--dsw-alias-interactive-bg-hover)}\n.su-ui-select-option[aria-selected=\"true\"]{background:var(--dsw-alias-state-business-tertiary,color-mix(in srgb,var(--dsw-alias-state-business-primary) 12%,transparent));color:var(--dsw-alias-state-business-primary);font-weight:600}\n.su-ui-select-option-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.su-ui-select-check{display:inline-flex;flex:none;color:var(--dsw-alias-state-business-primary)}\n@media (max-width:767px){\n.su-console-inner{padding:24px 18px 38px}\n.su-console-title{font-size:21px}\n.su-console-tabs{align-self:stretch;justify-content:space-between}\n.su-console-tab{flex:1;justify-content:center;padding-inline:10px}\n.su-ui-card{padding:16px;border-radius:16px}\n.su-ui-search-card{padding:18px}\n.su-ui-form-row,.su-ui-search-controls,.su-ui-filter-grid{grid-template-columns:1fr}\n.su-ui-ws-actions,.su-ui-session-actions{margin-left:0;justify-content:flex-start}\n.su-ui-ws-icon,.su-ui-session-avatar{width:32px;height:32px;border-radius:10px}\n}\n@media (pointer:coarse){\n.su-ui-input,.su-ui-search-input,.su-ui-select-trigger{font-size:16px}\n}\n@media (prefers-reduced-motion:reduce){\n.su-ui-loading::before{animation:none}\n.su-ui-btn,.su-ui-ws,.su-ui-session,.su-ui-result,.su-ui-input,.su-ui-select-trigger,.su-ui-select-chevron,.su-ui-menu,.su-ui-select-menu,.su-console-tab{transition:none!important;animation:none!important}\n.su-ui-btn:hover:not(:disabled),.su-ui-result:hover{transform:none!important}\n}\n"
 
 
     /** Sidebar glyph for the Session Utils panel: two list rows and a magnifier. */
@@ -3146,6 +3157,209 @@ window.__ModuleLoader__.load({
     function UiIconPlus() {
       return h('svg', { viewBox: '0 0 16 16', width: 17, height: 17, fill: 'none', 'aria-hidden': true },
         h('path', { d: 'M8 3.2v9.6M3.2 8h9.6', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }))
+    }
+
+    /** Grip glyph used by the workspace drag handle. */
+    function UiIconGrip() {
+      return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'currentColor', 'aria-hidden': true },
+        h('circle', { cx: 5.5, cy: 4, r: 1.15 }),
+        h('circle', { cx: 10.5, cy: 4, r: 1.15 }),
+        h('circle', { cx: 5.5, cy: 8, r: 1.15 }),
+        h('circle', { cx: 10.5, cy: 8, r: 1.15 }),
+        h('circle', { cx: 5.5, cy: 12, r: 1.15 }),
+        h('circle', { cx: 10.5, cy: 12, r: 1.15 }))
+    }
+
+    /** Horizontal ellipsis glyph for row action menus. */
+    function UiIconMore() {
+      return h('svg', { viewBox: '0 0 16 16', width: 16, height: 16, fill: 'currentColor', 'aria-hidden': true },
+        h('circle', { cx: 3.2, cy: 8, r: 1.25 }),
+        h('circle', { cx: 8, cy: 8, r: 1.25 }),
+        h('circle', { cx: 12.8, cy: 8, r: 1.25 }))
+    }
+
+    /** Down chevron for custom selects. */
+    function UiIconChevron() {
+      return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': true },
+        h('path', { d: 'm4.2 6.2 3.8 3.8 3.8-3.8', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }))
+    }
+
+    /** Check glyph for the selected dropdown option. */
+    function UiIconCheck() {
+      return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': true },
+        h('path', { d: 'm3.4 8.3 2.9 2.9 6.3-6.4', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' }))
+    }
+
+    /**
+     * Three-dot row action menu. The trigger is the only visible control on the
+     * row's right side; options open in a host-material popover.
+     * @param {object} props - label, items ({label, onSelect, danger?, disabled?}), busy.
+     * @returns {object | null} the menu, or null when no option is available.
+     */
+    function RowMenu(props) {
+      const items = (Array.isArray(props.items) ? props.items : []).filter((item) => item !== null && item !== undefined)
+      const [open, setOpen] = React.useState(false)
+      const rootRef = React.useRef(null)
+      React.useEffect(() => {
+        if (!open || typeof document === 'undefined') return undefined
+        const onPointerDown = (event) => {
+          if (rootRef.current !== null && rootRef.current.contains(event.target)) return
+          setOpen(false)
+        }
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') setOpen(false)
+        }
+        document.addEventListener('mousedown', onPointerDown)
+        document.addEventListener('keydown', onKeyDown)
+        return () => {
+          document.removeEventListener('mousedown', onPointerDown)
+          document.removeEventListener('keydown', onKeyDown)
+        }
+      }, [open])
+      if (items.length === 0) return null
+      return h('div', { className: 'su-ui-row-menu', ref: rootRef },
+        h('button', {
+          type: 'button',
+          className: 'su-ui-btn su-ui-btn-sm su-ui-icon-btn su-ui-kebab',
+          'aria-haspopup': 'menu',
+          'aria-expanded': open ? 'true' : 'false',
+          'aria-label': props.label,
+          title: props.label,
+          disabled: props.busy === true,
+          onClick: () => setOpen((value) => !value)
+        }, h(UiIconMore)),
+        open
+          ? h('div', {
+              className: 'su-ui-menu',
+              role: 'menu',
+              'aria-label': props.label,
+              'data-menu-material': '',
+              onClick: (event) => { if (event !== undefined && typeof event.stopPropagation === 'function') event.stopPropagation() }
+            }, items.map((item, index) => h('button', {
+              key: String(index),
+              type: 'button',
+              role: 'menuitem',
+              className: 'su-ui-menu-item',
+              'data-danger': item.danger === true ? 'true' : 'false',
+              disabled: props.busy === true || item.disabled === true,
+              onClick: () => {
+                setOpen(false)
+                item.onSelect()
+              }
+            }, item.label)))
+          : null)
+    }
+
+    /**
+     * Rounded custom select matching the host menu material. Native <select>
+     * popups are rectangular and OS-styled, so the panel renders its own listbox
+     * trigger and popover with keyboard and outside-click dismissal.
+     * @param {object} props - value, options ({value,label}), onChange, ariaLabel.
+     * @returns {object} the select control.
+     */
+    function UiSelect(props) {
+      const options = Array.isArray(props.options) ? props.options : []
+      const value = props.value
+      const selectedIndex = options.findIndex((option) => option.value === value)
+      const selected = selectedIndex >= 0 ? options[selectedIndex] : options[0]
+      const [open, setOpen] = React.useState(false)
+      const [activeIndex, setActiveIndex] = React.useState(-1)
+      const rootRef = React.useRef(null)
+      const close = () => {
+        setOpen(false)
+        setActiveIndex(-1)
+      }
+      React.useEffect(() => {
+        if (!open || typeof document === 'undefined') return undefined
+        const onPointerDown = (event) => {
+          if (rootRef.current !== null && rootRef.current.contains(event.target)) return
+          close()
+        }
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') close()
+        }
+        document.addEventListener('mousedown', onPointerDown)
+        document.addEventListener('keydown', onKeyDown)
+        return () => {
+          document.removeEventListener('mousedown', onPointerDown)
+          document.removeEventListener('keydown', onKeyDown)
+        }
+      }, [open])
+      const choose = (next) => {
+        close()
+        if (next !== value && typeof props.onChange === 'function') props.onChange(next)
+      }
+      const onTriggerKeyDown = (event) => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault()
+          setOpen(true)
+          setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0)
+        }
+      }
+      const onMenuKeyDown = (event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          close()
+          return
+        }
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault()
+          if (options.length === 0) return
+          const delta = event.key === 'ArrowDown' ? 1 : -1
+          setActiveIndex((previous) => {
+            const base = previous < 0 ? Math.max(0, selectedIndex) : previous
+            return (base + delta + options.length) % options.length
+          })
+          return
+        }
+        if (event.key === 'Enter' && activeIndex >= 0 && activeIndex < options.length) {
+          event.preventDefault()
+          choose(options[activeIndex].value)
+        }
+      }
+      return h('div', { className: 'su-ui-select', 'data-su-select': props['aria-label'] ?? '', ref: rootRef },
+        h('button', {
+          type: 'button',
+          className: 'su-ui-select-trigger',
+          'aria-haspopup': 'listbox',
+          'aria-expanded': open ? 'true' : 'false',
+          'aria-label': props['aria-label'],
+          'aria-describedby': props['aria-describedby'],
+          'data-open': open ? 'true' : 'false',
+          onClick: () => {
+            if (open) {
+              close()
+              return
+            }
+            setOpen(true)
+            setActiveIndex(selectedIndex)
+          },
+          onKeyDown: onTriggerKeyDown
+        },
+          h('span', { className: 'su-ui-select-value' }, selected === undefined ? '' : String(selected.label)),
+          h('span', { className: 'su-ui-select-chevron', 'aria-hidden': true }, h(UiIconChevron))),
+        open
+          ? h('div', {
+              className: 'su-ui-select-menu',
+              role: 'listbox',
+              'aria-label': props['aria-label'],
+              'data-menu-material': '',
+              onKeyDown: onMenuKeyDown
+            }, options.map((option, index) => h('button', {
+              key: String(option.value),
+              type: 'button',
+              role: 'option',
+              'aria-selected': option.value === value ? 'true' : 'false',
+              'data-value': String(option.value),
+              'data-active': index === activeIndex ? 'true' : 'false',
+              className: 'su-ui-select-option',
+              tabIndex: -1,
+              onMouseEnter: () => setActiveIndex(index),
+              onClick: () => choose(option.value)
+            },
+              h('span', { className: 'su-ui-select-option-label' }, String(option.label)),
+              option.value === value ? h('span', { className: 'su-ui-select-check', 'aria-hidden': true }, h(UiIconCheck)) : null)))
+          : null)
     }
 
     /** One registered workspace row with inline rename, reorder and delete confirmation. */
@@ -3251,7 +3465,47 @@ window.__ModuleLoader__.load({
         if (opened === false) props.onNotice('error', t('ui.workspaces.newSessionFailed'))
       }
 
-      return h('div', { className: 'su-ui-ws', 'data-su-workspace-row': id },
+      const canDrag = canReorder && typeof props.onHandleDragStart === 'function'
+      const dragLocked = busy || editing || confirming || props.moving === true
+      const menuItems = [
+        canStartSession ? { label: t('ui.workspaces.newSession'), disabled: busy, onSelect: startSession } : null,
+        canRename ? { label: t('ui.workspaces.rename'), disabled: busy, onSelect: beginRename } : null,
+        canReorder ? { label: t('ui.workspaces.up'), disabled: busy || index <= 0, onSelect: moveUp } : null,
+        canReorder ? { label: t('ui.workspaces.down'), disabled: busy || index >= items.length - 1, onSelect: moveDown } : null,
+        canDelete ? { label: t('ui.workspaces.delete'), disabled: busy, danger: true, onSelect: () => { setError(''); setEditing(false); setConfirming(true) } } : null
+      ].filter((item) => item !== null)
+
+      return h('div', {
+        className: 'su-ui-ws',
+        'data-su-workspace-row': id,
+        'data-su-drop': props.dropMarker === 'before' || props.dropMarker === 'after' ? props.dropMarker : undefined,
+        'data-su-dragging': props.dragging === true ? 'true' : undefined,
+        onDragOver: (event) => {
+          if (typeof props.onRowDragOver === 'function') props.onRowDragOver(id, event)
+        },
+        onDrop: (event) => {
+          if (typeof props.onRowDrop === 'function') props.onRowDrop(id, event)
+        }
+      },
+        canReorder
+          ? h('span', {
+              className: 'su-ui-drag-handle',
+              role: 'img',
+              'data-su-drag-handle': id,
+              'data-disabled': dragLocked || !canDrag ? 'true' : 'false',
+              draggable: canDrag && !dragLocked,
+              'aria-label': t('ui.row.drag'),
+              title: t('ui.row.drag'),
+              onDragStart: (event) => {
+                if (!canDrag || dragLocked) return
+                if (event !== undefined && typeof event.stopPropagation === 'function') event.stopPropagation()
+                props.onHandleDragStart(id, event)
+              },
+              onDragEnd: (event) => {
+                if (typeof props.onHandleDragEnd === 'function') props.onHandleDragEnd(id, event)
+              }
+            }, h(UiIconGrip))
+          : null,
         h('span', { className: 'su-ui-ws-icon', 'aria-hidden': true }, h(UiIconWorkspace)),
         h('div', { className: 'su-ui-ws-main' },
           editing
@@ -3282,11 +3536,7 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'su-ui-ws-meta' }, t('ui.workspaces.sessions', { count: props.sessionCount ?? 0 }))),
           h('code', { className: 'su-ui-path', title: path }, path)),
         !editing && !confirming ? h('div', { className: 'su-ui-ws-actions' },
-          canStartSession ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy, onClick: startSession }, t('ui.workspaces.newSession')) : null,
-          canReorder ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-icon-btn', disabled: busy || index <= 0, title: t('ui.workspaces.up'), 'aria-label': t('ui.workspaces.up'), onClick: moveUp }, '↑') : null,
-          canReorder ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-icon-btn', disabled: busy || index >= items.length - 1, title: t('ui.workspaces.down'), 'aria-label': t('ui.workspaces.down'), onClick: moveDown }, '↓') : null,
-          canRename ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy, onClick: beginRename }, t('ui.workspaces.rename')) : null,
-          canDelete ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-danger', disabled: busy, onClick: () => { setError(''); setEditing(false); setConfirming(true) } }, t('ui.workspaces.delete')) : null) : null,
+          h(RowMenu, { label: t('ui.row.more'), busy: busy || props.moving === true, items: menuItems })) : null,
         confirming ? h('div', { className: 'su-ui-confirm', role: 'group', 'aria-label': t('ui.workspaces.delete') },
           h('span', null, t('ui.workspaces.deleteConfirm')),
           h('div', { className: 'su-ui-confirm-actions' },
@@ -3307,7 +3557,72 @@ window.__ModuleLoader__.load({
       const [title, setTitle] = React.useState('')
       const [busy, setBusy] = React.useState(false)
       const [notice, setNotice] = React.useState(null)
+      const [drag, setDrag] = React.useState(null)
+      const [movingId, setMovingId] = React.useState('')
       const notify = (tone, text) => setNotice({ tone, text })
+      const handleDragStart = (id, event) => {
+        if (id === '' || movingId !== '') return
+        try {
+          if (event?.dataTransfer) {
+            event.dataTransfer.effectAllowed = 'move'
+            event.dataTransfer.setData('text/plain', id)
+          }
+        } catch {
+          // Synthetic events in tests may not implement dataTransfer fully.
+        }
+        setDrag({ sourceId: id, targetId: '', half: '' })
+      }
+      const handleDragEnd = () => setDrag(null)
+      const handleDragOver = (targetId, event) => {
+        if (drag === null || drag.sourceId === targetId || movingId !== '') return
+        if (event !== undefined && typeof event.preventDefault === 'function') event.preventDefault()
+        try {
+          if (event?.dataTransfer) event.dataTransfer.dropEffect = 'move'
+        } catch {
+          // Ignore read-only dataTransfer shims.
+        }
+        let half = 'before'
+        try {
+          const rect = event?.currentTarget?.getBoundingClientRect?.()
+          if (rect !== undefined && rect !== null && typeof event?.clientY === 'number') {
+            half = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+          }
+        } catch {
+          // Fall back to inserting before the hovered row.
+        }
+        if (drag.targetId !== targetId || drag.half !== half) setDrag({ ...drag, targetId, half })
+      }
+      const commitDragMove = async (sourceId, targetId, half) => {
+        if (sourceId === targetId || movingId !== '' || typeof actions.moveWorkspace !== 'function') return
+        const order = items.map(uiWorkspaceId)
+        const targetIndex = order.indexOf(targetId)
+        if (targetIndex < 0) return
+        const beforeId = half === 'after' ? order[targetIndex + 1] : targetId
+        if (beforeId === sourceId) return
+        const rest = order.filter((workspaceId) => workspaceId !== sourceId)
+        const insertAt = beforeId === undefined ? rest.length : rest.indexOf(beforeId)
+        if (insertAt < 0) return
+        const nextOrder = [...rest.slice(0, insertAt), sourceId, ...rest.slice(insertAt)]
+        if (nextOrder.join('\u0000') === order.join('\u0000')) return
+        setMovingId(sourceId)
+        setNotice(null)
+        try {
+          await actions.moveWorkspace(sourceId, beforeId)
+          notify('ok', t('ui.workspaces.moved'))
+        } catch (failure) {
+          notify('error', t('ui.workspaces.failed', { message: uiErrorMessage(failure) }))
+        } finally {
+          setMovingId('')
+        }
+      }
+      const handleDrop = (targetId, event) => {
+        if (drag === null) return
+        if (event !== undefined && typeof event.preventDefault === 'function') event.preventDefault()
+        const half = drag.targetId === targetId ? (drag.half === 'after' ? 'after' : 'before') : 'before'
+        const sourceId = drag.sourceId
+        setDrag(null)
+        void commitDragMove(sourceId, targetId, half)
+      }
       const create = async () => {
         if (busy) return
         const absolutePath = path.trim()
@@ -3374,8 +3689,26 @@ window.__ModuleLoader__.load({
                       const id = uiWorkspaceId(workspace)
                       const sessionIds = Array.isArray(workspace.sessionIds) ? workspace.sessionIds : []
                       const sessionCount = sessionIds.filter((sessionId) => !archived.has(String(sessionId))).length
+                      const dragging = drag !== null && drag.sourceId === id
+                      const dropMarker = drag !== null && drag.targetId === id ? drag.half : ''
                       return h('div', { key: id || String(index), role: 'listitem' },
-                        h(WorkspaceRow, { workspace, items, index, sessionCount, t, actions, useWorkspaceAccess: props.useWorkspaceAccess, onNotice: notify }))
+                        h(WorkspaceRow, {
+                          workspace,
+                          items,
+                          index,
+                          sessionCount,
+                          t,
+                          actions,
+                          useWorkspaceAccess: props.useWorkspaceAccess,
+                          onNotice: notify,
+                          dragMarker: dropMarker,
+                          dragging,
+                          moving: movingId === id,
+                          onHandleDragStart: handleDragStart,
+                          onHandleDragEnd: handleDragEnd,
+                          onRowDragOver: handleDragOver,
+                          onRowDrop: handleDrop
+                        }))
                     }))))
     }
 
@@ -3489,36 +3822,37 @@ window.__ModuleLoader__.load({
                 }))),
             h('button', { type: 'submit', className: 'su-ui-btn su-ui-btn-primary', disabled: searching || query.length === 0 }, searching ? t('ui.search.searching') : t('ui.search.submit'))),
           h('div', { className: 'su-ui-search-controls' },
-            h('label', { className: 'su-ui-field' },
+            h('div', { className: 'su-ui-field' },
               h('span', null, t('ui.search.scopeLabel')),
-              h('select', {
-                className: 'su-ui-input',
+              h(UiSelect, {
                 value: mode,
                 'aria-label': t('ui.search.scopeLabel'),
                 'aria-describedby': 'su-ui-search-scope-hint',
-                onChange: (event) => {
+                options: UI_SEARCH_SCOPES.map((scope) => ({ value: scope, label: t('ui.search.scope.' + scope) })),
+                onChange: (next) => {
                   cancelPending()
-                  setMode(event.target.value)
+                  setMode(next)
                 }
-              }, UI_SEARCH_SCOPES.map((scope) => h('option', { key: scope, value: scope }, t('ui.search.scope.' + scope))))),
-            h('label', { className: 'su-ui-field' },
+              })),
+            h('div', { className: 'su-ui-field' },
               h('span', null, t('ui.search.workspaceLabel')),
-              h('select', {
-                className: 'su-ui-input',
+              h(UiSelect, {
                 value: workspaceId,
                 'aria-label': t('ui.search.workspaceLabel'),
-                onChange: (event) => {
+                options: [
+                  { value: '', label: t('ui.search.allWorkspaces') },
+                  ...workspaces.map((workspace) => {
+                    const id = uiWorkspaceId(workspace)
+                    const workspaceTitle = String(workspace.title ?? '') || id
+                    const workspacePath = String(workspace.path ?? '')
+                    return { value: id, label: workspacePath === '' ? workspaceTitle : workspaceTitle + ' — ' + workspacePath }
+                  })
+                ],
+                onChange: (next) => {
                   cancelPending()
-                  setWorkspaceId(event.target.value)
+                  setWorkspaceId(next)
                 }
-              },
-                h('option', { value: '' }, t('ui.search.allWorkspaces')),
-                workspaces.map((workspace) => {
-                  const id = uiWorkspaceId(workspace)
-                  const workspaceTitle = String(workspace.title ?? '') || id
-                  const workspacePath = String(workspace.path ?? '')
-                  return h('option', { key: id, value: id }, workspacePath === '' ? workspaceTitle : workspaceTitle + ' — ' + workspacePath)
-                })))),
+              }))),
           h('p', { className: 'su-ui-scope-hint', id: 'su-ui-search-scope-hint' }, t('ui.search.scopeHint.' + mode)),
           h('div', { className: 'su-ui-flags' },
             h('label', { className: 'su-ui-check' },
@@ -3764,11 +4098,17 @@ window.__ModuleLoader__.load({
             h('span', null, String(props.workspaceTitle ?? '') || t('ui.sessions.ungrouped')),
             h('span', { className: 'su-ui-session-id', title: id }, id))),
         !editing && !stopPrompt ? h('div', { className: 'su-ui-session-actions' },
-          h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy || archived, onClick: open }, t('ui.sessions.open')),
-          !archived && canPin ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy, onClick: () => { void togglePin() } }, pinned ? t('ui.sessions.unpin') : t('ui.sessions.pin')) : null,
-          !archived && canMark && typeof actions.markSession === 'function' ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy, onClick: () => { void toggleRead() } }, unread ? t('ui.sessions.markRead') : t('ui.sessions.markUnread')) : null,
-          canRename && typeof actions.renameSession === 'function' ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy, onClick: beginRename }, t('ui.sessions.rename')) : null,
-          canArchive ? h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy, onClick: () => { void toggleArchive() } }, archived ? t('ui.sessions.unarchive') : t('ui.sessions.archive')) : null) : null,
+          h(RowMenu, {
+            label: t('ui.row.more'),
+            busy,
+            items: [
+              { label: t('ui.sessions.open'), disabled: archived, onSelect: open },
+              !archived && canPin ? { label: pinned ? t('ui.sessions.unpin') : t('ui.sessions.pin'), onSelect: () => { void togglePin() } } : null,
+              !archived && canMark && typeof actions.markSession === 'function' ? { label: unread ? t('ui.sessions.markRead') : t('ui.sessions.markUnread'), onSelect: () => { void toggleRead() } } : null,
+              canRename && typeof actions.renameSession === 'function' ? { label: t('ui.sessions.rename'), onSelect: beginRename } : null,
+              canArchive ? { label: archived ? t('ui.sessions.unarchive') : t('ui.sessions.archive'), onSelect: () => { void toggleArchive() } } : null
+            ].filter((item) => item !== null)
+          })) : null,
         stopPrompt ? h('div', { className: 'su-ui-session-confirm', role: 'group', 'aria-label': t('ui.sessions.archive') },
           h('span', null, t('ui.sessions.archiveActive')),
           h('div', { className: 'su-ui-confirm-actions' },
@@ -3870,25 +4210,26 @@ window.__ModuleLoader__.load({
                     setVisibleCount(UI_SESSION_PAGE)
                   }
                 }))),
-            h('label', { className: 'su-ui-field' },
+            h('div', { className: 'su-ui-field' },
               h('span', null, t('ui.search.workspaceLabel')),
-              h('select', {
-                className: 'su-ui-input',
+              h(UiSelect, {
                 value: workspaceFilter,
                 'aria-label': t('ui.search.workspaceLabel'),
-                onChange: (event) => {
-                  setWorkspaceFilter(event.target.value)
+                options: [
+                  { value: '', label: t('ui.search.allWorkspaces') },
+                  { value: '__ungrouped__', label: t('ui.sessions.ungrouped') },
+                  ...workspaceItems.map((workspace) => {
+                    const id = uiWorkspaceId(workspace)
+                    const workspaceTitle = String(workspace.title ?? '') || id
+                    const workspacePath = String(workspace.path ?? '')
+                    return { value: id, label: workspacePath === '' ? workspaceTitle : workspaceTitle + ' — ' + workspacePath }
+                  })
+                ],
+                onChange: (next) => {
+                  setWorkspaceFilter(next)
                   setVisibleCount(UI_SESSION_PAGE)
                 }
-              },
-                h('option', { value: '' }, t('ui.search.allWorkspaces')),
-                h('option', { value: '__ungrouped__' }, t('ui.sessions.ungrouped')),
-                workspaceItems.map((workspace) => {
-                  const id = uiWorkspaceId(workspace)
-                  const workspaceTitle = String(workspace.title ?? '') || id
-                  const workspacePath = String(workspace.path ?? '')
-                  return h('option', { key: id, value: id }, workspacePath === '' ? workspaceTitle : workspaceTitle + ' — ' + workspacePath)
-                })))),
+              }))),
           h('div', { className: 'su-ui-flags' },
             h('label', { className: 'su-ui-check' },
               h('input', {
@@ -4264,7 +4605,9 @@ window.__ModuleLoader__.load({
         formatExactTokens,
         UsageTotalPill,
         USAGE_ZH,
-        USAGE_EN
+        USAGE_EN,
+        UiSelect,
+        RowMenu
       }
     })
     Object.defineProperty(plugin, '__sessionUtilsToolviewTest', {

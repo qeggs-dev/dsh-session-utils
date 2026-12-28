@@ -9,7 +9,7 @@
  * - `session_create`  — a new Session with an explicit workspace/permission/preset/model/title, optionally started with a message;
  * - `session_set_info` — set metadata (title, model, reasoning effort, agent preset) on one existing Session;
  * - `session_model` — read or change any Session's provider, model, and reasoning effort;
- * - `session_compact` — ask an idle target Session to compact older context into a summary (only registered while the compaction service is mounted);
+ * - `session_compact` — ask an idle target Session to compact older context into a summary (archived group; disabled by default and only registered after the user enables it);
  * - `session_list`    — every non-archived Session, optionally only running ones;
  * - `session_subagent_list` — the subagent Sessions one Session spawned (address them as `parent/child`);
  * - `session_search`  — regex search across Session content (titles, context, thinking, tool calls, inputs, injections, or the whole log);
@@ -154,11 +154,14 @@ const WRITE_TOOLS = Object.freeze([
  * Tools that are not offered until the user explicitly enables them.
  *
  * Permanent deletion is irreversible, so both deletion tools default to off
- * in Settings (and stay disabled unless the user opts in).
+ * in Settings (and stay disabled unless the user opts in). `session_compact`
+ * is archived: it requires the optional host compaction seam and is kept off
+ * and unregistered by default.
  */
 const DEFAULT_DISABLED_TOOLS = Object.freeze([
   'session_remove',
-  'session_remove_archived'
+  'session_remove_archived',
+  'session_compact'
 ])
 
 /** Read-only tools; their approval prompt defaults to off. */
@@ -198,7 +201,7 @@ const TOOL_GROUP_DEFS = Object.freeze([
     'session_projections', 'session_command_list', 'session_total_usage'
   ]) },
   { id: 'session-manage', zh: '会话管理', en: 'Session management', tools: Object.freeze([
-    'session_create', 'session_set_info', 'session_model', 'session_compact', 'session_send',
+    'session_create', 'session_set_info', 'session_model', 'session_send',
     'session_wait', 'session_cancel_sleep', 'session_cancel_wait', 'session_cancel',
     'session_stop', 'session_jump_wait', 'session_acquiesce_and_continue', 'session_pin',
     'session_mark', 'session_reorder', 'session_ungroup', 'session_fork', 'session_move',
@@ -218,6 +221,7 @@ const TOOL_GROUP_DEFS = Object.freeze([
     'session_utils_docs', 'session_utils_tools'
   ]) },
   { id: 'approvals', zh: '审批', en: 'Approvals', tools: Object.freeze(['session_approval_pass']) },
+  { id: 'archive', zh: '归档', en: 'Archived', tools: Object.freeze(['session_compact']) },
   { id: 'danger', zh: '永久删除（高危）', en: 'Permanent removal (high risk)', tools: Object.freeze([
     'session_remove', 'session_remove_archived'
   ]) }
@@ -225,11 +229,6 @@ const TOOL_GROUP_DEFS = Object.freeze([
 
 /** Metadata for optional tools that are absent when their Host seam is missing. */
 const UNAVAILABLE_TOOL_FALLBACKS = Object.freeze({
-  session_compact: {
-    description: 'Ask an existing Session to compact older context into a durable summary. Optional compaction service is not mounted on this Host.',
-    parameters: { type: 'object', additionalProperties: false, required: ['session_id'], properties: { session_id: { type: 'string' }, workspace_id: { type: 'string' } } },
-    reason: 'Optional service "compaction" is not mounted on this Host.'
-  },
   session_cancel_sleep: {
     description: 'End a target Session\'s running sleep without aborting its turn. Optional sleepControl service is not mounted on this Host.',
     parameters: { type: 'object', additionalProperties: false, required: ['session_id'], properties: { session_id: { type: 'string' }, reason: { type: 'string' } } },
@@ -783,8 +782,14 @@ export function apply(ctx, config = {}) {
     }
     const entry = providerRegistry.get(LOCAL_NAMESPACE)
     if (entry !== undefined) {
+      const toolForOperation = {
+        compact: 'session_compact',
+        remove: 'session_remove',
+        cancelSleep: 'session_cancel_sleep',
+        cancelWait: 'session_cancel_wait'
+      }
       const capabilities = PROVIDER_OPERATIONS.filter((operation) => typeof localProvider[operation] === 'function' &&
-        !(operation === 'remove' && disabledTools.has('session_remove')))
+        !(toolForOperation[operation] !== undefined && disabledTools.has(toolForOperation[operation])))
       entry.capabilities.splice(0, entry.capabilities.length, ...capabilities)
     }
   }
@@ -883,7 +888,9 @@ export function apply(ctx, config = {}) {
     }
     // Keep the built-in local provider's advertised capabilities in step with
     // the only provider operation that maps to a default-off high-risk tool.
-    if (name === 'session_remove') syncLocalProviderCapabilities()
+    if (['session_remove', 'session_compact', 'session_cancel_sleep', 'session_cancel_wait'].includes(name)) {
+      syncLocalProviderCapabilities()
+    }
     return true
   }
 
@@ -5390,24 +5397,17 @@ export function apply(ctx, config = {}) {
 
   // ── session_compact ──────────────────────────────────────────────────────
 
-  // Compaction is an optional DSH capability seam: keep the tool absent when
-  // no compaction engine is mounted, just like the optional sleep/wait tools.
-  // Some Host load orders mount the service after this plugin applies, and a
-  // nested `ctx.inject` child fiber has been observed not to activate in that
-  // case; combine an immediate availability probe with both late signals
-  // (dependency injection and Cordis's `internal/service`) and register once.
-  let compactToolRegistered = false
-  const registerCompactTool = () => {
-    if (compactToolRegistered || ctx.get('compaction') === undefined) return
-    compactToolRegistered = true
-    registerTool(ctx.tools, {
+  // Archived tool: always defined so Settings shows it under 归档, but kept
+  // off and unregistered by default (DEFAULT_DISABLED_TOOLS). Enabling it
+  // requires the host's optional compaction service at execution time.
+  registerTool(ctx.tools, {
       name: 'session_compact',
       description:
         'Ask an existing Session to compact older context into a durable summary. Requires an explicit session_id. ' +
         'The target must be idle with no waking queued work; a running non-self target is first waited for (within waitTimeoutMs), while the calling Session cannot be compacted during its own active turn. ' +
         'Uses DSH\'s manual compaction engine (the same operation as /compact): it summarizes and replaces a useful older history range and appends compaction events to that target Session only. ' +
         'Returns compacted=false when there is no useful range; busy, cancelled, changed-history, summary, commit, and persistence failures are reported as readable errors. ' +
-        'This consumes a model summarization call. Confined callers need one approval per compaction. The default workspace boundary applies (pass workspace_id or enable allowCrossWorkspace to target another workspace).',
+        'This consumes a model summarization call. Confined callers need one approval per compaction. The default workspace boundary applies (pass workspace_id or enable allowCrossWorkspace to target another workspace). ' + 'Archived and disabled by default in Session Utils settings; the Host must mount the optional compaction service, otherwise execution reports a readable error.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -5507,17 +5507,7 @@ export function apply(ctx, config = {}) {
         }
         return { ...summary, waitedMs }
       }
-    })
-    syncLocalProviderCapabilities()
-  }
-  if (ctx.get('compaction') !== undefined) {
-    registerCompactTool()
-  } else {
-    ctx.on('internal/service', (serviceName) => {
-      if (serviceName === 'compaction') registerCompactTool()
-    })
-    ctx.inject(['compaction'], () => { registerCompactTool() })
-  }
+  })
 
   // ── session_send ────────────────────────────────────────────────────────
 
@@ -7871,14 +7861,14 @@ export function apply(ctx, config = {}) {
     description:
       'List this Session Utils plugin\'s tools, including tools that are currently unregistered (inactive because they are disabled in settings, or unavailable because an optional Host service is missing). ' +
       'Each entry shows its group, active/registered state, enabled setting, status (active / inactive / unavailable), whether approval is required (false = 无需审批), read/write class, defaultEnabled, timeout, description and an optional reason for being inactive. ' +
-      'Read-only, no approval. Optional filters: group (session-read, session-manage, workspace, board, docs, approvals, danger), status, include_schemas=true to include parameters and outputSchema.',
+      'Read-only, no approval. Optional filters: group (session-read, session-manage, workspace, board, docs, approvals, archive, danger), status, include_schemas=true to include parameters and outputSchema.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         group: {
           type: 'string',
-          description: 'Only return tools of this group: session-read, session-manage, workspace, board, docs, approvals, danger.'
+          description: 'Only return tools of this group: session-read, session-manage, workspace, board, docs, approvals, archive, danger.'
         },
         status: {
           type: 'string',
@@ -8517,11 +8507,7 @@ export function apply(ctx, config = {}) {
   }
   syncLocalProviderCapabilities()
   providerRegistry.register(LOCAL_NAMESPACE, localProvider, { title: 'This machine' })
-  if (disabledTools.has('session_remove')) {
-    const localEntry = providerRegistry.get(LOCAL_NAMESPACE)
-    const index = localEntry === undefined ? -1 : localEntry.capabilities.indexOf('remove')
-    if (index >= 0) localEntry.capabilities.splice(index, 1)
-  }
+  syncLocalProviderCapabilities()
 
   /**
    * Resolve the exact Host Agent that owns one Session for the optional

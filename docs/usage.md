@@ -40,7 +40,7 @@
 ## 专属管理面板
 
 侧栏的 **会话工具** 是全局面板（不是设置页），刷新页面后出现，内含 **工作区 / 会话 / 搜索会话** 三个页签。
-工作区页支持添加、行内重命名、上下移动、确认删除与「新建会话」；会话页支持按标题/ID 与工作区筛选、包含归档/子代理、分页，以及打开、置顶/取消置顶、标为已读/未读、重命名、归档/取消归档（活跃会话会先询问是否停止并归档）；搜索页提供专用搜索框、8 种可选搜索范围、工作区范围与三个过滤开关，结果分组展示并可点击打开。
+工作区页支持添加、行内重命名、确认删除与「新建会话」，每行左侧拖拽手柄可拖动排序，右侧三点菜单展开新建会话/重命名/上移/下移/删除；会话页支持按标题/ID 与工作区筛选、包含归档/子代理、分页，行右侧三点菜单提供打开、置顶/取消置顶、标为已读/未读、重命名、归档/取消归档（活跃会话会先询问是否停止并归档）；搜索页提供专用搜索框、8 种可选搜索范围、工作区范围与三个过滤开关，结果分组展示并可点击打开。面板中的下拉选择器为自绘圆角主题化组件，不使用原生直角 select。
 工作区和会话写操作全部走 DSH 官方 Workspace Controller 及其权限 Hook，搜索通过页面令牌接口复用 `session_search` 的只读核心。完整行为、权限门控与 Host `POST /session-utils/api/search` 契约见 [panel.md](panel.md)。
 
 ## workspace_id（显式工作区）
@@ -160,7 +160,7 @@ ToolView：折叠行只显示本次调用的 `description`（例如「调整模�
 
 ## session_compact
 
-让给定会话执行 DSH 的手动上下文压缩（与 `/compact` 使用同一个 `ctx.compaction.compactNow(agent, signal)` 引擎），用持久摘要替换较早历史。该工具只在 Host 挂载可选 `compaction` 服务时注册，未挂载时工具不存在（不会抛运行中错误）。
+让给定会话执行 DSH 的手动上下文压缩（与 `/compact` 使用同一个 `ctx.compaction.compactNow(agent, signal)` 引擎），用持久摘要替换较早历史。该工具已归档到设置页「归档」分组，**默认关闭、不注册给模型**；在设置页显式启用后才注册（归档定义始终存在，便于设置页显示与切换）。执行时要求 Host 挂载可选 `compaction` 服务；服务未挂载时返回可读的“compaction service is not mounted”错误，不假装成功。
 
 参数：`session_id`（必填；显式目标，含普通 id、可读名/路径、`local:self`、子代理与命名空间引用）、`workspace_id`（可选，单次跨工作区授权）、`description`。写操作，需要审批（只对空闲目标真正调用压缩引擎）。
 
@@ -307,10 +307,10 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 `initialPrompt` 是初始提示词，`skills` 是路由索引（不含正文），`purpose` 由统一包装器附带；该工具也通过
 `sessionUtils.execute` 可用。即使 skill 服务未加载，docs 工具仍可返回静态提示词与索引。
 
-**`session_utils_tools`（工具目录，只读、无需审批）**：通过设置页同一套工具状态返回完整插件目录，包含未注册工具。可选参数：`group`（`session-read` / `session-manage` / `workspace` / `board` / `docs` / `approvals` / `danger`）、`status`（`active` / `inactive` / `unavailable`）、`include_schemas: true`（附带 `parameters` 与 `outputSchema`，默认不附加以控制返回体积）。返回 `{ ok, version, total, counts: { total, active, inactive, unavailable, enabled, disabled, approvalRequired, noApproval }, tools }`；每个工具含 `name`、`group`/`groupZh`/`groupEn`、`active`、`registered`、`enabled`、`available`、`status`、`approval`（`false` 即无需审批）、`write`、`readOnly`、`defaultEnabled`、`timeoutMs`、`description`，未激活时带 `reason`。
+**`session_utils_tools`（工具目录，只读、无需审批）**：通过设置页同一套工具状态返回完整插件目录，包含未注册工具。可选参数：`group`（`session-read` / `session-manage` / `workspace` / `board` / `docs` / `approvals` / `archive` / `danger`）、`status`（`active` / `inactive` / `unavailable`）、`include_schemas: true`（附带 `parameters` 与 `outputSchema`，默认不附加以控制返回体积）。返回 `{ ok, version, total, counts: { total, active, inactive, unavailable, enabled, disabled, approvalRequired, noApproval }, tools }`；每个工具含 `name`、`group`/`groupZh`/`groupEn`、`active`、`registered`、`enabled`、`available`、`status`、`approval`（`false` 即无需审批）、`write`、`readOnly`、`defaultEnabled`、`timeoutMs`、`description`，未激活时带 `reason`。
 
-- `active` / `registered`：当前确实注册给模型；`enabled`：设置页「启用」开关状态；`status`: `active`（已注册）、`inactive`（被设置关闭，如默认关闭的高危永久删除工具）、`unavailable`（可选 Host 服务/接口缺失，如无 `compaction` 时的 `session_compact`、无 `deleteSession` 时的 `session_remove*`）。
-- `docs` 组包含 `session_utils_docs` 与 `session_utils_tools`；`session_utils_tools` 自身在列表中为 `active: true`、`approval: false`（无需审批）。
+- `active` / `registered`：当前确实注册给模型；`enabled`：设置页「启用」开关状态；`status`: `active`（已注册）、`inactive`（被设置关闭，如默认关闭的高危永久删除工具与归档的 `session_compact`）、`unavailable`（可选 Host 服务/接口缺失，如无 `deleteSession` 时的 `session_remove*`、无 `sleepControl`/`waitControl` 时的 `session_cancel_*`）。
+- `docs` 组包含 `session_utils_docs` 与 `session_utils_tools`；`archive` 组包含 `session_compact`；`session_utils_tools` 自身在列表中为 `active: true`、`approval: false`（无需审批）。
 
 ## session_search
 

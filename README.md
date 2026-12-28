@@ -9,7 +9,7 @@
 <p>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2f5fc4?style=flat-square"></a>
   <a href="https://github.com/qeggs-dev/dsh-session-utils"><img alt="DSH plugin" src="https://img.shields.io/badge/DSH-plugin-2f5fc4?style=flat-square"></a>
-  <img alt="Version" src="https://img.shields.io/badge/version-0.27.2-informational?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.28.0-informational?style=flat-square">
   <img alt="Tools" src="https://img.shields.io/badge/tools-60-2f5fc4?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/qeggs-dev/dsh-session-utils?style=flat-square">
   <img alt="Issues" src="https://img.shields.io/github/issues/qeggs-dev/dsh-session-utils?style=flat-square">
@@ -29,7 +29,7 @@
 - **工作区环境**：`workspace_resolve`（目录/会话解析，返回共享目录的全部工作区）、`workspace_info`（环境资源、会话记账与计数）、`workspace_check_resources`（目录可用性）、`workspace_update_environment`（替换默认环境目录，只影响后续回合）、`workspace_initialize_default`（首次使用默认工作区）
 - **DSH 0.4 工作区环境适配**：同时支持 0.4 的 `defaultEnvironmentId` + `workspaceRegistry.environments.mainDirectory()` 与旧 0.3 的 `Workspace.path` / `Workspace.status()`；`workspace_list.path` 表示默认环境主目录、`pathOk` 实时检查目录，工作区匹配与会话归属优先按 `sessionIds` 记账，多个工作区可同名或共享主目录；`workspace_rename` 不再人为限制同名
 - **模型设置**：`session_model` 读取或修改任意会话的模型设置（`provider` / `model` / `reasoning_effort`；不传任何设置项即获取，`reasoning_effort: null` 清除显式等级覆盖）；按当前 provider 目录校验路由、按目标模型枚举校验推理等级，只写目标会话的持久模型选择，不改全局默认；用于替代 `session_reasoning_effort`。ToolView 折叠行显示调用时填写的 `description`（操作目的），修改值只在展开的原始输出中查看
-- **上下文压缩**：`session_compact` 让给定空闲会话调用 DSH 手动压缩（同 `/compact`），把较早历史总结并替换为持久摘要；仅当 Host 挂载 `compaction` 服务时注册。返回是否实际压缩、事件序号与 shadowed 数量/token 数；忙碌、取消、历史变化、摘要/提交/持久化错误分别报告
+- **上下文压缩（已归档）**：`session_compact` 让给定空闲会话调用 DSH 手动压缩（同 `/compact`），把较早历史总结并替换为持久摘要。它已归入设置的「归档」分组，**默认关闭、不注册给模型**，需要在设置页显式启用后才会注册；执行时仍要求 Host 挂载可选 `compaction` 服务，未挂载会返回可读错误。返回是否实际压缩、事件序号与 shadowed 数量/token 数；忙碌、取消、历史变化、摘要/提交/持久化错误分别报告
 - **协作**：`session_send`、`session_wait`、`session_stop`、`session_cancel`、`session_cancel_sleep`、`session_cancel_wait`、`session_approval_pass`、`session_access`（修改目标会话权限）
 - **检索与子代理**：`session_search`（8 种搜索范围）、`session_subagent_list`
 - **备份与迁移**：`session_export`（打包成 zip）、`session_import`（从 zip 还原成新会话）
@@ -43,8 +43,8 @@
 - **输入框 Token 总用量（合并自 `@local/dsh-usage-total`）**：在输入框下方的 Token 用量旁显示本会话 + 全部子代理（含嵌套）的「总计」读数；仅在 设置 → 通用设置 → 性能与用量 为 **详细** 时出现，简洁模式隐藏。点击展开主会话 / 子代理（个数、运行中个数）/ 合计三行：主会话与已知子代理先读客户端 `tokenUsage` 投影与 `subagentCatalog`，发现子代理后再用页面令牌调用只读 `GET /session-utils/api/usage?session_id=...` 从 Host 读取完整后代树，补齐客户端列表中缺失的旧/冷子代理（不再把实际有用的子代理误报为 0 或「尚无用量记录」）。仅在加载、目录变化或重新打开面板时请求，**没有轮询或额外模型调用**；接口失败时保留客户端聚合回退。旧 `dsh-usage-total` 插件不再需要启用（entry id 为 `session-utils-usage-total`，避免重复读数）。
 - **ToolView**：60 个工具视图全部注册自定义会话行视图（Host 实际注册数随可选服务/接口略有增减，完整清单见设置页）：官方图标 + 中英双语标题，折叠行只显示本次调用的 `description`（操作目的），不回显参数值、消息正文或结果字段；展开后是格式化输入/输出卡片，失败时保留目的摘要并标成错误色、原始错误输出在展开区可见，复用宿主 `DisclosureRow` 与主题 token，并覆盖内置 `session_search` 行
 - **事件驱动工具栏**：暂停开关、等待/转后台按钮通过每会话共享的 SSE 事件流接收 Host 推送（暂停闸门、等待中心、工具外壳只在状态变化时通知）；首帧快照、事件去重、25 秒心跳与断线退避重连，替代原先两个 1.2 秒轮询
-- **专属管理面板**：侧栏「会话工具」进入三页签管理面板——**工作区**（列表/添加/行内重命名/上下移动/确认删除/新建会话）、**会话**（实时列表，按标题或 ID、工作区、归档/子代理筛选，打开/置顶/已读未读/重命名/归档/取消归档，活跃会话先确认停止再归档）、**搜索会话**（专用搜索框，自选 8 种搜索范围与工作区范围，区分大小写/归档/子代理开关，分组结果点击打开）。工作区与会话操作走 DSH 官方授权 Controller，搜索复用 `session_search` 的只读核心与页面令牌接口，详见 [docs/panel.md](docs/panel.md)
-- **设置页**：设置 → 会话工具，横向四个标签页（常规 / 权限 / 提供方 / 关于）；工具列表按用途分组（会话查询 / 会话管理 / 工作区 / 工作区任务板 / 文档 / 审批 / 永久删除（高危）），每组标题行提供批量「启用」与批量「审批」开关，可折叠或全部展开/收起
+- **专属管理面板**：侧栏「会话工具」进入三页签管理面板——**工作区**（列表/添加/行内重命名/确认删除/新建会话；每行左侧有拖拽手柄可拖动排序，右侧三点菜单展开新建会话/重命名/上移/下移/删除）、**会话**（实时列表，按标题或 ID、工作区、归档/子代理筛选，行右侧三点菜单提供打开/置顶/已读未读/重命名/归档/取消归档，活跃会话先确认停止再归档）、**搜索会话**（专用搜索框，自选 8 种搜索范围与工作区范围，区分大小写/归档/子代理开关，分组结果点击打开）。工作区筛选与搜索范围/工作区使用圆角主题化自定义下拉，不再使用原生直角 select。工作区与会话操作走 DSH 官方授权 Controller，搜索复用 `session_search` 的只读核心与页面令牌接口，详见 [docs/panel.md](docs/panel.md)
+- **设置页**：设置 → 会话工具，横向四个标签页（常规 / 权限 / 提供方 / 关于）；工具列表按用途分组（会话查询 / 会话管理 / 工作区 / 工作区任务板 / 文档 / 审批 / 归档 / 永久删除（高危）），每组标题行提供批量「启用」与批量「审批」开关，可折叠或全部展开/收起。归档组默认包含 `session_compact`（默认关闭不注册）
 - 写操作在非完全权限下逐次审批（默认开启）；**每个工具都能在设置页单独启用/停用并开关审批**（读工具默认无需审批，写工具默认需审批，具体开关由用户自行调整）；结果统一为 JSON，错误统一为英文短句
 
 ## 快速开始

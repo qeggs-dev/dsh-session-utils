@@ -174,6 +174,62 @@ function button(tree, label) {
   return match
 }
 
+/** Open the first (or nth) row kebab menu and rerender the mounted component. */
+function openRowMenu(instance, index = 0) {
+  const triggers = all(instance.tree, (node) => node.type === 'button' && node.props?.['aria-haspopup'] === 'menu')
+  const trigger = triggers[index]
+  assert.ok(trigger, 'expected a row kebab menu trigger at index ' + index)
+  trigger.props.onClick()
+  return instance.rerender()
+}
+
+/** Click one option in the currently open row menu and rerender. */
+function chooseRowMenu(instance, label, index = 0) {
+  const tree = openRowMenu(instance, index)
+  const item = all(tree, (node) => node.props?.role === 'menuitem' && textOf(node).trim() === label)[0]
+  assert.ok(item, 'expected row menu option ' + label)
+  item.props.onClick()
+  return instance.rerender()
+}
+
+/** All option labels of the currently open row menu. */
+function rowMenuLabels(tree) {
+  return all(tree, (node) => node.props?.role === 'menuitem').map((node) => textOf(node).trim())
+}
+
+/** Find the row menu option with the given label. */
+function menuItem(tree, label) {
+  const item = all(tree, (node) => node.props?.role === 'menuitem' && textOf(node).trim() === label)[0]
+  assert.ok(item, 'expected row menu option ' + label)
+  return item
+}
+
+/** RowMenu component node passed by a row component (not yet rendered). */
+function menuFor(tree, ui, index = 0) {
+  return all(tree, (node) => node.type === ui.RowMenu)[index]
+}
+
+/** Visible option labels of a RowMenu node. */
+function menuLabels(menu) {
+  assert.ok(menu, 'expected a RowMenu node')
+  return menu.props.items.map((item) => item.label)
+}
+
+/** Select one option on a RowMenu node, as its button click would. */
+function chooseMenuOption(instance, ui, label, index = 0) {
+  const menu = menuFor(instance.tree, ui, index)
+  assert.ok(menu, 'expected a RowMenu node')
+  const item = menu.props.items.find((entry) => entry.label === label)
+  assert.ok(item, 'expected menu option ' + label)
+  item.onSelect()
+  return instance.rerender()
+}
+
+/** Find the custom UiSelect node by its aria label. */
+function uiSelect(tree, ui, label) {
+  return all(tree, (node) => node.type === ui.UiSelect && node.props?.['aria-label'] === label)[0]
+}
+
 function byClass(tree, className) {
   return all(tree, (node) => typeof node.props?.className === 'string'
     && node.props.className.split(/\s+/).includes(className))
@@ -532,10 +588,11 @@ test('WorkspacesView renders loading, empty, error and permission states', async
   instance.unmount()
 })
 
-test('WorkspaceRow renames, reorders and deletes through the controller actions', async () => {
+test('WorkspaceRow renames, reorders and deletes through the kebab menu and wires drag events', async () => {
   const { ui, reactRuntime } = await loadClient()
   const calls = []
   const notices = []
+  const dragCalls = []
   const items = [
     { workspaceId: 'ws-a', title: 'Alpha', path: '/a' },
     { workspaceId: 'ws-b', title: 'Beta', path: '/b' },
@@ -553,20 +610,49 @@ test('WorkspaceRow renames, reorders and deletes through the controller actions'
     index: 1,
     sessionCount: 4,
     actions,
+    dragMarker: '',
+    dragging: false,
+    moving: false,
     useWorkspaceAccess: () => true,
-    onNotice: (tone, text) => notices.push({ tone, text })
+    onNotice: (tone, text) => notices.push({ tone, text }),
+    onHandleDragStart: (id, event) => dragCalls.push(['start', id, event]),
+    onHandleDragEnd: (id, event) => dragCalls.push(['end', id, event]),
+    onRowDragOver: (id, event) => dragCalls.push(['over', id, event]),
+    onRowDrop: (id, event) => dragCalls.push(['drop', id, event])
   }
   const instance = mount(ui.WorkspaceRow, props, reactRuntime)
   let tree = instance.rerender()
   assert.match(textOf(tree), /Beta/)
   assert.match(textOf(tree), /4 个会话/)
-  assert.equal(button(tree, '上移').props.disabled, false)
-  assert.equal(button(tree, '下移').props.disabled, false)
-  button(tree, '上移').props.onClick()
+  const handle = all(tree, (node) => node.props?.['data-su-drag-handle'] === 'ws-b')[0]
+  assert.ok(handle, 'workspace row has a drag handle on the left')
+  assert.equal(handle.props.draggable, true)
+  assert.equal(handle.props['aria-label'], '拖动以调整顺序')
+  const startedEvent = { stopPropagation() {}, dataTransfer: {} }
+  handle.props.onDragStart(startedEvent)
+  assert.deepEqual(plain(dragCalls[0].slice(0, 2)), ['start', 'ws-b'])
+  assert.equal(dragCalls[0][2], startedEvent)
+  const rowNode = all(tree, (node) => node.props?.['data-su-workspace-row'] === 'ws-b')[0]
+  const overEvent = { clientY: 1 }
+  rowNode.props.onDragOver(overEvent)
+  rowNode.props.onDrop(overEvent)
+  assert.deepEqual(plain(dragCalls.slice(1).map((entry) => entry.slice(0, 2))), [['over', 'ws-b'], ['drop', 'ws-b']])
+  handle.props.onDragEnd({})
+  assert.deepEqual(plain(dragCalls.at(-1).slice(0, 2)), ['end', 'ws-b'])
+
+  let menu = menuFor(tree, ui)
+  assert.ok(menu, 'the row renders one kebab menu')
+  assert.equal(menu.props.label, '更多操作')
+  assert.deepEqual(plain(menuLabels(menu)), ['新建会话', '重命名', '上移', '下移', '删除'])
+  assert.equal(menu.props.items.find((item) => item.label === '上移').disabled, false)
+  assert.equal(menu.props.items.find((item) => item.label === '下移').disabled, false)
+  assert.equal(menu.props.items.find((item) => item.label === '新建会话').label, '新建会话')
+  tree = chooseMenuOption(instance, ui, '上移')
   await flush()
   tree = instance.rerender()
   assert.deepEqual(plain(calls[0]), ['move', 'ws-b', 'ws-a'])
-  button(tree, '下移').props.onClick()
+
+  tree = chooseMenuOption(instance, ui, '下移')
   await flush()
   tree = instance.rerender()
   assert.equal(calls[1][0], 'move')
@@ -574,8 +660,7 @@ test('WorkspaceRow renames, reorders and deletes through the controller actions'
   assert.equal(calls[1][2], undefined, 'moving down from the middle anchors after the next row (to the end)')
 
   // Rename inline input and save.
-  button(tree, '重命名').props.onClick()
-  tree = instance.rerender()
+  tree = chooseMenuOption(instance, ui, '重命名')
   let input = all(tree, (node) => node.type === 'input')[0]
   assert.equal(input.props.value, 'Beta')
   input.props.onChange({ target: { value: '  Beta Two  ' } })
@@ -588,8 +673,7 @@ test('WorkspaceRow renames, reorders and deletes through the controller actions'
   assert.equal(all(tree, (node) => node.type === 'input').length, 0, 'editor closes after save')
 
   // Empty rename stays inline with an alert and performs no command.
-  button(tree, '重命名').props.onClick()
-  tree = instance.rerender()
+  tree = chooseMenuOption(instance, ui, '重命名')
   input = all(tree, (node) => node.type === 'input')[0]
   input.props.onChange({ target: { value: '   ' } })
   tree = instance.rerender()
@@ -600,7 +684,7 @@ test('WorkspaceRow renames, reorders and deletes through the controller actions'
   assert.equal(calls.length, 3)
   instance.unmount()
 
-  // Separate mount for delete confirmation, boundary buttons and denied actions.
+  // Separate mount for delete confirmation, boundary options and denied actions.
   const deleteCalls = []
   const rowInstance = mount(ui.WorkspaceRow, {
     ...props,
@@ -610,15 +694,14 @@ test('WorkspaceRow renames, reorders and deletes through the controller actions'
     onNotice: (tone, text) => notices.push({ tone, text })
   }, reactRuntime)
   let rowTree = rowInstance.rerender()
-  assert.equal(button(rowTree, '上移').props.disabled, true, 'first row cannot move up')
-  button(rowTree, '删除').props.onClick()
-  rowTree = rowInstance.rerender()
+  const firstMenu = menuFor(rowTree, ui)
+  assert.equal(firstMenu.props.items.find((item) => item.label === '上移').disabled, true, 'first row cannot move up')
+  rowTree = chooseMenuOption(rowInstance, ui, '删除')
   assert.match(textOf(rowTree), /目录和会话日志都会保留/)
   button(rowTree, '取消').props.onClick()
   rowTree = rowInstance.rerender()
   assert.equal(all(rowTree, (node) => node.className?.includes?.('su-ui-confirm')).length, 0)
-  button(rowTree, '删除').props.onClick()
-  rowTree = rowInstance.rerender()
+  rowTree = chooseMenuOption(rowInstance, ui, '删除')
   button(rowTree, '移除工作区').props.onClick()
   await flush()
   rowTree = rowInstance.rerender()
@@ -631,7 +714,8 @@ test('WorkspaceRow renames, reorders and deletes through the controller actions'
     useWorkspaceAccess: () => false
   }, reactRuntime)
   const readOnlyTree = readOnly.tree
-  assert.equal(all(readOnlyTree, (node) => node.type === 'button').filter((node) => ['上移', '下移', '重命名', '删除'].includes(textOf(node).trim()) || ['上移', '下移'].includes(node.props?.['aria-label'])).length, 0)
+  assert.deepEqual(plain(menuLabels(menuFor(readOnlyTree, ui))), [], 'no options when no action is allowed')
+  assert.equal(all(readOnlyTree, (node) => node.props?.['data-su-drag-handle'] !== undefined).length, 0, 'no drag handle without reorder access')
   readOnly.unmount()
   rowInstance.unmount()
 })
@@ -652,30 +736,230 @@ test('WorkspaceRow starts a new session from the workspace and gates it with ses
     useWorkspaceAccess: (_id, action) => action === 'session/create',
     onNotice: (tone, text) => notices.push({ tone, text })
   }, reactRuntime)
-  button(instance.tree, '新建会话').props.onClick()
+  let tree = chooseMenuOption(instance, ui, '新建会话')
   assert.deepEqual(started, ['ws-a'])
   assert.equal(notices.length, 0)
-  instance.rerender({
+  tree = instance.rerender({
     t: undefined, workspace, items: [workspace], index: 0, sessionCount: 0, actions,
     useWorkspaceAccess: () => true,
     onNotice: (tone, text) => notices.push({ tone, text })
   })
   // Missing bridge reports failure instead of throwing.
-  instance.rerender({
+  tree = instance.rerender({
     t: undefined, workspace, items: [workspace], index: 0, sessionCount: 0,
     actions: { newSessionInWorkspace: () => false },
     useWorkspaceAccess: () => true,
     onNotice: (tone, text) => notices.push({ tone, text })
   })
-  button(instance.tree, '新建会话').props.onClick()
+  tree = chooseMenuOption(instance, ui, '新建会话')
   assert.ok(notices.some((notice) => notice.tone === 'error' && notice.text.includes('无法为该工作区打开新建会话')))
-  instance.rerender({
+  tree = instance.rerender({
     t: undefined, workspace, items: [workspace], index: 0, sessionCount: 0, actions,
     useWorkspaceAccess: () => false,
     onNotice: (tone, text) => notices.push({ tone, text })
   })
-  assert.equal(all(instance.tree, (node) => node.type === 'button').some((node) => textOf(node).trim() === '新建会话'), false)
+  assert.deepEqual(plain(menuLabels(menuFor(tree, ui))), [])
   instance.unmount()
+})
+
+test('WorkspacesView drags workspace rows through the left handle and calls the controller once', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const calls = []
+  let fail = false
+  const actions = {
+    async moveWorkspace(id, before) {
+      calls.push([id, before])
+      if (fail) throw new Error('move denied')
+    }
+  }
+  const items = [
+    { workspaceId: 'ws-a', title: 'Alpha', path: '/a' },
+    { workspaceId: 'ws-b', title: 'Beta', path: '/b' },
+    { workspaceId: 'ws-c', title: 'Gamma', path: '/c' }
+  ]
+  const snapshot = { items, archivedSessionIds: [], state: 'ready', error: null }
+  const instance = mount(ui.WorkspacesView, {
+    t: undefined, snapshot, actions, canCreate: false, useWorkspaceAccess: () => true
+  }, reactRuntime)
+  const rowNode = (tree, id) => all(tree, (node) => node.type === ui.WorkspaceRow && node.props.workspace.workspaceId === id)[0]
+  let tree = instance.rerender()
+  const startData = {}
+  const startEvent = { dataTransfer: { setData(kind, value) { startData[kind] = value }, effectAllowed: '' } }
+  rowNode(tree, 'ws-c').props.onHandleDragStart('ws-c', startEvent)
+  tree = instance.rerender()
+  assert.equal(startData['text/plain'], 'ws-c')
+  assert.equal(rowNode(tree, 'ws-c').props.dragging, true)
+  const overEvent = (clientY) => ({ preventDefault() {}, clientY, dataTransfer: {}, currentTarget: { getBoundingClientRect: () => ({ top: 0, height: 40 }) } })
+  rowNode(tree, 'ws-a').props.onRowDragOver('ws-a', overEvent(2))
+  tree = instance.rerender()
+  assert.equal(rowNode(tree, 'ws-a').props.dragMarker, 'before')
+  rowNode(tree, 'ws-a').props.onRowDrop('ws-a', { preventDefault() {} })
+  await flush()
+  tree = instance.rerender()
+  assert.deepEqual(plain(calls[0]), ['ws-c', 'ws-a'])
+  assert.equal(rowNode(tree, 'ws-c').props.dragging, false)
+  assert.equal(rowNode(tree, 'ws-a').props.dragMarker, '')
+  assert.match(textOf(tree), /已调整工作区顺序/)
+
+  // Dropping on the lower half inserts after the hovered row.
+  rowNode(tree, 'ws-a').props.onHandleDragStart('ws-a', { dataTransfer: { setData() {}, effectAllowed: '' } })
+  tree = instance.rerender()
+  rowNode(tree, 'ws-b').props.onRowDragOver('ws-b', overEvent(30))
+  tree = instance.rerender()
+  assert.equal(rowNode(tree, 'ws-b').props.dragMarker, 'after')
+  rowNode(tree, 'ws-b').props.onRowDrop('ws-b', { preventDefault() {} })
+  await flush()
+  tree = instance.rerender()
+  assert.deepEqual(plain(calls[1]), ['ws-a', 'ws-c'])
+
+  // A rejected reorder surfaces an error notice instead of throwing.
+  fail = true
+  rowNode(tree, 'ws-c').props.onHandleDragStart('ws-c', { dataTransfer: { setData() {}, effectAllowed: '' } })
+  tree = instance.rerender()
+  rowNode(tree, 'ws-a').props.onRowDragOver('ws-a', overEvent(2))
+  tree = instance.rerender()
+  rowNode(tree, 'ws-a').props.onRowDrop('ws-a', { preventDefault() {} })
+  await flush()
+  tree = instance.rerender()
+  assert.match(textOf(tree), /操作失败：move denied/)
+
+  // Dropping where the row already sits performs no controller call.
+  fail = false
+  const before = calls.length
+  rowNode(tree, 'ws-a').props.onHandleDragStart('ws-a', { dataTransfer: { setData() {}, effectAllowed: '' } })
+  tree = instance.rerender()
+  rowNode(tree, 'ws-b').props.onRowDragOver('ws-b', overEvent(2))
+  tree = instance.rerender()
+  rowNode(tree, 'ws-b').props.onRowDrop('ws-b', { preventDefault() {} })
+  await flush()
+  tree = instance.rerender()
+  assert.equal(calls.length, before, 'same-position drop is a no-op')
+  instance.unmount()
+})
+
+test('RowMenu opens options from the three-dot trigger and closes after selection', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const calls = []
+  const items = [
+    { label: '打开', onSelect: () => calls.push('open') },
+    { label: '删除', danger: true, onSelect: () => calls.push('delete') }
+  ]
+  const instance = mount(ui.RowMenu, { label: '更多操作', items }, reactRuntime)
+  let tree = instance.rerender()
+  let trigger = all(tree, (node) => node.type === 'button' && node.props?.['aria-haspopup'] === 'menu')[0]
+  assert.ok(trigger)
+  assert.equal(trigger.props['aria-label'], '更多操作')
+  assert.equal(trigger.props['aria-expanded'], 'false')
+  assert.equal(all(tree, (node) => node.props?.role === 'menu').length, 0)
+  trigger.props.onClick()
+  tree = instance.rerender()
+  const menu = all(tree, (node) => node.props?.role === 'menu')[0]
+  assert.ok(menu)
+  assert.equal(menu.props['data-menu-material'], '')
+  const options = all(menu, (node) => node.props?.role === 'menuitem')
+  assert.deepEqual(plain(options.map((node) => textOf(node).trim())), ['打开', '删除'])
+  assert.equal(options[1].props['data-danger'], 'true')
+  options[1].props.onClick()
+  tree = instance.rerender()
+  assert.deepEqual(calls, ['delete'])
+  assert.equal(all(tree, (node) => node.props?.role === 'menu').length, 0, 'choosing closes the menu')
+  instance.unmount()
+
+  const disabled = mount(ui.RowMenu, {
+    label: '更多操作', items: [{ label: '上移', disabled: true, onSelect: () => calls.push('bad') }]
+  }, reactRuntime)
+  let dTree = disabled.rerender()
+  all(dTree, (node) => node.type === 'button')[0].props.onClick()
+  dTree = disabled.rerender()
+  assert.equal(all(dTree, (node) => node.props?.role === 'menuitem')[0].props.disabled, true)
+  disabled.unmount()
+
+  const busy = mount(ui.RowMenu, {
+    label: '更多操作', busy: true, items: [{ label: '打开', onSelect() {} }]
+  }, reactRuntime)
+  assert.equal(all(busy.tree, (node) => node.type === 'button')[0].props.disabled, true)
+  busy.unmount()
+  const empty = mount(ui.RowMenu, { label: '更多操作', items: [] }, reactRuntime)
+  assert.equal(empty.tree, null, 'no options means no trigger')
+  empty.unmount()
+})
+
+test('UiSelect renders a rounded custom listbox with mouse, keyboard and outside-click handling', async () => {
+  const listeners = new Map()
+  const document = {
+    addEventListener(type, listener) { listeners.set(type, listener) },
+    removeEventListener(type) { listeners.delete(type) },
+    body: {},
+    head: {}
+  }
+  const { ui, reactRuntime } = await loadClient({ document })
+  const changes = []
+  const options = [
+    { value: '', label: '全部工作区' },
+    { value: 'ws-a', label: 'Alpha — /alpha' },
+    { value: 'ws-b', label: 'Beta — /beta' }
+  ]
+  const props = { value: '', options, onChange: (value) => changes.push(value), 'aria-label': '工作区范围', 'aria-describedby': 'hint' }
+  const instance = mount(ui.UiSelect, props, reactRuntime)
+  let tree = instance.rerender()
+  assert.equal(all(tree, (node) => node.type === 'select').length, 0, 'no native square select is rendered')
+  let trigger = all(tree, (node) => node.type === 'button' && node.props?.['aria-haspopup'] === 'listbox')[0]
+  assert.ok(trigger)
+  assert.equal(trigger.props['aria-expanded'], 'false')
+  assert.match(textOf(trigger), /全部工作区/)
+  trigger.props.onClick()
+  tree = instance.rerender()
+  trigger = all(tree, (node) => node.type === 'button' && node.props?.['aria-haspopup'] === 'listbox')[0]
+  assert.equal(trigger.props['aria-expanded'], 'true')
+  assert.equal(trigger.props['data-open'], 'true')
+  const listbox = all(tree, (node) => node.props?.role === 'listbox')[0]
+  assert.ok(listbox)
+  assert.equal(listbox.props['data-menu-material'], '')
+  const rendered = all(listbox, (node) => node.props?.role === 'option')
+  assert.equal(rendered.length, 3)
+  assert.equal(rendered[0].props['aria-selected'], 'true')
+  assert.equal(rendered[1].props['data-value'], 'ws-a')
+  assert.ok(byClass(rendered[0], 'su-ui-select-check').length === 1)
+  rendered[1].props.onClick()
+  tree = instance.rerender()
+  assert.deepEqual(changes, ['ws-a'])
+  assert.equal(all(tree, (node) => node.props?.role === 'listbox').length, 0, 'selecting closes the listbox')
+  assert.equal(listeners.has('mousedown'), false, 'outside listener is removed after close')
+
+  // Keyboard: ArrowDown opens, moves to the next option and Enter selects it.
+  instance.rerender({ ...props, value: 'ws-a' })
+  tree = instance.tree
+  trigger = all(tree, (node) => node.type === 'button' && node.props?.['aria-haspopup'] === 'listbox')[0]
+  trigger.props.onKeyDown({ key: 'ArrowDown', preventDefault() {} })
+  tree = instance.rerender()
+  let menu = all(tree, (node) => node.props?.role === 'listbox')[0]
+  assert.ok(menu)
+  menu.props.onKeyDown({ key: 'ArrowDown', preventDefault() {} })
+  tree = instance.rerender()
+  menu = all(tree, (node) => node.props?.role === 'listbox')[0]
+  const active = all(menu, (node) => node.props?.role === 'option' && node.props?.['data-active'] === 'true')[0]
+  assert.equal(active.props['data-value'], 'ws-b')
+  menu.props.onKeyDown({ key: 'Enter', preventDefault() {} })
+  tree = instance.rerender()
+  assert.deepEqual(changes, ['ws-a', 'ws-b'])
+  assert.equal(all(tree, (node) => node.props?.role === 'listbox').length, 0)
+
+  // Escape closes, and an outside mousedown closes via the document listener.
+  trigger = all(tree, (node) => node.type === 'button' && node.props?.['aria-haspopup'] === 'listbox')[0]
+  trigger.props.onClick()
+  tree = instance.rerender()
+  assert.equal(listeners.has('mousedown'), true)
+  all(tree, (node) => node.props?.role === 'listbox')[0].props.onKeyDown({ key: 'Escape', preventDefault() {} })
+  tree = instance.rerender()
+  assert.equal(all(tree, (node) => node.props?.role === 'listbox').length, 0)
+  trigger = all(tree, (node) => node.type === 'button' && node.props?.['aria-haspopup'] === 'listbox')[0]
+  trigger.props.onClick()
+  tree = instance.rerender()
+  listeners.get('mousedown')({ target: {} })
+  tree = instance.rerender()
+  assert.equal(all(tree, (node) => node.props?.role === 'listbox').length, 0)
+  instance.unmount()
+  assert.equal(listeners.has('mousedown'), false)
 })
 
 test('SessionsView filters by title, workspace, archived and subagent origin and sorts pinned first', async () => {
@@ -723,8 +1007,10 @@ test('SessionsView filters by title, workspace, archived and subagent origin and
   assert.equal(rows[1].props.status.running, true)
   assert.equal(rows[1].props.status.completionUnread, true)
   assert.match(textOf(instance.tree), /4 \/ 4 个会话/)
-  let selects = all(instance.tree, (node) => node.type === 'select')
-  assert.deepEqual(plain(all(selects[0], (node) => node.type === 'option').map((option) => option.props.value)), ['', '__ungrouped__', 'ws-a', 'ws-b'])
+  let selects = all(instance.tree, (node) => node.type === ui.UiSelect)
+  assert.equal(selects.length, 1, 'workspace filter uses the custom rounded select')
+  assert.equal(selects[0].props['aria-label'], '工作区范围')
+  assert.deepEqual(plain(selects[0].props.options.map((option) => option.value)), ['', '__ungrouped__', 'ws-a', 'ws-b'])
 
   // Title/ID filter is case-insensitive and combines with workspace.
   let queryInput = all(instance.tree, (node) => node.type === 'input' && node.props['aria-label'] === '筛选会话')[0]
@@ -733,19 +1019,19 @@ test('SessionsView filters by title, workspace, archived and subagent origin and
   rows = rowElements(tree)
   assert.deepEqual(rows.map((row) => row.props.session.id), ['s-pinned', 's-foreign'])
   assert.match(textOf(tree), /2 \/ 2 个会话/)
-  selects = all(tree, (node) => node.type === 'select')
-  selects[0].props.onChange({ target: { value: 'ws-b' } })
+  selects = all(tree, (node) => node.type === ui.UiSelect)
+  selects[0].props.onChange('ws-b')
   tree = instance.rerender()
   rows = rowElements(tree)
   assert.deepEqual(rows.map((row) => row.props.session.id), ['s-foreign'])
   assert.match(textOf(tree), /1 \/ 1 个会话/)
-  selects = all(tree, (node) => node.type === 'select')
-  selects[0].props.onChange({ target: { value: '__ungrouped__' } })
+  selects = all(tree, (node) => node.type === ui.UiSelect)
+  selects[0].props.onChange('__ungrouped__')
   tree = instance.rerender()
   assert.equal(rowElements(tree).length, 0, 'every fixture belongs to a workspace')
   assert.match(textOf(tree), /没有符合当前筛选条件的会话。/)
-  selects = all(tree, (node) => node.type === 'select')
-  selects[0].props.onChange({ target: { value: '' } })
+  selects = all(tree, (node) => node.type === ui.UiSelect)
+  selects[0].props.onChange('')
   tree = instance.rerender()
   queryInput = all(tree, (node) => node.type === 'input' && node.props['aria-label'] === '筛选会话')[0]
   queryInput.props.onChange({ target: { value: ' s-old ' } })
@@ -808,7 +1094,7 @@ test('SessionsView paginates large catalogs and shows loading and empty states',
   loading.unmount()
 })
 
-test('SessionRow opens, pins, marks read/unread, renames and archives through actions', async () => {
+test('SessionRow opens, pins, marks read/unread, renames and archives through the kebab menu', async () => {
   const { ui, reactRuntime } = await loadClient()
   const calls = []
   const notices = []
@@ -838,16 +1124,20 @@ test('SessionRow opens, pins, marks read/unread, renames and archives through ac
   assert.match(textOf(tree), /My Session/)
   assert.match(textOf(tree), /Demo/)
   assert.match(textOf(tree), /s-1/)
-  button(tree, '打开').props.onClick()
+  let menu = menuFor(tree, ui)
+  assert.ok(menu, 'the row renders one kebab menu')
+  assert.deepEqual(plain(menuLabels(menu)), ['打开', '置顶', '标为未读', '重命名', '归档'])
+  menu.props.items.find((item) => item.label === '打开').onSelect()
   assert.deepEqual(plain(calls[0]), ['open', 's-1'])
+  tree = instance.rerender()
 
-  button(tree, '置顶').props.onClick()
+  tree = chooseMenuOption(instance, ui, '置顶')
   await flush()
   tree = instance.rerender()
   assert.deepEqual(plain(calls[1]), ['pin', 's-1'])
   assert.ok(notices.some((notice) => notice.text.includes('已置顶「My Session」')))
 
-  button(tree, '标为未读').props.onClick()
+  tree = chooseMenuOption(instance, ui, '标为未读')
   await flush()
   tree = instance.rerender()
   assert.deepEqual(plain(calls[2]), ['mark', 's-1', true])
@@ -856,17 +1146,18 @@ test('SessionRow opens, pins, marks read/unread, renames and archives through ac
   assert.match(textOf(tree), /运行中/)
   assert.match(textOf(tree), /未读 · 失败/)
   assert.match(textOf(tree), /已置顶/)
-  button(tree, '标为已读').props.onClick()
+  menu = menuFor(tree, ui)
+  assert.deepEqual(plain(menuLabels(menu)), ['打开', '取消置顶', '标为已读', '重命名', '归档'])
+  menu.props.items.find((item) => item.label === '标为已读').onSelect()
   await flush()
   tree = instance.rerender()
   assert.deepEqual(plain(calls[3]), ['mark', 's-1', false])
-  button(tree, '取消置顶').props.onClick()
+  tree = chooseMenuOption(instance, ui, '取消置顶')
   await flush()
   tree = instance.rerender()
   assert.deepEqual(plain(calls[4]), ['unpin', 's-1'])
 
-  button(tree, '重命名').props.onClick()
-  tree = instance.rerender()
+  tree = chooseMenuOption(instance, ui, '重命名')
   let input = all(tree, (node) => node.type === 'input')[0]
   assert.equal(input.props.value, 'My Session')
   input.props.onChange({ target: { value: '  Renamed Session  ' } })
@@ -878,7 +1169,7 @@ test('SessionRow opens, pins, marks read/unread, renames and archives through ac
   assert.ok(notices.some((notice) => notice.text.includes('已将会话重命名为「Renamed Session」')))
   assert.equal(all(tree, (node) => node.type === 'input').length, 0)
 
-  button(tree, '归档').props.onClick()
+  tree = chooseMenuOption(instance, ui, '归档')
   await flush()
   tree = instance.rerender()
   assert.deepEqual(plain(calls[6]), ['archive', 's-1'])
@@ -895,10 +1186,10 @@ test('SessionRow opens, pins, marks read/unread, renames and archives through ac
   }, reactRuntime)
   let archivedTree = archivedInstance.rerender()
   assert.match(textOf(archivedTree), /已归档/)
-  assert.equal(button(archivedTree, '打开').props.disabled, true)
-  assert.equal(all(archivedTree, (node) => node.type === 'button').some((node) => textOf(node).trim() === '置顶'), false)
-  assert.equal(all(archivedTree, (node) => node.type === 'button').some((node) => textOf(node).trim() === '标为未读'), false)
-  button(archivedTree, '取消归档').props.onClick()
+  const archivedMenu = menuFor(archivedTree, ui)
+  assert.deepEqual(plain(menuLabels(archivedMenu)), ['打开', '重命名', '取消归档'])
+  assert.equal(archivedMenu.props.items.find((item) => item.label === '打开').disabled, true)
+  archivedMenu.props.items.find((item) => item.label === '取消归档').onSelect()
   await flush()
   archivedTree = archivedInstance.rerender()
   assert.deepEqual(plain(calls.at(-1)), ['unarchive', 's-1'])
@@ -909,7 +1200,6 @@ test('SessionRow opens, pins, marks read/unread, renames and archives through ac
 test('SessionRow asks before stopping active work to archive and surfaces failures', async () => {
   const { ui, reactRuntime } = await loadClient()
   const calls = []
-  const notices = []
   const actions = {
     async archiveSession(...args) {
       calls.push(args)
@@ -927,18 +1217,19 @@ test('SessionRow asks before stopping active work to archive and surfaces failur
     useSessionAccess: () => true,
     onNotice: (tone, text) => noticesList.push({ tone, text })
   }, reactRuntime)
-  button(instance.tree, '归档').props.onClick()
+  let tree = chooseMenuOption(instance, ui, '归档')
   await flush()
-  let tree = instance.rerender()
+  tree = instance.rerender()
   assert.equal(calls.length, 1)
   assert.match(textOf(tree), /该会话仍有运行中的工作/)
+  assert.equal(menuFor(tree, ui), undefined, 'menu hides while the archive confirmation is shown')
   assert.ok(button(tree, '取消'))
   button(tree, '停止并归档').props.onClick()
   await flush()
   tree = instance.rerender()
   assert.equal(calls.length, 2)
   assert.deepEqual(plain(calls[1]), ['s-active', { stopActivity: true }])
-  assert.equal(all(tree, (node) => node.textContent?.includes?.('该会话仍有运行中的工作')).length, 0)
+  assert.ok(menuFor(tree, ui), 'menu returns after archiving')
   assert.equal(textOf(tree).includes('该会话仍有运行中的工作'), false)
   assert.ok(noticesList.some((notice) => notice.text.includes('已归档「Busy Session」')))
   instance.unmount()
@@ -951,8 +1242,9 @@ test('SessionRow asks before stopping active work to archive and surfaces failur
     actions,
     useSessionAccess: () => false
   }, reactRuntime)
-  const deniedButtons = all(readOnly.tree, (node) => node.type === 'button').map((node) => textOf(node).trim())
-  assert.deepEqual(deniedButtons, ['打开'], 'denied verbs are not offered; opening a visible session remains')
+  const readOnlyTree = readOnly.tree
+  const readOnlyMenu = menuFor(readOnlyTree, ui)
+  assert.deepEqual(plain(menuLabels(readOnlyMenu)), ['打开'], 'denied verbs are not offered; opening a visible session remains')
   readOnly.unmount()
 })
 
@@ -973,19 +1265,17 @@ test('SessionRow reports action failures and validates blank renames', async () 
     status: { running: false, completionUnread: false, completionFailed: false },
     actions,
     useSessionAccess: () => true,
-    onNotice: () => {}
+    onNotice: (tone, text) => notices.push({ tone, text })
   }, reactRuntime)
-  let tree = instance.rerender()
-  button(tree, '置顶').props.onClick()
+  let tree = chooseMenuOption(instance, ui, '置顶')
   await flush()
   tree = instance.rerender()
   assert.match(textOf(tree), /操作失败：pin denied/)
-  button(tree, '标为未读').props.onClick()
+  tree = chooseMenuOption(instance, ui, '标为未读')
   await flush()
   tree = instance.rerender()
   assert.match(textOf(tree), /操作失败：read service offline/)
-  button(tree, '重命名').props.onClick()
-  tree = instance.rerender()
+  tree = chooseMenuOption(instance, ui, '重命名')
   all(tree, (node) => node.type === 'input')[0].props.onChange({ target: { value: '   ' } })
   tree = instance.rerender()
   button(tree, '保存').props.onClick()
@@ -995,7 +1285,6 @@ test('SessionRow reports action failures and validates blank renames', async () 
   assert.equal(calls.length, 0)
   instance.unmount()
 })
-
 
 test('SessionSearchView exposes all eight scopes, sends chosen filters and renders grouped results', async () => {
   const { ui, reactRuntime } = await loadClient()
@@ -1016,22 +1305,23 @@ test('SessionSearchView exposes all eight scopes, sends chosen filters and rende
   const instance = mount(ui.SessionSearchView, { t: undefined, actions, workspaces }, reactRuntime)
   let tree = instance.tree
   assert.match(textOf(tree), /选择搜索范围，再输入正则表达式/)
-  let scopes = all(tree, (node) => node.type === 'select' && node.props['aria-label'] === '搜索范围')[0]
+  let scopes = uiSelect(tree, ui, '搜索范围')
+  assert.ok(scopes, 'search scope uses the custom rounded select')
   assert.equal(scopes.props.value, 'session_log')
-  assert.deepEqual(plain(all(scopes, (node) => node.type === 'option').map((option) => option.props.value)), plain(ui.UI_SEARCH_SCOPES))
+  assert.deepEqual(plain(scopes.props.options.map((option) => option.value)), plain(ui.UI_SEARCH_SCOPES))
   assert.deepEqual(plain(ui.UI_SEARCH_SCOPES), ['title', 'context', 'thinking', 'tool_calls', 'user_input', 'context_inject', 'non_user_input', 'session_log'])
-  assert.equal(all(tree, (node) => node.type === 'option').filter((option) => ui.UI_SEARCH_SCOPES.includes(option.props.value)).length, 8)
+  assert.equal(all(tree, (node) => node.type === 'select').length, 0, 'no native selects remain in the panel')
   assert.match(textOf(tree), /匹配所有事件类型及其原始数据/)
 
   // Changing the search scope updates its hint and clears old results.
-  scopes.props.onChange({ target: { value: 'title' } })
+  scopes.props.onChange('title')
   tree = instance.rerender()
-  scopes = all(tree, (node) => node.type === 'select' && node.props['aria-label'] === '搜索范围')[0]
+  scopes = uiSelect(tree, ui, '搜索范围')
   assert.equal(scopes.props.value, 'title')
   assert.match(textOf(tree), /只匹配会话标题。/)
-  let workspaceSelect = all(tree, (node) => node.type === 'select' && node.props['aria-label'] === '工作区范围')[0]
-  assert.deepEqual(plain(all(workspaceSelect, (node) => node.type === 'option').map((option) => option.props.value)), ['', 'ws-a', 'ws-b'])
-  workspaceSelect.props.onChange({ target: { value: 'ws-b' } })
+  let workspaceSelect = uiSelect(tree, ui, '工作区范围')
+  assert.deepEqual(plain(workspaceSelect.props.options.map((option) => option.value)), ['', 'ws-a', 'ws-b'])
+  workspaceSelect.props.onChange('ws-b')
   tree = instance.rerender()
   let checks = all(tree, (node) => node.type === 'input' && node.props.type === 'checkbox')
   assert.equal(checks.length, 3)
@@ -1162,8 +1452,8 @@ test('SessionSearchView validates empty input, reports failures and clears remov
   assert.match(textOf(tree), /当前 DSH 无法打开会话。/)
 
   // Selecting a workspace and rerendering without it drops the stale filter and results.
-  let workspaceSelect = all(tree, (node) => node.type === 'select' && node.props['aria-label'] === '工作区范围')[0]
-  workspaceSelect.props.onChange({ target: { value: 'ws-b' } })
+  let workspaceSelect = uiSelect(tree, ui, '工作区范围')
+  workspaceSelect.props.onChange('ws-b')
   tree = instance.rerender()
   assert.equal(all(tree, (node) => node.props?.['data-su-search-results'] === 'true').length, 0, 'scope edits clear results')
   input = all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0]
@@ -1175,7 +1465,7 @@ test('SessionSearchView validates empty input, reports failures and clears remov
   tree = instance.rerender()
   assert.match(textOf(tree), /所选搜索范围内没有匹配。/)
   tree = instance.rerender({ t: undefined, actions, workspaces: workspacesA })
-  workspaceSelect = all(tree, (node) => node.type === 'select' && node.props['aria-label'] === '工作区范围')[0]
+  workspaceSelect = uiSelect(tree, ui, '工作区范围')
   assert.equal(workspaceSelect.props.value, '')
   assert.equal(all(tree, (node) => node.props?.['data-su-search-results'] === 'true').length, 0)
   instance.unmount()
@@ -1240,9 +1530,14 @@ test('panel dictionaries stay complete, placeholder-compatible and every direct 
   assert.match(ui.UI_PANEL_CSS, /--dsw-alias-state-business-tertiary/)
   assert.match(ui.UI_PANEL_CSS, /--dsw-focus-ring-color/)
   assert.match(ui.UI_PANEL_CSS, /--dsw-alias-label-primary/)
-  for (const selector of ['.su-ui-ws-icon', '.su-ui-session-avatar', '.su-ui-result-leading', '.su-ui-loading', 'prefers-reduced-motion']) {
+  for (const selector of ['.su-ui-ws-icon', '.su-ui-session-avatar', '.su-ui-result-leading', '.su-ui-loading', 'prefers-reduced-motion', '.su-ui-row-menu', '.su-ui-menu', '.su-ui-drag-handle', '.su-ui-select-trigger', '.su-ui-select-menu']) {
     assert.ok(ui.UI_PANEL_CSS.includes(selector), 'modern visual selector present: ' + selector)
   }
+  assert.match(ui.UI_PANEL_CSS, /\.su-ui-drag-handle\{[^}]*cursor:grab/)
+  assert.match(ui.UI_PANEL_CSS, /\.su-ui-select-trigger\{[^}]*border-radius:12px/)
+  assert.match(ui.UI_PANEL_CSS, /\.su-ui-select-menu\{[^}]*border-radius:14px/)
+  assert.match(ui.UI_PANEL_CSS, /\.su-ui-select-menu\{[^}]*--dsw-specific-menu/)
+  assert.match(ui.UI_PANEL_CSS, /\.su-ui-menu\{[^}]*--dsw-specific-menu/)
 })
 
 test('merged Total usage aggregates nested subagents and reports pending records', async () => {
@@ -1605,6 +1900,10 @@ test('tool management groups cover the whole catalog exactly once with zh/en lab
     assert.equal(ui.toolGroupOf(group.tools[0]), group.id)
   }
   assert.equal(ui.toolGroupOf('unknown_future_tool'), 'other')
+  assert.equal(ui.toolGroupOf('session_compact'), 'archive', 'session_compact is archived')
+  assert.equal(ui.TOOL_GROUPS.some((group) => group.id === 'session-manage' && group.tools.includes('session_compact')), false)
+  assert.equal(ui.SETTINGS_ZH.groupArchive, '归档')
+  assert.equal(ui.SETTINGS_EN.groupArchive, 'Archived')
   const groups = ui.groupTools([
     { name: 'session_list' },
     { name: 'session_info' },

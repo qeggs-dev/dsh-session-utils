@@ -2397,8 +2397,8 @@ test('the local provider advertises exactly its implemented operations and syncs
   assert.ok(local, 'the local provider is registered')
   assert.equal(local.namespace, 'local')
   assert.equal(local.title, 'This machine')
-  const expected = PROVIDER_OPERATIONS.filter((operation) => operation !== 'remove')
-  assert.deepEqual([...local.capabilities], expected, 'capabilities follow PROVIDER_OPERATIONS order')
+  const expected = PROVIDER_OPERATIONS.filter((operation) => !['remove', 'compact'].includes(operation))
+  assert.deepEqual([...local.capabilities], expected, 'capabilities follow PROVIDER_OPERATIONS order without default-off tools')
   for (const operation of expected) {
     assert.equal(typeof local.provider[operation], 'function', 'local provider implements ' + operation)
     await assert.rejects(
@@ -2413,34 +2413,38 @@ test('the local provider advertises exactly its implemented operations and syncs
     () => local.provider.remove({ description: 'must stay disabled' }, h.exec),
     /disabled in Session Utils settings/
   )
+  assert.equal(typeof local.provider.compact, 'function', 'archived compaction keeps its provider method')
+  assert.equal(local.capabilities.includes('compact'), false, 'archived compaction is not advertised while disabled')
+  await assert.rejects(
+    () => local.provider.compact({ description: 'must stay archived' }, h.exec),
+    /disabled in Session Utils settings/
+  )
 
   const enabled = await harnessWithDeleteTools({ sleepControl: {}, waitControl: {} })
+  await enableTools(enabled, ['session_compact'])
   const enabledLocal = enabled.state.services.sessionProviders.get('local')
-  assert.deepEqual([...enabledLocal.capabilities], PROVIDER_OPERATIONS, 'enabling removal restores the full capability list in order')
+  assert.deepEqual([...enabledLocal.capabilities], PROVIDER_OPERATIONS, 'enabling archived and removal tools restores the full capability list in order')
   await assert.rejects(
     () => enabledLocal.provider.remove({ description: 'still needs a session' }, enabled.exec),
     /session_id must not be empty|session_id is required/
   )
 
   const missing = harness({ compaction: false })
-  const withoutCompact = missing.state.services.sessionProviders.get('local')
-  assert.equal(withoutCompact.capabilities.includes('compact'), false, 'no compaction service means no compact capability')
-  assert.equal(typeof withoutCompact.provider.compact, 'undefined')
-  for (const operation of ['cancelSleep', 'cancelWait']) {
-    assert.equal(withoutCompact.capabilities.includes(operation), false, 'missing optional service hides ' + operation)
-    assert.equal(typeof withoutCompact.provider[operation], 'undefined', 'missing optional service has no local method: ' + operation)
+  const withoutServices = missing.state.services.sessionProviders.get('local')
+  for (const operation of ['compact', 'remove', 'cancelSleep', 'cancelWait']) {
+    assert.equal(withoutServices.capabilities.includes(operation), false, 'default-off or missing optional service hides ' + operation)
   }
-  missing.state.services.compaction = { async compactNow() { return null } }
-  const listener = missing.state.listeners.get('internal/service')
-  assert.equal(typeof listener, 'function')
-  listener('compaction', missing.state.services.compaction)
-  assert.ok(missing.tools.get('session_compact'), 'late compaction mount registers the tool')
-  assert.equal(withoutCompact.capabilities.includes('compact'), true, 'late mount adds compact to the local provider')
-  assert.equal(typeof withoutCompact.provider.compact, 'function')
+  for (const operation of ['cancelSleep', 'cancelWait']) {
+    assert.equal(typeof withoutServices.provider[operation], 'undefined', 'missing optional service has no local method: ' + operation)
+  }
+  const enabledMissing = await harnessWithCompact({ compaction: false })
+  const enabledMissingLocal = enabledMissing.state.services.sessionProviders.get('local')
+  assert.equal(enabledMissingLocal.capabilities.includes('compact'), true, 'enabling archived compaction advertises compact even before service mount')
+  assert.equal(typeof enabledMissingLocal.provider.compact, 'function')
   assert.deepEqual(
-    [...withoutCompact.capabilities],
+    [...enabledMissingLocal.capabilities],
     PROVIDER_OPERATIONS.filter((operation) => !['remove', 'cancelSleep', 'cancelWait'].includes(operation)),
-    'late capability sync preserves operation order without inventing absent optional services'
+    'capability order follows PROVIDER_OPERATIONS'
   )
 })
 
@@ -3923,6 +3927,13 @@ async function harnessWithDeleteTools(options = {}) {
   return h
 }
 
+/** Build a harness with the archived compaction tool explicitly enabled. */
+async function harnessWithCompact(options = {}) {
+  const h = harness({ webServer: true, ...options })
+  await enableTools(h, ['session_compact'])
+  return h
+}
+
 /** Read every state event already written to a fake SSE response. */
 function sseStates(response) {
   return response.chunks
@@ -4440,10 +4451,33 @@ test('session_model follows the workspace grant, accepts subagents, and dispatch
 
 // ── session_compact ───────────────────────────────────────────────────────
 
-test('session_compact is registered only when compaction exists and maps a successful result', async () => {
-  const h = harness()
+test('session_compact is archived, disabled by default, and maps a successful result once enabled', async () => {
+  const closed = harness()
+  assert.equal(closed.tools.get('session_compact'), undefined, 'archived compaction is not registered by default')
+  const catalog = await closed.tools.get('session_utils_tools').execute({ description: 'inspect archived group', group: 'archive' }, closed.exec)
+  assert.equal(catalog.total, 1)
+  const compactInfo = catalog.tools[0]
+  assert.equal(compactInfo.name, 'session_compact')
+  assert.equal(compactInfo.group, 'archive')
+  assert.equal(compactInfo.groupZh, '归档')
+  assert.equal(compactInfo.active, false)
+  assert.equal(compactInfo.registered, false)
+  assert.equal(compactInfo.enabled, false)
+  assert.equal(compactInfo.status, 'inactive')
+  assert.equal(compactInfo.available, true)
+  assert.equal(compactInfo.defaultEnabled, false)
+  assert.equal(compactInfo.approval, true)
+  assert.match(compactInfo.reason, /Disabled by default/)
+  const closedLocal = closed.state.services.sessionProviders.get('local')
+  assert.equal(closedLocal.capabilities.includes('compact'), false)
+  await assert.rejects(
+    () => closedLocal.provider.compact({ description: 'must stay archived' }, closed.exec),
+    /disabled in Session Utils settings/
+  )
+
+  const h = await harnessWithCompact()
   const tool = h.tools.get('session_compact')
-  assert.ok(tool, 'the compaction tool must be registered when the service is mounted')
+  assert.ok(tool, 'the archived compaction tool registers once enabled')
   assert.equal(tool.parameters.additionalProperties, false)
   assert.deepEqual([...tool.parameters.required].sort(), ['description', 'session_id'])
   assert.equal(tool.parameters.properties.workspace_id.type, 'string')
@@ -4452,8 +4486,12 @@ test('session_compact is registered only when compaction exists and maps a succe
   assert.equal(typeof local.provider.compact, 'function')
   assert.ok(h.state.services.sessionUtils.operations().includes('session_compact'))
 
-  const without = harness({ compaction: false })
-  assert.equal(without.tools.get('session_compact'), undefined, 'absence of the optional compaction seam hides the tool')
+  const without = await harnessWithCompact({ compaction: false })
+  without.addSession('session-target')
+  await assert.rejects(
+    () => without.tools.get('session_compact').execute({ description: 'missing seam', session_id: 'session-target' }, without.exec),
+    /compaction service is not mounted/i
+  )
 
   h.addSession('session-target')
   let seen
@@ -4473,7 +4511,7 @@ test('session_compact is registered only when compaction exists and maps a succe
 })
 
 test('session_compact returns compacted=false for no useful history and maps ManualCompactionError codes', async () => {
-  const noop = harness({ compactNow: async () => null })
+  const noop = await harnessWithCompact({ compactNow: async () => null })
   noop.addSession('session-target')
   const unchanged = await noop.tools.get('session_compact').execute({ description: 'nothing useful yet', session_id: 'session-target' }, noop.exec)
   assert.deepEqual(unchanged, { ok: true, sessionId: 'session-target', compacted: false, shadowedCount: 0, shadowedTokenCount: 0, waitedMs: 0, purpose: 'nothing useful yet' })
@@ -4486,7 +4524,7 @@ test('session_compact returns compacted=false for no useful history and maps Man
     ['commit', /may have changed/],
     ['persistence', /could not be saved/]
   ]) {
-    const h = harness({ compactNow: async () => { const error = new Error('detail'); error.name = 'ManualCompactionError'; error.code = code; throw error } })
+    const h = await harnessWithCompact({ compactNow: async () => { const error = new Error('detail'); error.name = 'ManualCompactionError'; error.code = code; throw error } })
     h.addSession('session-target')
     await assert.rejects(
       () => h.tools.get('session_compact').execute({ description: 'force ' + code, session_id: 'session-target' }, h.exec),
@@ -4496,7 +4534,7 @@ test('session_compact returns compacted=false for no useful history and maps Man
 })
 
 test('session_compact waits for a running non-self target before starting and rejects an active caller', async () => {
-  const h = harness({ compactNow: async (agent) => ({ compactionId: 'after-wait', shadowedSeqs: [1, 2], shadowedTokenCount: 12, shadowedRange: { start: 1, end: 2 }, startSeq: 30, summarySeq: 31, endSeq: 32 }) })
+  const h = await harnessWithCompact({ compactNow: async (agent) => ({ compactionId: 'after-wait', shadowedSeqs: [1, 2], shadowedTokenCount: 12, shadowedRange: { start: 1, end: 2 }, startSeq: 30, summarySeq: 31, endSeq: 32 }) })
   h.addSession('session-target')
   h.setAgentStatus('session-target', 'running')
   const pending = h.tools.get('session_compact').execute({ description: 'wait then compact', session_id: 'session-target' }, h.exec)
@@ -4510,7 +4548,7 @@ test('session_compact waits for a running non-self target before starting and re
   assert.equal(h.state.calls.filter((call) => call.kind === 'compactNow').length, 1)
   assert.equal(typeof result.waitedMs, 'number')
 
-  const self = harness({ compactNow: async () => null })
+  const self = await harnessWithCompact({ compactNow: async () => null })
   self.setAgentStatus(SELF_ID, 'running')
   await assert.rejects(
     () => self.tools.get('session_compact').execute({ description: 'compact myself', session_id: 'local:self' }, self.exec),
@@ -4521,7 +4559,7 @@ test('session_compact waits for a running non-self target before starting and re
 })
 
 test('session_compact asks confined callers, enforces workspace scope, and dispatches remote providers', async () => {
-  const h = harness({ mode: 'workspace-write', compactNow: async () => ({ shadowedSeqs: [1], shadowedTokenCount: 4, compactionId: 'approved', startSeq: 5, summarySeq: 6, endSeq: 7, shadowedRange: { start: 1, end: 1 } }) })
+  const h = await harnessWithCompact({ mode: 'workspace-write', compactNow: async () => ({ shadowedSeqs: [1], shadowedTokenCount: 4, compactionId: 'approved', startSeq: 5, summarySeq: 6, endSeq: 7, shadowedRange: { start: 1, end: 1 } }) })
   h.addSession('session-target')
   h.state.approvalOutcome = 'rejected'
   await assert.rejects(
@@ -4540,7 +4578,7 @@ test('session_compact asks confined callers, enforces workspace scope, and dispa
   assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 2)
   assert.equal(h.state.calls.filter((call) => call.kind === 'compactNow').length, 1)
 
-  const scoped = harness({ compactNow: async () => ({ shadowedSeqs: [1], shadowedTokenCount: 1, compactionId: 'granted', startSeq: 1, summarySeq: 2, endSeq: 3, shadowedRange: { start: 1, end: 1 } }) })
+  const scoped = await harnessWithCompact({ compactNow: async () => ({ shadowedSeqs: [1], shadowedTokenCount: 1, compactionId: 'granted', startSeq: 1, summarySeq: 2, endSeq: 3, shadowedRange: { start: 1, end: 1 } }) })
   addForeignSession(scoped)
   scoped.addSession('session-foreign', { meta: { cwd: OTHER_CWD } })
   await assert.rejects(
@@ -5556,6 +5594,15 @@ test('session_utils_tools is a read-only unapproved tool listing the full catalo
     assert.equal(tool.defaultEnabled, false)
     assert.match(tool.reason, /Disabled by default/)
   }
+  const archivedCompact = byName.get('session_compact')
+  assert.equal(archivedCompact.group, 'archive')
+  assert.equal(archivedCompact.groupZh, '归档')
+  assert.equal(archivedCompact.active, false)
+  assert.equal(archivedCompact.registered, false)
+  assert.equal(archivedCompact.status, 'inactive')
+  assert.equal(archivedCompact.defaultEnabled, false)
+  assert.equal(archivedCompact.available, true)
+  assert.match(archivedCompact.reason, /Disabled by default/)
   for (const tool of result.tools) {
     assert.equal(typeof tool.description, 'string')
     assert.ok(tool.description.length > 0, tool.name + ' has a description')
@@ -5567,9 +5614,10 @@ test('session_utils_tools is a read-only unapproved tool listing the full catalo
   assert.equal(result.counts.active + result.counts.inactive + result.counts.unavailable, result.total)
   assert.equal(result.counts.enabled + result.counts.disabled, result.total)
   assert.equal(result.counts.approvalRequired + result.counts.noApproval, result.total)
-  assert.ok(result.counts.unavailable >= 1, 'optional missing services are still listed')
-  const compact = byName.get('session_compact')
-  if (compact.status === 'unavailable') assert.match(compact.reason, /compaction|Optional/i)
+  const archiveGroup = await h.tools.get('session_utils_tools').execute({ description: 'archive group only', group: 'archive' }, h.exec)
+  assert.deepEqual(archiveGroup.tools.map((tool) => tool.name), ['session_compact'])
+  assert.equal(archiveGroup.tools[0].groupZh, '归档')
+  assert.equal(archiveGroup.tools[0].defaultEnabled, false)
 
   const docs = await h.tools.get('session_utils_tools').execute({ description: 'docs group only', group: 'docs', include_schemas: true }, h.exec)
   assert.equal(docs.total, 2)
@@ -5582,7 +5630,7 @@ test('session_utils_tools is a read-only unapproved tool listing the full catalo
   assert.equal(listed.outputSchema.additionalProperties, false)
 
   const inactive = await h.tools.get('session_utils_tools').execute({ description: 'inactive only', status: 'inactive' }, h.exec)
-  assert.deepEqual(inactive.tools.map((tool) => tool.name).sort(), ['session_remove', 'session_remove_archived'])
+  assert.deepEqual(inactive.tools.map((tool) => tool.name).sort(), ['session_compact', 'session_remove', 'session_remove_archived'])
   await assert.rejects(
     () => h.tools.get('session_utils_tools').execute({ description: 'bad group', group: 'missing-group' }, h.exec),
     /Unknown group "missing-group"/
@@ -5593,44 +5641,48 @@ test('session_utils_tools is a read-only unapproved tool listing the full catalo
   )
 })
 
-test('session_utils_tools reports optional tools unavailable when their Host seams are absent', async () => {
+test('session_utils_tools reports only genuinely absent Host seams as unavailable', async () => {
   const h = harness({ compaction: false, withoutDeleteSession: true })
   const result = await h.tools.get('session_utils_tools').execute({ description: 'catalog without optional seams', status: 'unavailable', include_schemas: true }, h.exec)
   const names = result.tools.map((tool) => tool.name).sort()
-  assert.ok(names.includes('session_compact'), 'missing compaction service still appears')
+  assert.equal(names.includes('session_compact'), false, 'archived compaction is a regular tool even without the compaction seam')
   assert.ok(names.includes('session_remove'), 'missing deleteSession seam still appears')
   assert.ok(names.includes('session_remove_archived'), 'missing batch delete seam still appears')
+  assert.ok(names.includes('session_cancel_sleep'), 'missing sleepControl seam still appears')
+  assert.ok(names.includes('session_cancel_wait'), 'missing waitControl seam still appears')
   assert.equal(result.tools.filter((tool) => tool.name === 'session_utils_tools').length, 0, 'active self is filtered out by status=unavailable')
-  const compact = result.tools.find((tool) => tool.name === 'session_compact')
-  assert.equal(compact.active, false)
-  assert.equal(compact.available, false)
-  assert.equal(compact.registered, false)
-  assert.equal(compact.enabled, false)
-  assert.equal(compact.approval, true)
-  assert.equal(compact.write, true)
-  assert.match(compact.reason, /compaction/)
-  assert.equal(compact.parameters.required.includes('session_id'), true)
-  assert.equal(compact.outputSchema, null)
   for (const tool of result.tools) {
     assert.equal(tool.status, 'unavailable')
     assert.equal(tool.available, false)
     assert.equal(typeof tool.reason, 'string')
     assert.ok(tool.reason.length > 0)
   }
+  const archive = await h.tools.get('session_utils_tools').execute({ description: 'archived compact without seam', group: 'archive', include_schemas: true }, h.exec)
+  const compact = archive.tools.find((tool) => tool.name === 'session_compact')
+  assert.ok(compact, 'archived compaction still appears in the catalog')
+  assert.equal(compact.active, false)
+  assert.equal(compact.available, true)
+  assert.equal(compact.status, 'inactive')
+  assert.equal(compact.defaultEnabled, false)
+  assert.equal(compact.parameters.required.includes('session_id'), true)
+  assert.equal(compact.outputSchema === null, false)
 })
 
-test('session_compact registers from the immediate probe and late internal/service event even without nested inject', async () => {
-  const direct = harness({ skipInject: true })
-  assert.ok(direct.tools.get('session_compact'), 'an already mounted compaction service registers without waiting for ctx.inject')
-  assert.ok(direct.state.services.sessionUtils.operations().includes('session_compact'))
-  const missing = harness({ skipInject: true, compaction: false })
-  assert.equal(missing.tools.get('session_compact'), undefined, 'still absent when the service is not mounted')
-  const service = {
-    async compactNow() { return null }
+test('toggling the archived group registers and unregisters session_compact and syncs the local provider', async () => {
+  const h = harness({ webServer: true })
+  const token = JSON.parse((await callApi(h, '/session-utils/api/token')).payload).token
+  const headers = { 'x-dsh-session-utils': token, 'content-type': 'application/json', origin: 'dsh-app://app' }
+  const setTools = async (tools) => {
+    const response = await callApi(h, '/session-utils/api/tools', { method: 'POST', headers, body: JSON.stringify({ tools }) })
+    assert.equal(response.status, 200)
   }
-  missing.state.services.compaction = service
-  const listener = missing.state.listeners.get('internal/service')
-  assert.equal(typeof listener, 'function', 'the plugin listens for late service mounts')
-  listener('compaction', service)
-  assert.ok(missing.tools.get('session_compact'), 'late compaction availability registers the tool')
+  assert.equal(h.tools.get('session_compact'), undefined)
+  await setTools({ session_compact: true })
+  assert.ok(h.tools.get('session_compact'), 'enabling the archived group registers session_compact')
+  const local = h.state.services.sessionProviders.get('local')
+  assert.equal(local.capabilities.includes('compact'), true)
+  await setTools({ session_compact: false })
+  assert.equal(h.tools.get('session_compact'), undefined, 'disabling unregisters it again')
+  assert.equal(local.capabilities.includes('compact'), false)
+  assert.equal(typeof local.provider.compact, 'function', 'the provider method stays available for a later enable')
 })

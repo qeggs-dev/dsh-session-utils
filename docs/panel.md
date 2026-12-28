@@ -2,7 +2,7 @@
 
 插件的 Client half 在左侧栏注册全局面板 **会话工具 / Session Utils**（`sidebar.panellist` id `session-utils`，主视图 `main` key `session-utils`），打开后有 **工作区 / 会话 / 搜索会话** 三个页签。刷新 DSH Web 页面后生效；Host 的 UI 搜索接口随 Host 插件加载。
 
-界面采用现代卡片式布局：品牌图标页头、带矢量图标的胶囊页签、柔和边框与层次阴影、圆角输入与图标块、行悬停与按钮反馈、加载转圈、分组结果卡与空态图标。全部颜色、边框、阴影与状态色来自宿主主题 token，不写死亮暗配色；支持 `prefers-reduced-motion`（关闭过渡与旋转动画）和键盘 `:focus-visible` 聚焦环。中英文文案经 `ctx.locale` 注册，不依赖宿主私有组件。三个页签保持挂载，切换页签不会丢失筛选或搜索结果。每个操作都按当前 Peer 的权限门控；即使按钮被隐藏，Host / DSH Controller 仍会再次校验。
+界面采用现代卡片式布局：品牌图标页头、带矢量图标的胶囊页签、柔和边框与层次阴影、圆角输入与图标块、行左侧拖拽手柄与右侧三点菜单、圆角主题化自定义下拉、行悬停与按钮反馈、加载转圈、分组结果卡与空态图标。全部颜色、边框、阴影与状态色来自宿主主题 token，不写死亮暗配色；支持 `prefers-reduced-motion`（关闭过渡与旋转动画）和键盘 `:focus-visible` 聚焦环。中英文文案经 `ctx.locale` 注册，不依赖宿主私有组件。三个页签保持挂载，切换页签不会丢失筛选或搜索结果。每个操作都按当前 Peer 的权限门控；即使按钮被隐藏，Host / DSH Controller 仍会再次校验。
 
 ## 工作区
 
@@ -10,7 +10,7 @@
 - **添加工作区**：输入本机已存在目录的绝对路径与可选显示标题。已注册的路径直接复用（`WorkspaceCommand.create` 的幂等结果），不会重命名已有工作区；只有新建的工作区才应用标题。
 - **新建会话**：调用 `ctx.uiWorkspace.startSession(workspaceId)` 打开该工作区的空白会话，与侧栏新建按钮同一条路径；需要该工作区上的 `session/create`。
 - **重命名**：行内编辑，非空白；允许与其他工作区同名（DSH 0.4）。Enter 保存、Escape 取消；空白标题留在行内报错，不发请求。
-- **上移 / 下移**：调用 `ctx.workspaces.insertBefore(id, beforeId)`。上移放到前一项之前；下移放到后一项之后（已是最后一项时省略锚点移到末尾）。顺序与侧栏、Host 持久顺序保持同步；首尾不可移动方向禁用。
+- **拖动排序与菜单**：每行左侧有点阵拖拽手柄，按住手柄拖到另一行可在其上半区（之前）或下半区（之后）插入，通过 `ctx.workspaces.insertBefore(id, beforeId)` 持久化工作区顺序；拖到原位置不调用接口。右侧三点按钮展开主题化菜单，包含 **新建会话 / 重命名 / 上移 / 下移 / 删除**（首尾方向禁用）。菜单与下拉均支持点击外部或 Escape 关闭，拖拽时显示前后插入线与拖动行降低透明度。
 - **删除**：先显示行内确认，明确只注销工作区、目录与会话日志均保留；确认后调用 `ctx.workspaces.delete(workspaceId)`。删除后属于原工作区的会话变为未分组。
 - 权限：创建表单由 `useRemoteAccess('workspace/create')` 门控；行内新建会话、重命名、排序、删除分别由 `useWorkspaceAccess(id, 'session/create' | 'workspace/rename' | 'workspace/insertBefore' | 'workspace/delete')` 门控。
 - 所有写操作走 DSH 官方 Workspace Controller，因此侧栏、其他窗口和本面板会同步更新；失败时显示 Host 返回的可读消息，不吞异常。
@@ -18,9 +18,9 @@
 ## 会话
 
 - 实时读取 `useSessions` 与 `useWorkspaceAccess` 同源的 Workspace 快照；默认隐藏已归档会话，以及 `origin` 为 `subagent` / `side` 的会话。可勾选 **包含已归档会话**、**包含子代理会话**。
-- 筛选：输入框按标题、显示标题或会话 ID 做不区分大小写的包含匹配；工作区下拉支持全部工作区、未分组和逐个工作区（0.4 以工作区 `sessionIds` 记账为准，不使用 cwd 猜测）。
+- 筛选：输入框按标题、显示标题或会话 ID 做不区分大小写的包含匹配；工作区下拉为自绘圆角主题化列表（`role=listbox`，支持方向键/Enter/Escape 与点击外部关闭），支持全部工作区、未分组和逐个工作区（0.4 以工作区 `sessionIds` 记账为准，不使用 cwd 猜测）。
 - 排序：已置顶会话按置顶顺序置前，其余按 `updatedAt` 倒序；每次显示 30 条，可继续“再显示 30 个”。筛选条件变化时重置分页。
-- 行内操作（均在失败时显示可读错误）：
+- 行右侧三点菜单提供以下操作（选中后菜单关闭，均在失败时显示可读错误）：
   - **打开**：`ctx.uiWorkspace.openSession(sessionId)`；归档行的打开按钮禁用，先取消归档。
   - **置顶 / 取消置顶**：`ctx.uiWorkspace.pinSession / unpinSession`。
   - **标为未读 / 已读**：`ctx.uiSession.sessionStatus.mark(sessionId, unread)`；状态来自 `useSessionStatus`，归档行不显示该操作。阅读状态服务不存在时给出本地化不可用提示。
@@ -31,7 +31,7 @@
 
 ## 搜索会话
 
-- 顶部是专用搜索框（`input[type=search]`、`role="searchbox"`），下方可自行选择 **搜索范围**、**工作区范围**、以及区分大小写 / 包含已归档 / 包含子代理三个开关。Enter 或“搜索”提交，Esc 清空并收起结果；任意输入或范围变化都会清除旧结果并让仍在进行的旧请求响应失效。
+- 顶部是专用搜索框（`input[type=search]`、`role="searchbox"`），下方可自行选择 **搜索范围**、**工作区范围**（两者均为圆角主题化自定义下拉），以及区分大小写 / 包含已归档 / 包含子代理三个开关。Enter 或“搜索”提交，Esc 清空并收起结果；任意输入或范围变化都会清除旧结果并让仍在进行的旧请求响应失效。
 - 搜索范围覆盖 `session_search` 的全部 8 种：
 
   | 范围 | 界面文案 | 搜索内容 |

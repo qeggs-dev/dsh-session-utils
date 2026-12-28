@@ -3,7 +3,7 @@
 - 读的是**已提交**日志：`session_wait` 返回的是本轮的助手消息，不含未提交的流式增量。
 - `session_move` 在 DSH 0.4 中只改工作区归属，不因目录不同而更换 id；只有兼容 DSH 0.3 的跨目录重建分支才会换 id（旧版 header.cwd 约束）。
 - `session_model` 只改 DSH 的持久模型选择（provider / model / 显式 reasoning effort），不改全局默认、已准备好的当前步骤，也不能设置 temperature/maxTokens 等非会话字段；切换路由会改用新模型默认等级，显式 `null` 可清除旧覆盖。
-- `session_compact` 依赖可选的 `compaction` 服务且目标必须空闲（注册采用启动时立即探测 + `ctx.inject` + `internal/service` 晚挂载监听三路兜底，避免 DSH 服务晚于插件 apply 时漏注册）（非自己的运行中目标会先等完成，自己在活跃 turn 中会被拒绝）；它是模型摘要，不是本地截断，成功与否以 DSH 压缩事件/结果为准，调用方上下文不会在本轮立即变短。
+- `session_compact` 已归入「归档」分组并默认关闭、不注册；在设置页显式启用后才注册。执行依赖当前 Host 上下文里可用的可选 `compaction` 服务且目标必须空闲（DSH 0.4 中 compaction 属于 agent preset 作用域，Host 级插件可能看不到；非自己的运行中目标会先等完成，自己在活跃 turn 中会被拒绝）；服务缺失时返回可读错误。它是模型摘要，不是本地截断，成功与否以 DSH 压缩事件/结果为准，调用方上下文不会在本轮立即变短。
 - `session_archive` 归档后，目标会话的排队消息不会被执行（其 turn 以 `blocked` 结束）。
 - 工作区边界是进程级配置，不按会话记忆。
 - 新版会话管理器里仍属浏览器本地的状态不由 Host 工具代管：手动拖拽排序、分组/平铺与归档筛选、
@@ -53,8 +53,8 @@
 - `workspace_resolve` 的目录查询按 Host `findByMainDirectory` 返回全部匹配（DSH 0.4 允许多个工作区共享同名/共享目录），不创建、不改名；会话查询遵守默认工作区边界，跨工作区需显式 `workspace_id`。`workspace_info` 的资源可用性是本次调用时实时检查的结果。`workspace_check_resources` 只描述调用瞬间，Host 不监视目录。
 - `workspace_update_environment` 只替换默认环境的目录资源，不改写任何会话日志或归属；跟随该环境的会话从下一回合开始使用新目录。列表为空、重复目录或新条目不是现有目录时拒绝；已存储但暂时缺失的旧目录可以保留。`workspace_initialize_default` 依赖可选 `workspaceController.initializeDefault`，目录策略由 Host 配置和资格决定；不创建会话或消息。
 - `session_reorder` 只改工作区手动 `sessionIds` 顺序（`Workspace.insertSessionBefore`），不会改变浏览器本地拖拽状态、全局“最近更新”视图排序、归档/置顶或工作区归属；不在任何工作区记账中的会话需先用 `session_move` 挂靠。`session_ungroup` 只 detach 归属，保留会话/日志/归档/置顶，不能操作调用者自身或子代理。
-- 设置页按工具的两个开关（启用 / 审批）对 60 个工具入口生效（`session_utils_tools` 为只读、默认启用、默认无需审批；文档类工具统一归入「文档」分组）（`session_remove` 系列在旧 Host 不注册；`session_compact` / `session_cancel_*` 在对应可选服务缺失时不注册；命令工具运行时要求 `commands` 服务）。除 `session_remove` / `session_remove_archived` 外，新增工具默认同样注册；两个永久删除高危工具默认不注册（设置页「启用」为关），本地 provider 在禁用时不广告也不执行 `remove`，必须由用户在设置页显式启用；本地 provider 的能力随实际注册工具同步：可选服务缺失时不暴露 `compact` / `cancelSleep` / `cancelWait`（晚挂载后按 `PROVIDER_OPERATIONS` 顺序恢复），`remove` 在禁用时不广告；读/写审批默认按分类设置，是否调整审批由用户自行决定。
-- `session_utils_tools` 只读、默认启用、默认无需审批（`approval:false`）；列表包含被设置关闭而 `inactive` 的工具，以及因可选 Host 服务/接口缺失而 `unavailable` 的工具（如未挂载 compaction 时的 `session_compact`、无 `deleteSession` 时的 `session_remove*`），并给出未激活原因；`include_schemas:true` 才返回大型 schema。
+- 设置页按工具的两个开关（启用 / 审批）对 60 个工具入口生效（`session_utils_tools` 为只读、默认启用、默认无需审批；文档类工具统一归入「文档」分组）（`session_remove` 系列在旧 Host 不注册；`session_compact` 定义始终存在但默认关闭（归档）；`session_cancel_*` 在对应可选服务缺失时不注册；命令工具运行时要求 `commands` 服务）。`session_remove` / `session_remove_archived` 与归档的 `session_compact` 默认不注册（设置页「启用」为关），其余工具默认注册；本地 provider 在禁用时不广告也不执行 `remove` / `compact`，必须由用户在设置页显式启用；本地 provider 的能力随实际注册工具同步：可选服务缺失时不暴露 `cancelSleep` / `cancelWait`（晚挂载后按 `PROVIDER_OPERATIONS` 顺序恢复）；读/写审批默认按分类设置，是否调整审批由用户自行决定。
+- `session_utils_tools` 只读、默认启用、默认无需审批（`approval:false`）；列表包含被设置关闭而 `inactive` 的工具（包括归档组默认关闭的 `session_compact`），以及因可选 Host 服务/接口缺失而 `unavailable` 的工具（如无 `deleteSession` 时的 `session_remove*`、无 `sleepControl`/`waitControl` 时的 `session_cancel_*`），并给出未激活原因；`include_schemas:true` 才返回大型 schema。
 - 输入框 Token 总用量先用客户端已经收到的投影/会话列表行即时渲染，再用只读 `GET /session-utils/api/usage` 的 Host 权威聚合补齐旧/冷子代理（同一会话树与桶定义复用 `session_total_usage` 核心）；接口要求页面令牌与浏览器准入，只按请求的 `session_id` 读取日志，不写会话/配置、不审批、不调用模型。`mode: external` 的外部子代理不计入；只有可读但没有任何 token 用量的子代理（含读取失败的后代）才计入「尚无用量记录」，未读日志不展示，接口失败时回退客户端结果并标记可能偏小。必须保持 设置 → 性能与用量 为「详细」，简洁模式有意隐藏；如果旧的独立 `dsh-usage-total` 仍在 profile 启用会重复显示，应仅保留 Session Utils。
 
 - **永久删除与 live 会话（DSH 0.4.0-rc.1 实测）**：官方 `deleteSession` 可成功删除冷会话（存储日志目录删除、`session_exists=false`、搜索不再命中）；但对当前 Host 进程里仍有 live Agent 写句柄的普通会话，会因为 rc.1 只安装了取消回合/任务/定时/子代理的 `workspace/session-stop` 监听器、没有释放普通 Agent 写句柄的提供方而抛 `SessionAlreadyOwnedError`。工具对同进程 live 占用给出「重启 DSH 使其变冷后重试」的可读错误；批量清理会把它记入 `failed` 且不把它当作已删除。归档/置顶等注册表操作本身不受此影响。

@@ -5602,9 +5602,9 @@ test('session_utils_tools is a read-only unapproved tool listing the full catalo
   assert.equal(h.tools.has('session_utils_tools'), true, 'session_utils_tools registers by default')
   const result = await h.tools.get('session_utils_tools').execute({ description: 'inspect plugin tool catalog' }, h.exec)
   assert.equal(result.ok, true)
-  assert.equal(result.total, 63)
-  assert.equal(result.tools.length, 63)
-  assert.equal(new Set(result.tools.map((tool) => tool.name)).size, 63, 'every catalog tool appears once')
+  assert.equal(result.total, 66)
+  assert.equal(result.tools.length, 66)
+  assert.equal(new Set(result.tools.map((tool) => tool.name)).size, 66, 'every catalog tool appears once')
   assert.equal(h.state.calls.filter((call) => call.kind === 'approval').length, 0, 'listing tools asks for no approval')
   const byName = new Map(result.tools.map((tool) => [tool.name, tool]))
   const self = byName.get('session_utils_tools')
@@ -6648,4 +6648,384 @@ test('ssh-dshcli namespaced tools route to the remote provider and session_send 
   assert.equal(waited.produced, true)
   assert.equal(waited.turnEnd, 'completed')
   assert.deepEqual(waited.messages, [{ role: 'assistant', text: 'remote reply' }])
+})
+
+
+/** Decode every event frame already written to a fake SSE response. */
+function sseFrames(response) {
+  return response.chunks.join('').split('\n\n')
+    .map((block) => {
+      let event = 'message'
+      const data = []
+      for (const line of block.split('\n')) {
+        if (line.startsWith(':')) continue
+        if (line.startsWith('event:')) event = line.slice(6).trim()
+        else if (line.startsWith('data:')) data.push(line.slice(5).trimStart())
+      }
+      if (data.length === 0) return null
+      return { type: event, ...JSON.parse(data.join('\n')) }
+    })
+    .filter((frame) => frame !== null)
+}
+
+/** Wait until a predicate becomes true or the attempt budget runs out. */
+async function waitUntil(predicate, attempts = 200) {
+  for (let i = 0; i < attempts; i += 1) {
+    if (predicate()) return true
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  return predicate()
+}
+
+test('session_search_stream_* returns matched sessions in batches and ends with the authoritative summary', async () => {
+  const h = harness()
+  for (let i = 0; i < 5; i += 1) {
+    h.addSession('session-stream-' + i, {
+      summary: { updatedAt: 2000 - i },
+      events: [
+        { type: 'assistant/message', seq: 1, data: { message: { content: [{ type: 'text', text: 'streamneedle ' + i + ' streamneedle again' }] } } }
+      ]
+    })
+  }
+  const start = h.tools.get('session_search_stream_start')
+  const next = h.tools.get('session_search_stream_next')
+  const sync = h.tools.get('session_search')
+
+  await assert.rejects(() => start.execute({ description: 'test', pattern: '' }, h.exec), /non-empty/)
+  await assert.rejects(() => start.execute({ description: 'test', pattern: '([' , regex: true }, h.exec), /Invalid regular expression/)
+  await assert.rejects(() => start.execute({ description: 'test', pattern: 'x', workspace_id: 'ws-missing' }, h.exec), /Workspace "ws-missing" not found/)
+
+  const started = await start.execute({ description: 'test', pattern: 'streamneedle', mode: 'context', concurrency: 2 }, h.exec)
+  assert.equal(started.ok, true)
+  assert.match(started.searchId, /^sstream-/)
+  assert.equal(started.pattern, 'streamneedle')
+  assert.equal(started.mode, 'context')
+  assert.equal(started.regex, false)
+
+  const batches = []
+  let last
+  for (let guard = 0; guard < 10; guard += 1) {
+    last = await next.execute({ description: 'test', searchId: started.searchId, batch_size: 2, wait_ms: 5000 }, h.exec)
+    batches.push(last)
+    if (last.done) break
+  }
+  assert.equal(last.done, true)
+  assert.ok(batches.length >= 3 && batches.length <= 6, 'batches are bounded by batch_size and may return fewer ready sessions')
+  assert.equal(batches[0].done, false)
+  assert.ok(batches[0].returned >= 1 && batches[0].returned <= 4, 'returned counts matches in this batch')
+  assert.equal(last.total, 10)
+  assert.equal(last.scanned, 6, 'the seeded session plus five added sessions are scanned')
+  assert.equal(last.unreadable, 0)
+  assert.equal(last.capped, false)
+  assert.equal(last.stoppedEarly, false)
+  assert.equal(last.progress.completedSessions, 6)
+  assert.equal(last.progress.matchedSessions, 5)
+  assert.equal(last.progress.foundMatches, 10)
+  assert.equal(typeof last.durationMs, 'number')
+  for (const batch of batches) assert.ok(batch.sessions.length <= 2)
+
+  const emitted = batches.flatMap((batch) => batch.sessions)
+  assert.equal(emitted.reduce((sum, entry) => sum + entry.matches.length, 0), 10)
+  assert.equal(new Set(emitted.map((entry) => entry.sessionId)).size, 5)
+  assert.deepEqual(emitted.map((entry) => entry.index).sort((a, b) => a - b), [0, 1, 2, 3, 4])
+  assert.ok(emitted.every((entry) => entry.count === 2 && entry.matches.length === 2))
+
+  const full = await sync.execute({ description: 'test', pattern: 'streamneedle', mode: 'context', limit: { s: 0, e: -1 } }, h.exec)
+  assert.equal(last.total, full.total)
+  assert.equal(last.scanned, full.scanned)
+  assert.equal(last.unreadable, full.unreadable)
+  assert.equal(last.capped, full.capped)
+  assert.equal(last.stoppedEarly, full.stoppedEarly)
+  assert.deepEqual(
+    emitted.map((entry) => entry.sessionId).sort(),
+    full.sessions.map((entry) => entry.sessionId).sort()
+  )
+
+  await assert.rejects(
+    () => next.execute({ description: 'test', searchId: started.searchId, wait_ms: 0 }, h.exec),
+    /Unknown or expired stream search/
+  )
+  await assert.rejects(
+    () => h.tools.get('session_search_stream_cancel').execute({ description: 'test', searchId: started.searchId }, h.exec),
+    /Unknown or expired stream search/
+  )
+})
+
+test('session_search_stream_next waits, times out with progress, then reports done', async () => {
+  const h = harness()
+  h.addSession('session-slow', {
+    summary: { updatedAt: 2000 },
+    events: [{ type: 'assistant/message', seq: 1, data: { message: { content: [{ type: 'text', text: 'slowneedle' }] } } }]
+  })
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const originalList = h.ctx.sessionController.list
+  h.ctx.sessionController.list = async () => {
+    await gate
+    return originalList()
+  }
+  const start = h.tools.get('session_search_stream_start')
+  const next = h.tools.get('session_search_stream_next')
+  const started = await start.execute({ description: 'test', pattern: 'slowneedle', mode: 'context' }, h.exec)
+
+  const immediate = await next.execute({ description: 'test', searchId: started.searchId, wait_ms: 0 }, h.exec)
+  assert.equal(immediate.timedOut, true)
+  assert.equal(immediate.done, false)
+  assert.deepEqual(immediate.sessions, [])
+  assert.equal(immediate.progress.completedSessions, 0)
+  assert.equal(immediate.progress.totalSessions, undefined, 'the candidate total is not known until listing finishes')
+
+  const timedOut = await next.execute({ description: 'test', searchId: started.searchId, wait_ms: 30 }, h.exec)
+  assert.equal(timedOut.timedOut, true)
+  assert.equal(timedOut.done, false)
+  assert.deepEqual(timedOut.sessions, [])
+
+  release()
+  let final
+  const seen = []
+  for (let guard = 0; guard < 10; guard += 1) {
+    final = await next.execute({ description: 'test', searchId: started.searchId, batch_size: 5, wait_ms: 5000 }, h.exec)
+    seen.push(...final.sessions)
+    if (final.done) break
+  }
+  assert.equal(final.done, true)
+  assert.equal(final.total, 1)
+  assert.equal(final.scanned, 2, 'the seeded session is scanned alongside the added one')
+  assert.equal(final.progress.totalSessions, 2)
+  assert.equal(final.progress.completedSessions, 2)
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].sessionId, 'session-slow')
+  assert.equal(seen[0].matches[0].match, 'slowneedle')
+  h.ctx.sessionController.list = originalList
+})
+
+test('session_search_stream_* isolates owners, cancels waiters and enforces limits', async () => {
+  const h = harness()
+  h.addSession('session-stream-owner', {
+    events: [{ type: 'assistant/message', seq: 1, data: { message: { content: [{ type: 'text', text: 'ownerneedle' }] } } }]
+  })
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const originalList = h.ctx.sessionController.list
+  h.ctx.sessionController.list = async () => {
+    await gate
+    return originalList()
+  }
+  const start = h.tools.get('session_search_stream_start')
+  const next = h.tools.get('session_search_stream_next')
+  const cancel = h.tools.get('session_search_stream_cancel')
+  const otherExec = { ...h.exec, agent: { id: 'session-other-owner', session: { id: 'session-other-owner' } } }
+
+  const started = await start.execute({ description: 'test', pattern: 'ownerneedle', mode: 'context' }, h.exec)
+  await assert.rejects(() => next.execute({ description: 'test', searchId: started.searchId, wait_ms: 0 }, otherExec), /Unknown or expired stream search/)
+  await assert.rejects(() => cancel.execute({ description: 'test', searchId: started.searchId }, otherExec), /Unknown or expired stream search/)
+  await assert.rejects(() => next.execute({ description: 'test', searchId: 'sstream-missing', wait_ms: 0 }, h.exec), /Unknown or expired stream search/)
+  await assert.rejects(() => cancel.execute({ description: 'test', searchId: 'sstream-missing' }, h.exec), /Unknown or expired stream search/)
+  await assert.rejects(() => next.execute({ description: 'test', searchId: '   ', wait_ms: 0 }, h.exec), /searchId is required/)
+  await assert.rejects(() => cancel.execute({ description: 'test', searchId: '   ' }, h.exec), /searchId is required/)
+
+  const waiting = next.execute({ description: 'test', searchId: started.searchId, wait_ms: 5000 }, h.exec)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const cancelled = await cancel.execute({ description: 'test', searchId: started.searchId }, h.exec)
+  assert.deepEqual(plain(cancelled), { ok: true, searchId: started.searchId, cancelled: true, purpose: 'test' })
+  const waitedResult = await waiting
+  assert.equal(waitedResult.cancelled, true)
+  assert.equal(waitedResult.done, true)
+  assert.deepEqual(plain(waitedResult.sessions), [])
+  await assert.rejects(() => next.execute({ description: 'test', searchId: started.searchId, wait_ms: 0 }, h.exec), /Unknown or expired/)
+  await assert.rejects(() => cancel.execute({ description: 'test', searchId: started.searchId }, h.exec), /Unknown or expired/)
+
+  const limitJobs = []
+  for (let i = 0; i < 4; i += 1) {
+    limitJobs.push((await start.execute({ description: 'test', pattern: 'limitneedle', mode: 'context' }, h.exec)).searchId)
+  }
+  await assert.rejects(
+    () => start.execute({ description: 'test', pattern: 'limitneedle', mode: 'context' }, h.exec),
+    /Too many active stream searches for this Session/
+  )
+  for (const id of limitJobs) await cancel.execute({ description: 'test', searchId: id }, h.exec)
+
+  h.ctx.sessionController.list = async () => {
+    await gate
+    return originalList()
+  }
+  const jobs = []
+  let globalRejected = false
+  for (let owner = 0; owner < 5; owner += 1) {
+    const exec = { ...h.exec, agent: { id: 'session-owner-' + owner, session: { id: 'session-owner-' + owner } } }
+    for (let index = 0; index < 4; index += 1) {
+      try {
+        const row = await start.execute({ description: 'test', pattern: 'globalneedle', mode: 'context' }, exec)
+        jobs.push({ exec, id: row.searchId })
+      } catch (failure) {
+        assert.match(String(failure.message), /Too many active stream searches \(16\)/)
+        assert.equal(owner, 4)
+        assert.equal(index, 0)
+        globalRejected = true
+        break
+      }
+    }
+  }
+  assert.equal(globalRejected, true, 'the seventeenth live stream search is refused')
+  assert.equal(jobs.length, 16, 'the global cap admits exactly sixteen live stream searches')
+  for (const job of jobs) await cancel.execute({ description: 'test', searchId: job.id }, job.exec)
+  release()
+  h.ctx.sessionController.list = originalList
+})
+
+test('sessionUtils.searchStream emits start/session/progress/done and aborts cleanly', async () => {
+  const h = harness()
+  for (let i = 0; i < 3; i += 1) {
+    h.addSession('session-gen-' + i, {
+      summary: { updatedAt: 2000 - i },
+      events: [{ type: 'assistant/message', seq: 1, data: { message: { content: [{ type: 'text', text: 'genneedle ' + i }] } } }]
+    })
+  }
+  const api = h.ctx.get('sessionUtils')
+  assert.equal(typeof api.searchStream, 'function')
+  const frames = []
+  for await (const frame of api.searchStream({ pattern: 'genneedle', mode: 'context' })) frames.push(frame)
+  const types = frames.map((frame) => frame.type)
+  assert.equal(types[0], 'start')
+  assert.equal(types.at(-1), 'done')
+  assert.ok(types.includes('session'))
+  assert.ok(types.includes('progress'))
+  assert.equal(frames[0].totalSessions, 4)
+  assert.equal(frames[0].pattern, 'genneedle')
+  assert.equal(frames[0].mode, 'context')
+  const matched = frames.filter((frame) => frame.type === 'session')
+  assert.equal(matched.length, 3)
+  assert.ok(matched.every((frame) => Number.isInteger(frame.index) && frame.matches.length === 1))
+  const done = frames.at(-1).result
+  const syncResult = await h.tools.get('session_search').execute({ description: 'test', pattern: 'genneedle', mode: 'context', limit: { s: 0, e: -1 } }, h.exec)
+  for (const key of ['ok', 'pattern', 'mode', 'regex', 'total', 'returned', 'truncated', 'range', 'capped', 'stoppedEarly', 'scanned', 'unreadable', 'sessions']) {
+    assert.deepEqual(plain(done[key]), plain(syncResult[key]), 'stream done.' + key)
+  }
+
+  const preAborted = []
+  for await (const frame of api.searchStream({ pattern: 'genneedle', mode: 'context' }, { signal: AbortSignal.abort() })) preAborted.push(frame)
+  assert.deepEqual(preAborted, [], 'a pre-aborted signal ends the stream without frames or a throw')
+
+  const controller = new AbortController()
+  const iterator = api.searchStream({ pattern: 'genneedle', mode: 'context' }, { signal: controller.signal })[Symbol.asyncIterator]()
+  const first = await iterator.next()
+  assert.equal(first.done, false)
+  assert.equal(first.value.type, 'start')
+  controller.abort()
+  const next = await iterator.next()
+  assert.equal(next.done, true)
+  await new Promise((resolve) => setImmediate(resolve))
+})
+
+test('UI streamed search route emits SSE frames and matches the JSON search result', async () => {
+  const h = harness({ webServer: true })
+  h.addSession('session-sse-a', {
+    summary: { updatedAt: 2000 },
+    events: [{ type: 'assistant/message', seq: 1, data: { message: { content: [{ type: 'text', text: 'sseneedle alpha sseneedle beta' }] } } }]
+  })
+  h.addSession('session-sse-b', {
+    summary: { updatedAt: 1000 },
+    events: [{ type: 'assistant/message', seq: 1, data: { message: { content: [{ type: 'text', text: 'sseneedle gamma' }] } } }]
+  })
+  const route = '/session-utils/api/search/stream'
+  assert.equal(h.webRoutes.has(route), true)
+  const token = JSON.parse((await callApi(h, '/session-utils/api/token')).payload).token
+  const post = (body, headers = {}) => ({
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-dsh-session-utils': token, ...headers },
+    body: typeof body === 'string' ? body : JSON.stringify(body)
+  })
+
+  let response = await callApi(h, route)
+  assert.equal(response.status, 405)
+  response = await callApi(h, route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+  assert.equal(response.status, 403)
+  response = await callApi(h, route, post({ pattern: 'x' }, { origin: 'http://evil.example' }))
+  assert.equal(response.status, 403)
+  response = await callApi(h, route, post('{broken'))
+  assert.equal(response.status, 400)
+  assert.match(response.payload, /invalid JSON body/)
+  response = await callApi(h, route, post([]))
+  assert.equal(response.status, 400)
+  assert.match(response.payload, /must be a JSON object/)
+  response = await callApi(h, route, post({ pattern: '' }))
+  assert.equal(response.status, 400)
+  assert.match(response.payload, /non-empty search text or a regular expression/)
+  response = await callApi(h, route, post({ pattern: 'x', mode: 'bogus' }))
+  assert.equal(response.status, 400)
+  response = await callApi(h, route, post({ pattern: 'x', workspace_id: 42 }))
+  assert.equal(response.status, 400)
+
+  const headers = await panelAuth(h)
+  await panelPost(h, '/session-utils/api/tools', headers, { tools: { session_search: false } })
+  response = await callApi(h, route, post({ pattern: 'sseneedle', mode: 'context' }))
+  assert.equal(response.status, 409)
+  assert.equal(JSON.parse(response.payload).code, 'tool-unavailable')
+  await panelPost(h, '/session-utils/api/tools', headers, { tools: { session_search: true } })
+  await panelPost(h, '/session-utils/api/approval', headers, { approval: { session_search: true } })
+  response = await callApi(h, route, post({ pattern: 'sseneedle', mode: 'context', confirm: false }))
+  assert.equal(response.status, 428)
+  assert.equal(JSON.parse(response.payload).code, 'approval-required')
+  await panelPost(h, '/session-utils/api/approval', headers, { approval: { session_search: false } })
+
+  const body = { pattern: 'sseneedle', mode: 'context', limit: 50 }
+  const streamed = await callApi(h, route, post(body))
+  assert.equal(streamed.status, 200)
+  assert.match(streamed.headers['content-type'], /^text\/event-stream/)
+  assert.equal(streamed.headers['cache-control'], 'no-cache, no-transform')
+  assert.equal(streamed.headers['x-accel-buffering'], 'no')
+  assert.equal(streamed.flushed, true)
+  const frames = sseFrames(streamed)
+  assert.ok(frames.length >= 4, 'start, session, progress and done frames are written')
+  assert.equal(frames[0].type, 'start')
+  assert.equal(frames[0].totalSessions, 3)
+  assert.equal(frames.at(-1).type, 'done')
+  assert.ok(frames.some((frame) => frame.type === 'session'))
+  assert.ok(frames.some((frame) => frame.type === 'progress'))
+  const emitted = frames.filter((frame) => frame.type === 'session').map((frame) => frame.sessionId).sort()
+  assert.deepEqual(emitted, ['session-sse-a', 'session-sse-b'])
+  const done = frames.at(-1).result
+  const plainResult = JSON.parse((await callApi(h, '/session-utils/api/search', post(body))).payload)
+  for (const key of ['ok', 'pattern', 'mode', 'regex', 'total', 'returned', 'truncated', 'range', 'capped', 'stoppedEarly', 'scanned', 'unreadable', 'sessions']) {
+    assert.deepEqual(plain(done[key]), plain(plainResult[key]), 'done.' + key)
+  }
+  assert.equal(done.total, 3)
+  assert.equal(done.returned, 3)
+  assert.equal(done.sessions.length, 2)
+
+  const errored = await callApi(h, route, post({ pattern: '([', regex: true }))
+  assert.equal(errored.status, 200, 'errors raised after the SSE header become an error frame')
+  const errorFrames = sseFrames(errored)
+  assert.equal(errorFrames.at(-1).type, 'error')
+  assert.match(errorFrames.at(-1).error, /Invalid regular expression/)
+})
+
+test('UI streamed search route aborts the scan when the connection closes', async () => {
+  const h = harness({ webServer: true })
+  h.addSession('session-sse-close', {
+    events: [{ type: 'assistant/message', seq: 1, data: { message: { content: [{ type: 'text', text: 'closeneedle' }] } } }]
+  })
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const originalList = h.ctx.sessionController.list
+  h.ctx.sessionController.list = async () => {
+    await gate
+    return originalList()
+  }
+  const token = JSON.parse((await callApi(h, '/session-utils/api/token')).payload).token
+  const response = await callApi(h, '/session-utils/api/search/stream', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-dsh-session-utils': token },
+    body: JSON.stringify({ pattern: 'closeneedle', mode: 'context' }),
+    wait: false
+  })
+  assert.equal(await waitUntil(() => response.status === 200), true)
+  assert.equal(response.flushed, true)
+  response.emit('close')
+  release()
+  await response.finished
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(response.writableEnded, true)
+  assert.deepEqual(response.chunks, [], 'no frames are written after the peer closed')
+  h.ctx.sessionController.list = originalList
 })

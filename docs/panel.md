@@ -41,7 +41,7 @@
 
 ## 搜索会话
 
-- 顶部是专用搜索框（`input[type=search]`、`role="searchbox"`），下方可自行选择 **搜索范围**、**工作区范围**（两者均为圆角主题化自定义下拉），以及区分大小写 / 包含已归档 / 包含子代理三个开关。Enter 或“搜索”提交，Esc 清空并收起结果；任意输入或范围变化都会清除旧结果并让仍在进行的旧请求响应失效。
+- 顶部是专用搜索框（`input[type=search]`、`role="searchbox"`），下方可自行选择 **搜索范围**、**工作区范围**（两者均为圆角主题化自定义下拉），以及区分大小写 / 包含已归档 / 包含子代理三个开关。Enter 或“搜索”提交，Esc 清空并收起结果；任意输入或范围变化都会清除旧结果并让仍在进行的旧请求响应失效。搜索中提供「取消搜索」按钮，卸载面板或切换查询时也会中止在途请求。
 - 搜索范围覆盖 `session_search` 的全部 8 种：
 
   | 范围 | 界面文案 | 搜索内容 |
@@ -57,6 +57,7 @@
 
 - 搜索方式：默认按普通文本（字面子串）搜索；勾选 **正则表达式** 后 `pattern` 按正则解析（请求体 `regex: true`）。`区分大小写`、`包含已归档会话`、`包含子代理会话` 固定发送对应布尔值。
 - 选择范围后会显示一行范围说明；工作区范围支持全部工作区与逐个工作区。
+- 流式展示：优先调用 `POST /session-utils/api/search/stream`（SSE）。收到 `start`/`session`/`progress` 帧时立即显示「已扫描 N/M 个会话，已找到 K 条匹配」与已返回的会话卡片（标为临时结果、按原始扫描 `index` 排序）；`session` 帧先于预算/切片裁剪，因此卡片与计数以 `done` 帧结果为准，收到 `done` 后替换为最终权威汇总。`error` 帧展示为搜索失败并清除临时结果。旧 Host 没有流式动作时自动回退到一次性 `POST /session-utils/api/search`。
 - 结果按会话分组：显示总匹配数、已显示条数、会话数、耗时、扫描预算/截断/未读取提示；每组列出标题、工作区、会话 ID、匹配数以及匹配的事件类型、角色、序号与片段。点击会话标题通过 `ctx.uiWorkspace.openSession` 打开会话。
 - UI 每次最多显示前 50 条匹配（`limit: 50`）；`total` 仍统计所有匹配，超出时提示仅显示前 N 条。页面发出的请求带页面令牌（`x-dsh-session-utils`），校验浏览器准入、Origin 与令牌；这是用户在界面里手动执行的只读操作，不经过 Agent 工具审批，也不写会话日志。
 
@@ -76,11 +77,22 @@
 
 ### Host UI 接口：`POST /session-utils/api/search`
 
-搜索框的 Host 入口，复用 `session_search` 的只读核心 `runSessionSearch()`，不是第二套搜索逻辑；流式（有界批次解压、类型前置过滤、预算提前停止）与 worker 堆上限对工具和搜索框同时生效。
+搜索框的 Host 入口，复用 `session_search` 的只读核心，不是第二套搜索逻辑；有界批次解压、类型前置过滤、预算提前停止与 worker 堆上限对工具和搜索框同时生效。
 
 - 鉴权：先 `GET /session-utils/api/token`（浏览器准入）取页面令牌；POST 必须带 `x-dsh-session-utils`，且 Origin 须为同源/桌面页或省略。禁止来源返回 403。
 - 请求 JSON：`pattern`（必填非空文本）、可选 `regex`（默认 false；为 true 时 `pattern` 是正则表达式）、`mode`（8 种枚举之一，默认 `session_log`）、`workspace_id`、`case_sensitive`、`include_archived`、`include_subagents`、`limit`、`max_sessions`、`max_scan`、`concurrency`、`confirm`（工具 `session_search` 开启审批时须为 true）。
 - 响应：与 `session_search` 结果相同（`ok`、`pattern`、`mode`、`regex`、`total`、`returned`、`truncated`、`sessions` 等）；空 pattern、非法 mode/JSON、`regex: true` 时的非法正则、未知工作区返回 400 与可读 `error`（默认文本模式下 `([` 等输入按字面处理，不会报非法正则）。该接口不注册给模型，只是 UI 的只读传输层。
+
+### Host UI 接口：`POST /session-utils/api/search/stream`
+
+与 `/api/search` 相同的鉴权、请求体校验与工具门控（`session_search` 停用返回 409 `tool-unavailable`，审批开启而未确认返回 428 `approval-required`，校验失败仍返回 400 JSON），成功后以 `text/event-stream` 分块返回：
+
+- `event: start` —— `{ totalSessions, pattern, mode, regex }`
+- `event: session` —— 每个匹配会话：`{ index, sessionId, title?, workspace?, count, matches }`（按完成顺序；临时结果，最终以 `done` 为准）
+- `event: progress` —— `{ completedSessions, totalSessions, foundMatches, scanned, unreadable, matchedSessions, elapsedMs }`
+- `event: done` —— `{ result }`，`result` 与同参数 `/api/search` 的结果一致，随后连接结束
+- `event: error` —— 响应头已发出后的运行期错误（如非法正则）：`{ error }`
+- 每 15 秒写一行 `: keep-alive` 注释；客户端断开（`response close` / `request abort`）会中止后台搜索与 worker。
 
 ### Host UI 接口：会话管理详情 / 模型目录 / 操作
 

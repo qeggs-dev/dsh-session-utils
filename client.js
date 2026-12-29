@@ -340,7 +340,8 @@ window.__ModuleLoader__.load({
         labelKey: 'groupSessionRead',
         tools: Object.freeze([
           'session_list', 'session_exists', 'session_info', 'session_active', 'session_subagent_list',
-          'session_last_step', 'session_search', 'session_history', 'session_state', 'session_queue',
+          'session_last_step', 'session_search', 'session_search_stream_start', 'session_search_stream_next',
+          'session_search_stream_cancel', 'session_history', 'session_state', 'session_queue',
           'session_projections', 'session_command_list', 'session_total_usage', 'session_model_catalog'
         ])
       },
@@ -572,6 +573,9 @@ window.__ModuleLoader__.load({
       'tv.title.session_total_usage': '会话用量',
       'tv.title.session_subagent_list': '子代理列表',
       'tv.title.session_search': '搜索会话',
+      'tv.title.session_search_stream_start': '启动流式搜索',
+      'tv.title.session_search_stream_next': '读取下一批搜索结果',
+      'tv.title.session_search_stream_cancel': '取消流式搜索',
       'tv.title.session_exists': '检查会话',
       'tv.title.session_create': '创建会话',
       'tv.title.session_set_info': '更新会话信息',
@@ -648,6 +652,9 @@ window.__ModuleLoader__.load({
       'tv.title.session_total_usage': 'Session usage',
       'tv.title.session_subagent_list': 'List subagents',
       'tv.title.session_search': 'Search sessions',
+      'tv.title.session_search_stream_start': 'Start streamed search',
+      'tv.title.session_search_stream_next': 'Read next search batch',
+      'tv.title.session_search_stream_cancel': 'Cancel streamed search',
       'tv.title.session_exists': 'Check session',
       'tv.title.session_create': 'Create session',
       'tv.title.session_set_info': 'Update session info',
@@ -773,6 +780,9 @@ window.__ModuleLoader__.load({
       'ui.search.scopeHint.non_user_input': '匹配其他会话或插件发来的非用户消息。',
       'ui.search.scopeHint.session_log': '匹配所有事件类型及其原始数据，范围最广。',
       'ui.search.required': '请输入要搜索的文本。',
+      'ui.search.cancel': '取消搜索',
+      'ui.search.progress': '已扫描 {completed}/{total} 个会话，已找到 {found} 条匹配',
+      'ui.search.partialSummary': '已找到 {sessions} 个匹配会话，仍在搜索…',
       'ui.gate.unavailable': '工具 {tool} 未注册或已停用，此功能不可用。',
       'ui.gate.approval': '工具 {tool} 需要审批，确认执行此操作？',
       'ui.gate.confirm': '确认',
@@ -1083,6 +1093,9 @@ window.__ModuleLoader__.load({
       'ui.search.scopeHint.non_user_input': 'Matches user-role messages from other sessions or plugins.',
       'ui.search.scopeHint.session_log': 'Matches every event type and its raw data; broadest scope.',
       'ui.search.required': 'Enter text to search for.',
+      'ui.search.cancel': 'Cancel search',
+      'ui.search.progress': 'Scanned {completed}/{total} sessions, found {found} matches',
+      'ui.search.partialSummary': '{sessions} matching sessions so far, still searching…',
       'ui.gate.unavailable': 'Tool {tool} is not registered or is disabled, so this feature is unavailable.',
       'ui.gate.approval': 'Tool {tool} requires approval. Run this action?',
       'ui.gate.confirm': 'Confirm',
@@ -1417,6 +1430,100 @@ window.__ModuleLoader__.load({
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body)
       })
+    }
+
+    /**
+     * Post one JSON body to a Server-Sent Events endpoint and feed each event
+     * frame to onFrame until the final done frame.
+     *
+     * @param {string} url - endpoint path, same origin.
+     * @param {object} body - request payload.
+     * @param {{ onFrame?: (frame: object) => void, signal?: AbortSignal }} [options] - frame sink and abort signal.
+     * @returns {Promise<object>} the final done result.
+     */
+    function apiStream(url, body, options = {}) {
+      return (async () => {
+        if (API_TOKEN.current === '') {
+          const tokenResponse = await fetch(TOKEN_URL, { cache: 'no-store', signal: options?.signal })
+          if (!tokenResponse.ok) throw new Error(`token HTTP ${tokenResponse.status}`)
+          const tokenBody = await tokenResponse.json()
+          if (typeof tokenBody?.token !== 'string' || tokenBody.token === '') throw new Error('missing token')
+          API_TOKEN.current = tokenBody.token
+        }
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', [TOKEN_HEADER]: API_TOKEN.current },
+          body: JSON.stringify(body),
+          ...(options?.signal === undefined ? {} : { signal: options.signal })
+        })
+        if (response.status === 403) {
+          API_TOKEN.current = ''
+          throw new Error('forbidden')
+        }
+        if (!response.ok) {
+          const failure = await response.json().catch(() => ({}))
+          throw new Error(typeof failure?.error === 'string' ? failure.error : `HTTP ${response.status}`)
+        }
+        const onFrame = typeof options?.onFrame === 'function' ? options.onFrame : () => {}
+        const accept = (frame) => {
+          onFrame(frame)
+          if (frame.type === 'error') {
+            throw new Error(typeof frame.error === 'string' && frame.error.length > 0 ? frame.error : 'search stream failed')
+          }
+          if (frame.type === 'done') return frame.result
+          return undefined
+        }
+        if (response.body !== null && typeof response.body?.getReader === 'function') {
+          const reader = response.body.getReader()
+          const decoder = new TextDecoder()
+          let buffer = ''
+          try {
+            while (true) {
+              const chunk = await reader.read()
+              if (chunk.done === true) break
+              buffer += decoder.decode(chunk.value, { stream: true })
+              while (true) {
+                const cut = buffer.indexOf('\n\n')
+                if (cut < 0) break
+                const rawFrame = buffer.slice(0, cut)
+                buffer = buffer.slice(cut + 2)
+                let event = 'message'
+                const dataLines = []
+                for (const line of rawFrame.split('\n')) {
+                  if (line.startsWith(':')) continue
+                  if (line.startsWith('event:')) event = line.slice(6).trim()
+                  else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart())
+                }
+                if (dataLines.length === 0) continue
+                let payload
+                try {
+                  payload = JSON.parse(dataLines.join('\n'))
+                } catch {
+                  continue
+                }
+                const frame = {
+                  ...(payload !== null && typeof payload === 'object' && !Array.isArray(payload) ? payload : {}),
+                  type: event
+                }
+                const final = accept(frame)
+                if (final !== undefined) return final
+              }
+            }
+          } finally {
+            try {
+              reader.releaseLock?.()
+            } catch {
+              // Already released.
+            }
+          }
+        } else {
+          const payload = await response.json().catch(() => null)
+          if (payload === null || typeof payload !== 'object') throw new Error('invalid search response')
+          onFrame({ type: 'done', result: payload })
+          return payload
+        }
+        throw new Error('Search stream ended before completion.')
+      })()
     }
 
     /* --- UI/tool capability contract --------------------------------------- */
@@ -3612,6 +3719,9 @@ window.__ModuleLoader__.load({
       session_total_usage: { icon: 'IconDataOutlineRegular' },
       session_subagent_list: { icon: 'IconAgentsOutlineRegular' },
       session_search: { icon: 'IconSearchOutlineRegular' },
+      session_search_stream_start: { icon: 'IconSearchOutlineRegular' },
+      session_search_stream_next: { icon: 'IconPlayOutlineRegular' },
+      session_search_stream_cancel: { icon: 'IconStopFillRegular' },
       session_exists: { icon: 'IconQuestionOutlineRegular' },
       session_create: { icon: 'IconNewChatOutlineRegular' },
       session_set_info: { icon: 'IconEditOutlineRegular' },
@@ -3888,6 +3998,8 @@ window.__ModuleLoader__.load({
     const UI_PANEL_ID = 'session-utils'
     /** Host UI search endpoint; the same read-only core backs session_search. */
     const UI_SEARCH_URL = '/session-utils/api/search'
+    /** Host UI streamed search endpoint (Server-Sent Events per completed session). */
+    const UI_SEARCH_STREAM_URL = '/session-utils/api/search/stream'
     /** Host endpoints backing the session management dialog. */
     const UI_SESSION_DETAIL_URL = '/session-utils/api/session/detail'
     const UI_SESSION_MODELS_URL = '/session-utils/api/session/models'
@@ -3924,7 +4036,7 @@ window.__ModuleLoader__.load({
      * existing one). Rename, delete and reorder use the controller's authorized
      * commands so permissions and the live workspace stream stay authoritative.
      */
-    function createPanelActions(workspaces, openSession, post, get) {
+    function createPanelActions(workspaces, openSession, post, get, stream) {
       return {
         async createWorkspace(input) {
           const path = typeof input?.path === 'string' ? input.path.trim() : ''
@@ -3958,6 +4070,17 @@ window.__ModuleLoader__.load({
         },
         searchSessions(payload) {
           return post(UI_SEARCH_URL, payload)
+        },
+        searchSessionsStream(payload, options = {}) {
+          if (typeof stream === 'function') return stream(UI_SEARCH_STREAM_URL, payload, options)
+          const onFrame = typeof options?.onFrame === 'function' ? options.onFrame : () => {}
+          return Promise.resolve(post(UI_SEARCH_URL, payload)).then((result) => {
+            onFrame({ type: 'done', result })
+            return result
+          }, (failure) => {
+            onFrame({ type: 'error', error: uiErrorMessage(failure) })
+            throw failure
+          })
         },
         archiveAllSessions(workspaceId) {
           if (typeof workspaces.archiveAllSessions !== 'function') {
@@ -4738,42 +4861,138 @@ window.__ModuleLoader__.load({
       const [includeSubagents, setIncludeSubagents] = React.useState(false)
       const [searching, setSearching] = React.useState(false)
       const [result, setResult] = React.useState(null)
+      const [partial, setPartial] = React.useState(null)
+      const [progress, setProgress] = React.useState(null)
       const [error, setError] = React.useState('')
       const [approvalPayload, setApprovalPayload] = React.useState(null)
       const requestSeq = React.useRef(0)
+      const abortRef = React.useRef(null)
       const searchCap = cap('panel.search')
 
+      const abortActive = () => {
+        if (abortRef.current === null) return
+        try {
+          abortRef.current.abort()
+        } catch {
+          // Already aborted.
+        }
+        abortRef.current = null
+      }
       const cancelPending = () => {
         requestSeq.current += 1
+        abortActive()
         setSearching(false)
         setResult(null)
+        setPartial(null)
+        setProgress(null)
         setError('')
         setApprovalPayload(null)
       }
-      React.useEffect(() => () => { requestSeq.current += 1 }, [])
+      React.useEffect(() => () => {
+        requestSeq.current += 1
+        abortActive()
+      }, [])
       React.useEffect(() => {
         if (workspaceId !== '' && !workspaces.some((workspace) => uiWorkspaceId(workspace) === workspaceId)) {
           setWorkspaceId('')
           requestSeq.current += 1
+          abortActive()
           setSearching(false)
           setResult(null)
+          setPartial(null)
+          setProgress(null)
         }
       }, [workspaceId, workspaces])
 
       const runSearch = async (payload) => {
         if (searching) return
         const ticket = ++requestSeq.current
+        abortActive()
+        const controller = typeof AbortController === 'function' ? new AbortController() : null
+        abortRef.current = controller
         setSearching(true)
         setError('')
         setResult(null)
+        setPartial(null)
+        setProgress(null)
+        let sawDone = false
+        const isCurrent = () => ticket === requestSeq.current
+        const onFrame = (frame) => {
+          if (!isCurrent() || frame === null || typeof frame !== 'object') return
+          if (frame.type === 'start') {
+            setProgress({
+              completedSessions: 0,
+              totalSessions: typeof frame.totalSessions === 'number' ? frame.totalSessions : 0,
+              foundMatches: 0,
+              elapsedMs: 0
+            })
+            return
+          }
+          if (frame.type === 'session') {
+            const entry = {
+              sessionId: frame.sessionId,
+              ...(frame.title === undefined ? {} : { title: frame.title }),
+              ...(frame.workspace === undefined ? {} : { workspace: frame.workspace }),
+              count: frame.count,
+              matches: Array.isArray(frame.matches) ? frame.matches : [],
+              index: typeof frame.index === 'number' ? frame.index : 0
+            }
+            setPartial((previous) => {
+              const next = Array.isArray(previous) ? previous.filter((row) => row.sessionId !== entry.sessionId) : []
+              next.push(entry)
+              next.sort((a, b) => a.index - b.index)
+              return next
+            })
+            return
+          }
+          if (frame.type === 'progress') {
+            setProgress({
+              completedSessions: typeof frame.completedSessions === 'number' ? frame.completedSessions : 0,
+              totalSessions: typeof frame.totalSessions === 'number' ? frame.totalSessions : 0,
+              foundMatches: typeof frame.foundMatches === 'number' ? frame.foundMatches : 0,
+              matchedSessions: typeof frame.matchedSessions === 'number' ? frame.matchedSessions : 0,
+              elapsedMs: typeof frame.elapsedMs === 'number' ? frame.elapsedMs : 0
+            })
+            return
+          }
+          if (frame.type === 'done') {
+            sawDone = true
+            if (frame.result !== null && typeof frame.result === 'object') setResult(frame.result)
+            setPartial(null)
+            setProgress(null)
+            return
+          }
+          if (frame.type === 'error') {
+            throw new Error(typeof frame.error === 'string' && frame.error.length > 0 ? frame.error : 'search stream failed')
+          }
+        }
         try {
-          const body = await actions.searchSessions(payload)
-          if (ticket !== requestSeq.current) return
-          setResult(body)
+          let body
+          if (typeof actions.searchSessionsStream === 'function') {
+            body = await actions.searchSessionsStream(payload, {
+              onFrame,
+              ...(controller === null ? {} : { signal: controller.signal })
+            })
+          } else {
+            body = await actions.searchSessions(payload)
+          }
+          if (!isCurrent()) return
+          if (!sawDone && body !== null && typeof body === 'object') {
+            setResult(body)
+            setPartial(null)
+            setProgress(null)
+          }
         } catch (failure) {
-          if (ticket === requestSeq.current) setError(t('ui.search.failed', { message: uiErrorMessage(failure) }))
+          if (!isCurrent()) return
+          if (controller?.signal?.aborted === true || (failure !== null && typeof failure === 'object' && failure.name === 'AbortError')) return
+          setPartial(null)
+          setProgress(null)
+          setError(t('ui.search.failed', { message: uiErrorMessage(failure) }))
         } finally {
-          if (ticket === requestSeq.current) setSearching(false)
+          if (isCurrent()) {
+            setSearching(false)
+            if (abortRef.current === controller) abortRef.current = null
+          }
         }
       }
       const performSearch = () => {
@@ -4819,7 +5038,9 @@ window.__ModuleLoader__.load({
         if (opened === false) setError(t('ui.search.openFailed'))
       }
 
-      const sessions = result !== null && Array.isArray(result.sessions) ? result.sessions : []
+      const sessions = result !== null && Array.isArray(result.sessions)
+        ? result.sessions
+        : (Array.isArray(partial) ? partial : [])
       const notes = []
       if (result !== null) {
         if (result.truncated === true) notes.push(t('ui.search.truncated', { returned: result.returned ?? 0 }))
@@ -4827,6 +5048,24 @@ window.__ModuleLoader__.load({
         if (result.capped === true) notes.push(t('ui.search.capped'))
         if (typeof result.unreadable === 'number' && result.unreadable > 0) notes.push(t('ui.search.unreadable', { count: result.unreadable }))
       }
+
+      const renderSessions = (list) => list.map((session, sessionIndex) => h('section', { key: session.sessionId || String(sessionIndex), className: 'su-ui-result' },
+        h('button', { type: 'button', className: 'su-ui-result-head', title: t('ui.search.openHint'), onClick: () => openSession(session.sessionId) },
+          h('span', { className: 'su-ui-result-leading', 'aria-hidden': true }, h(SessionUtilsSearchGlyph)),
+          h('span', { style: { minWidth: 0 } },
+            h('span', { className: 'su-ui-result-title', style: { display: 'block' } }, String(session.title ?? '') || t('ui.search.untitled')),
+            h('span', { className: 'su-ui-result-meta' },
+              session.workspace ? h('span', null, String(session.workspace)) : null,
+              h('span', null, String(session.sessionId ?? '')))),
+          h('span', { className: 'su-ui-result-count' }, t('ui.search.matchCount', { count: session.count ?? (Array.isArray(session.matches) ? session.matches.length : 0) }))),
+        Array.isArray(session.matches) && session.matches.length > 0
+          ? h('ul', { className: 'su-ui-matches' },
+              session.matches.map((match, matchIndex) => h('li', { key: String(matchIndex), className: 'su-ui-match' },
+                h('span', { className: 'su-ui-badge' }, String(match?.type ?? 'match')),
+                typeof match?.role === 'string' && match.role.length > 0 ? h('span', { className: 'su-ui-badge' }, match.role) : null,
+                typeof match?.seq === 'number' ? h('span', { className: 'su-ui-badge' }, '#' + match.seq) : null,
+                h('span', { className: 'su-ui-snippet' }, String(match?.snippet ?? match?.match ?? '')))))
+          : null))
 
       return h('div', { className: 'su-ui-view', 'data-su-view': 'search' },
         !searchCap.available
@@ -4916,37 +5155,37 @@ window.__ModuleLoader__.load({
             })),
         error === '' ? null : h('div', { className: 'su-ui-notice', 'data-tone': 'error', role: 'alert' }, error),
         searching
-          ? h('div', { className: 'su-ui-card su-ui-empty-card' }, h('div', { className: 'su-ui-muted su-ui-loading', role: 'status' }, t('ui.search.searching')))
-          : result === null
-            ? (error === '' ? h('div', { className: 'su-ui-card su-ui-empty-card' }, h('span', { className: 'su-ui-empty-icon', 'aria-hidden': true }, h(SessionUtilsSearchGlyph)), h('div', { className: 'su-ui-muted' }, t('ui.search.hint'))) : null)
-            : h('div', { className: 'su-ui-results', 'data-su-search-results': 'true' },
+          ? h('div', { className: 'su-ui-card su-ui-empty-card' },
+              h('div', { className: 'su-ui-muted su-ui-loading', role: 'status' }, t('ui.search.searching')),
+              progress !== null
+                ? h('div', { className: 'su-ui-muted', 'data-su-search-progress': 'true' },
+                    t('ui.search.progress', {
+                      completed: progress.completedSessions ?? 0,
+                      total: progress.totalSessions ?? 0,
+                      found: progress.foundMatches ?? 0
+                    }))
+                : null,
+              h('button', { type: 'button', className: 'su-ui-btn', onClick: cancelPending }, t('ui.search.cancel')))
+          : null,
+        result !== null
+          ? h('div', { className: 'su-ui-results', 'data-su-search-results': 'true' },
+              h('div', { className: 'su-ui-summary', role: 'status' },
+                h('span', null, t('ui.search.summary', {
+                  total: result.total ?? 0,
+                  returned: result.returned ?? 0,
+                  sessions: sessions.length,
+                  ms: result.durationMs ?? 0
+                })),
+                notes.length > 0 ? h('span', { className: 'su-ui-muted' }, notes.join(' · ')) : null),
+              sessions.length === 0
+                ? h('div', { className: 'su-ui-card su-ui-empty-card' }, h('span', { className: 'su-ui-empty-icon', 'aria-hidden': true }, h(SessionUtilsSearchGlyph)), h('div', { className: 'su-ui-muted' }, t('ui.search.empty')))
+                : renderSessions(sessions))
+          : sessions.length > 0
+            ? h('div', { className: 'su-ui-results', 'data-su-search-results': 'partial' },
                 h('div', { className: 'su-ui-summary', role: 'status' },
-                  h('span', null, t('ui.search.summary', {
-                    total: result.total ?? 0,
-                    returned: result.returned ?? 0,
-                    sessions: sessions.length,
-                    ms: result.durationMs ?? 0
-                  })),
-                  notes.length > 0 ? h('span', { className: 'su-ui-muted' }, notes.join(' · ')) : null),
-                sessions.length === 0
-                  ? h('div', { className: 'su-ui-card su-ui-empty-card' }, h('span', { className: 'su-ui-empty-icon', 'aria-hidden': true }, h(SessionUtilsSearchGlyph)), h('div', { className: 'su-ui-muted' }, t('ui.search.empty')))
-                  : sessions.map((session, sessionIndex) => h('section', { key: session.sessionId || String(sessionIndex), className: 'su-ui-result' },
-                      h('button', { type: 'button', className: 'su-ui-result-head', title: t('ui.search.openHint'), onClick: () => openSession(session.sessionId) },
-                        h('span', { className: 'su-ui-result-leading', 'aria-hidden': true }, h(SessionUtilsSearchGlyph)),
-                        h('span', { style: { minWidth: 0 } },
-                          h('span', { className: 'su-ui-result-title', style: { display: 'block' } }, String(session.title ?? '') || t('ui.search.untitled')),
-                          h('span', { className: 'su-ui-result-meta' },
-                            session.workspace ? h('span', null, String(session.workspace)) : null,
-                            h('span', null, String(session.sessionId ?? '')))),
-                        h('span', { className: 'su-ui-result-count' }, t('ui.search.matchCount', { count: session.count ?? (Array.isArray(session.matches) ? session.matches.length : 0) }))),
-                      Array.isArray(session.matches) && session.matches.length > 0
-                        ? h('ul', { className: 'su-ui-matches' },
-                            session.matches.map((match, matchIndex) => h('li', { key: String(matchIndex), className: 'su-ui-match' },
-                              h('span', { className: 'su-ui-badge' }, String(match?.type ?? 'match')),
-                              typeof match?.role === 'string' && match.role.length > 0 ? h('span', { className: 'su-ui-badge' }, match.role) : null,
-                              typeof match?.seq === 'number' ? h('span', { className: 'su-ui-badge' }, '#' + match.seq) : null,
-                              h('span', { className: 'su-ui-snippet' }, String(match?.snippet ?? match?.match ?? '')))))
-                        : null)))
+                  h('span', null, t('ui.search.partialSummary', { sessions: sessions.length }))),
+                renderSessions(sessions))
+            : (searching ? null : (error === '' ? h('div', { className: 'su-ui-card su-ui-empty-card' }, h('span', { className: 'su-ui-empty-icon', 'aria-hidden': true }, h(SessionUtilsSearchGlyph)), h('div', { className: 'su-ui-muted' }, t('ui.search.hint'))) : null))
       )
     }
 
@@ -6408,7 +6647,8 @@ window.__ModuleLoader__.load({
               return true
             },
             (url, body) => apiPost(url, body),
-            (url) => apiGet(url)
+            (url) => apiGet(url),
+            (url, body, options) => apiStream(url, body, options)
           )
           /** Resolve an optional Client UI bridge at call time. */
           const bridge = (method) => {
@@ -6516,6 +6756,8 @@ window.__ModuleLoader__.load({
       value: {
         UI_PANEL_ID,
         UI_SEARCH_URL,
+        UI_SEARCH_STREAM_URL,
+        apiStream,
         UI_SEARCH_LIMIT,
         UI_SEARCH_SCOPES,
         UI_SESSION_PAGE,

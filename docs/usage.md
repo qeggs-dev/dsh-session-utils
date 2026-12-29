@@ -370,7 +370,7 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 切片示例：`limit: 2` → 前两条；`{ "s": 0, "e": -1 }` → 全部；`{ "s": 5 }` → 第 6 条到末尾；
 `{ "s": -2 }` → 最后两条；`{ "e": 2 }` → 前三条（`0..2` 含两端）。
 
-**管理面板搜索框**：侧栏「会话工具」的搜索页用同一个只读核心（`runSessionSearch`），可选全部 8 种范围与工作区范围，每次最多显示前 50 条匹配，详情与 UI 接口见 [panel.md](panel.md)。
+**管理面板搜索框**：侧栏「会话工具」的搜索页用同一个只读核心，可选全部 8 种范围与工作区范围，每次最多显示前 50 条匹配。界面优先调用 SSE `POST /session-utils/api/search/stream`，边扫描边显示会话进度与已找到结果、可取消，并以 `done` 帧结果校准；无法流式时回退到 `POST /session-utils/api/search`。详情与 UI 接口见 [panel.md](panel.md)。
 
 **轻量查询索引（默认字面搜索）**：冷磁盘会话的日志若位于 profile 的 `search-index/` 且已有新鲜索引，字面搜索先用按 zstd 帧对齐的压缩块目录（`modeMask` + 自适应字符 bigram/trigram Bloom）粗筛候选块，再只解压并解析候选块做精确校验与 `snippet`；结果与无索引扫描逐条一致。索引只保存块偏移/行边界/模式位/Bloom/标题时间线与原始批次边界，不复制原始内容；支持追加增量更新、无换行尾部重排、重写/截断失效重建。索引缺失/失效/损坏/候选比例过高时自动回退原始流式扫描，Host 会把缺失或失效的冷日志交给后台 worker 构建，首次查询不会同步阻塞在建索引上。默认覆盖 256 KB–256 MB 的冷日志，缓存上限 256 MB；live 会话仍走内存事件扫描，远端 `ssh-dshcli` 暂不建远端索引；`regex: true` 只在已有新鲜索引时按 `modeMask` 跳过无关块，否则回退全量扫描。设计、格式与边界详见 [search-index.md](search-index.md)。
 
@@ -383,6 +383,17 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 `limit` 按「返回条目数」截断：达到上限后仍会继续扫描并统计 `total`，只是不再收集条目；
 若某个会话的条目在截断之后，它可能不出现在 `sessions` 里（`total` 仍包含它）。
 只读，不需要授权。
+
+## session_search_stream_start / next / cancel
+
+把同一次搜索拆成可分批读取的任务（底层与 `session_search` 共用同一套扫描核心与结果语义），用于在 PTC 程序或多次模型步骤中逐步消费结果并在找到目标后提前停止。**DSH 当前工具协议仍是「一次调用返回完整结果」**，因此模型只能在每次 `next` 返回后的下一步看到该批内容，而不是单次调用内的实时 token 流；实时分帧展示用于插件接口与 UI。
+
+- `session_search_stream_start`：参数与 `session_search` 相同但**没有 `limit`**（可传 `pattern`、`regex`、`mode`、`workspace_id`、`case_sensitive`、`include_archived`、`include_subagents`、`max_sessions`、`max_scan`、`concurrency`）；立即返回 `{ ok, searchId, pattern, mode, regex }`，扫描在后台进行。
+- `session_search_stream_next`：参数 `searchId`、`batch_size`（1–100，默认 5）、`wait_ms`（0–120000，默认 30000）。`batch_size` 是**本次最多返回的匹配会话数**（每个会话携带完整 `count` 与 `matches`，不是截断匹配条数）；没有可返回会话时最多等待 `wait_ms`，超时返回 `timedOut: true` 与 `progress`。
+  - 返回 `{ ok, searchId, done, cancelled, timedOut, sessions, returned, total, scanned, unreadable, capped, stoppedEarly, durationMs, workers, progress }`；`sessions` 项为 `{ index, sessionId, title?, workspace?, count, matches }`，按**会话完成顺序**返回，`index` 是原始扫描顺序；`returned` 只统计本批 `matches` 条数。
+  - 未 `done` 前的 `total`/`scanned`/`progress` 是临时值（`progress` 含 `completedSessions`、`totalSessions?`、`matchedSessions`、`foundMatches`、`elapsedMs`）；收到 `done: true` 的那次返回给出权威汇总（与同步 `session_search` 的 `total`/`scanned`/`unreadable`/`capped`/`stoppedEarly`/`durationMs`/`workers` 一致），之后 `searchId` 失效。若最后一批会话返回时后台恰好已完成，`done` 可与该批同帧。
+- `session_search_stream_cancel`：参数 `searchId`，立即中止剩余 worker / live 扫描、清空缓冲并让 `searchId` 失效；返回 `{ ok, searchId, cancelled: true }`。正在等待的 `next` 会收到 `{ done: true, cancelled: true, sessions: [] }`。
+- 边界：三个工具均为只读工具、默认无需审批，但 start 会在 Host 内存创建任务状态；任务空闲 5 分钟自动清理并中止扫描；全局最多 16 个、每个调用者会话最多 4 个并发任务；`searchId` 仅创建它的会话可用；插件释放时中止全部任务。`pattern` / 正则 / 工作区与同步工具同样校验。
 
 ## session_send
 
@@ -613,11 +624,11 @@ zip 内只有一个 `session.json`：`format: "dsh-session-utils/session-export"
 
 ## 会话中的 ToolView
 
-63 个工具都在 `tool.call.toolview` keyed slot 注册了自定义行（priority `-10`，覆盖内置的 `session_search` 行）。
+66 个工具都在 `tool.call.toolview` keyed slot 注册了自定义行（priority `-10`，覆盖内置的 `session_search` 行）。
 标题与摘要跟随宿主语言（zh / zh-CN / en / en-US），图标使用 DSH 官方 primitives；不依赖 Host 的 `presentCall`。
 
 - 折叠行是「官方图标 + 工具标题 · 操作描述」：摘要是本次调用时模型填写的必填 `description`（工具 schema 中写明为这次调用的目的/意图），而不是执行的参数值或结果内容。例如 `搜索会话 · 查找发布版本相关讨论`、`移动会话 · 把会话移到发布工作区继续整理`、`模型设置 · 调整模型以处理更深入的推理`；不会显示搜索正则、消息正文、目标 id、模型等级变化或压缩计数。
-- 所有 63 个工具统一采用这一规则，运行前/运行中/成功/失败/停止都只显示该目的描述；连续空白折叠为单行，超长保护为 500 字符。缺少 `description` 的旧记录或异常输入显示本地化回退「未提供操作描述 / no description provided」；尚未准备参数时显示「准备中…」。这只会影响折叠摘要，不会修改会话、调用参数或日志。
+- 所有 66 个工具统一采用这一规则，运行前/运行中/成功/失败/停止都只显示该目的描述；连续空白折叠为单行，超长保护为 500 字符。缺少 `description` 的旧记录或异常输入显示本地化回退「未提供操作描述 / no description provided」；尚未准备参数时显示「准备中…」。这只会影响折叠摘要，不会修改会话、调用参数或日志。
 - 展开后仍是格式化 JSON 的 **输入 / 输出** 卡片（超长输出预览保留前 24,000 字符并注明省略数量），
   同时显示官方 Inspect 按钮（宿主提供时）。失败时操作描述用错误色显示，展开区保留完整错误输出；停止/中断的调用保留业务图标，状态可供读屏识别。
 - 运行前 / 运行中沿用宿主 `DisclosureRow` 的 shimmer、悬停与键盘展开交互；ToolView 的样式与主题 token 随宿主亮暗主题变化。

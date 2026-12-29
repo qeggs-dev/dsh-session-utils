@@ -114,7 +114,11 @@ async function loadClient(options = {}) {
     navigator: undefined,
     fetch: options.fetch ?? (async () => { throw new Error('unexpected fetch in unit test') }),
     setTimeout: options.setTimeout ?? setTimeout,
-    clearTimeout
+    clearTimeout,
+    TextDecoder: options.TextDecoder ?? TextDecoder,
+    TextEncoder: options.TextEncoder ?? TextEncoder,
+    ReadableStream: options.ReadableStream ?? ReadableStream,
+    AbortController: options.AbortController ?? AbortController
   }, { filename: 'client.js' })
   const plugin = registration.factory((id) => {
     if (id === 'react') return reactRuntime.React
@@ -3015,4 +3019,248 @@ test('the provider list explains that ssh-dshcli needs dsh-ssh when the service 
   button(inst.tree, '提供方').props.onClick(); inst.rerender()
   assert.ok(all(inst.tree, (node) => node.props?.['data-provider-unavailable'] === 'ssh-dshcli')[0])
   assert.match(textOf(inst.tree), /dsh-ssh/)
+})
+
+
+test('SessionSearchView renders streamed batches incrementally and reconciles with the done result', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const calls = []
+  let pushFrame
+  let resolveStream
+  const actions = {
+    searchSessionsStream(payload, options) {
+      calls.push({ payload: plain(payload), hasOnFrame: typeof options?.onFrame === 'function', signal: options?.signal })
+      return new Promise((resolve) => {
+        pushFrame = (frame) => options.onFrame(frame)
+        resolveStream = resolve
+      })
+    },
+    searchSessions() {
+      throw new Error('the stream action should be preferred when present')
+    },
+    openSession() { return true }
+  }
+  const instance = mount(ui.SessionSearchView, { t: undefined, actions, workspaces: [] }, reactRuntime)
+  let tree = instance.rerender()
+  const input = all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0]
+  input.props.onChange({ target: { value: 'needle' } })
+  tree = instance.rerender()
+  all(tree, (node) => node.type === 'form' && node.props.role === 'search')[0].props.onSubmit({ preventDefault() {} })
+  tree = instance.rerender()
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].payload.pattern, 'needle')
+  assert.equal(calls[0].hasOnFrame, true)
+  assert.ok(calls[0].signal !== undefined, 'the stream receives an AbortSignal')
+  assert.match(textOf(tree), /搜索中…/)
+
+  pushFrame({ type: 'start', totalSessions: 3, pattern: 'needle', mode: 'session_log', regex: false })
+  tree = instance.rerender()
+  assert.match(textOf(tree), /已扫描 0\/3 个会话，已找到 0 条匹配/)
+
+  pushFrame({
+    type: 'session',
+    index: 1,
+    sessionId: 'session-b',
+    title: 'Session B',
+    count: 1,
+    matches: [{ type: 'assistant/message', snippet: 'needle B' }]
+  })
+  tree = instance.rerender()
+  const partialNode = all(tree, (node) => node.props?.['data-su-search-results'] === 'partial')[0]
+  assert.ok(partialNode, 'a provisional result list appears before done')
+  assert.match(textOf(partialNode), /Session B/)
+  assert.match(textOf(partialNode), /已找到 1 个匹配会话，仍在搜索…/)
+  assert.equal(all(tree, (node) => node.props?.['data-su-search-results'] === 'true').length, 0, 'the final container waits for done')
+
+  pushFrame({ type: 'progress', completedSessions: 2, totalSessions: 3, foundMatches: 1, matchedSessions: 1, elapsedMs: 5 })
+  tree = instance.rerender()
+  assert.match(textOf(tree), /已扫描 2\/3 个会话，已找到 1 条匹配/)
+
+  pushFrame({
+    type: 'session',
+    index: 0,
+    sessionId: 'session-a',
+    title: 'Session A',
+    count: 2,
+    matches: [{ type: 'assistant/message', snippet: 'needle A' }, { type: 'assistant/message', snippet: 'needle A2' }]
+  })
+  tree = instance.rerender()
+  const ordered = textOf(all(tree, (node) => node.props?.['data-su-search-results'] === 'partial')[0])
+  assert.ok(ordered.indexOf('Session A') < ordered.indexOf('Session B'), 'provisional sessions sort by their original scan index')
+
+  const finalResult = {
+    ok: true,
+    pattern: 'needle',
+    mode: 'session_log',
+    regex: false,
+    total: 3,
+    returned: 3,
+    truncated: false,
+    capped: false,
+    stoppedEarly: false,
+    scanned: 3,
+    unreadable: 0,
+    durationMs: 9,
+    truncatedNotice: false,
+    sessions: [
+      { sessionId: 'session-a', title: 'Session A', count: 2, matches: [{ type: 'assistant/message', snippet: 'needle A' }] },
+      { sessionId: 'session-b', title: 'Session B', count: 1, matches: [{ type: 'assistant/message', snippet: 'needle B' }] }
+    ]
+  }
+  pushFrame({ type: 'done', result: finalResult })
+  tree = instance.rerender()
+  assert.equal(all(tree, (node) => node.props?.['data-su-search-results'] === 'partial').length, 0)
+  const finalText = textOf(all(tree, (node) => node.props?.['data-su-search-results'] === 'true')[0])
+  assert.match(finalText, /3 条匹配 · 3 条已显示 · 2 个会话 · 9 ms/)
+  assert.match(finalText, /Session A/)
+  assert.match(finalText, /Session B/)
+  assert.match(textOf(tree), /取消搜索/)
+  resolveStream(finalResult)
+  await flush()
+  tree = instance.rerender()
+  assert.equal(all(tree, (node) => node.type === 'button' && textOf(node).trim() === '搜索中…').length, 0)
+  instance.unmount()
+})
+
+test('SessionSearchView cancels streaming searches, ignores stale frames and aborts on unmount', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  let options
+  let resolveStream
+  const actions = {
+    searchSessionsStream(payload, passed) {
+      options = passed
+      return new Promise((resolve) => { resolveStream = resolve })
+    },
+    openSession() { return true }
+  }
+  const instance = mount(ui.SessionSearchView, { t: undefined, actions, workspaces: [] }, reactRuntime)
+  let tree = instance.rerender()
+  let input = all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0]
+  input.props.onChange({ target: { value: 'first' } })
+  tree = instance.rerender()
+  all(tree, (node) => node.type === 'form' && node.props.role === 'search')[0].props.onSubmit({ preventDefault() {} })
+  tree = instance.rerender()
+  options.onFrame({ type: 'start', totalSessions: 2 })
+  options.onFrame({ type: 'session', index: 0, sessionId: 'session-one', title: 'First session', count: 1, matches: [{ type: 'assistant/message', snippet: 'first' }] })
+  tree = instance.rerender()
+  assert.ok(all(tree, (node) => node.props?.['data-su-search-results'] === 'partial')[0])
+
+  button(tree, '取消搜索').props.onClick()
+  tree = instance.rerender()
+  assert.equal(options.signal.aborted, true, 'cancel aborts the request signal')
+  assert.equal(all(tree, (node) => node.props?.['data-su-search-results'] !== undefined).length, 0)
+  assert.equal(textOf(tree).includes('First session'), false)
+  options.onFrame({ type: 'session', index: 1, sessionId: 'session-two', title: 'Stale session', count: 1, matches: [] })
+  options.onFrame({ type: 'done', result: { ok: true, total: 1, returned: 1, durationMs: 1, sessions: [{ sessionId: 'stale', title: 'Stale session', count: 1, matches: [] }] } })
+  resolveStream({ ok: true, total: 1, returned: 1, durationMs: 1, sessions: [{ sessionId: 'stale', title: 'Stale session', count: 1, matches: [] }] })
+  await flush()
+  tree = instance.rerender()
+  assert.equal(all(tree, (node) => node.props?.['data-su-search-results'] !== undefined).length, 0, 'stale frames and resolutions are ignored')
+  assert.equal(textOf(tree).includes('Stale session'), false)
+  instance.unmount()
+
+  let secondOptions
+  const secondActions = {
+    searchSessionsStream(payload, passed) {
+      secondOptions = passed
+      return new Promise(() => {})
+    }
+  }
+  const second = mount(ui.SessionSearchView, { t: undefined, actions: secondActions, workspaces: [] }, reactRuntime)
+  tree = second.rerender()
+  input = all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0]
+  input.props.onChange({ target: { value: 'second' } })
+  tree = second.rerender()
+  all(tree, (node) => node.type === 'form' && node.props.role === 'search')[0].props.onSubmit({ preventDefault() {} })
+  second.rerender()
+  assert.equal(secondOptions.signal.aborted, false)
+  second.unmount()
+  assert.equal(secondOptions.signal.aborted, true, 'unmount aborts the in-flight stream')
+})
+
+test('SessionSearchView reports a streamed error frame and clears provisional results', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const actions = {
+    async searchSessionsStream(payload, options) {
+      options.onFrame({ type: 'start', totalSessions: 2 })
+      options.onFrame({ type: 'session', index: 0, sessionId: 'session-x', title: 'Before failure', count: 1, matches: [{ type: 'assistant/message', snippet: 'x' }] })
+      options.onFrame({ type: 'error', error: 'stream exploded' })
+    },
+    openSession() { return true }
+  }
+  const instance = mount(ui.SessionSearchView, { t: undefined, actions, workspaces: [] }, reactRuntime)
+  let tree = instance.rerender()
+  const input = all(tree, (node) => node.type === 'input' && node.props.role === 'searchbox')[0]
+  input.props.onChange({ target: { value: 'boom' } })
+  tree = instance.rerender()
+  all(tree, (node) => node.type === 'form' && node.props.role === 'search')[0].props.onSubmit({ preventDefault() {} })
+  await flush()
+  tree = instance.rerender()
+  assert.match(textOf(tree), /搜索失败：stream exploded/)
+  assert.equal(all(tree, (node) => node.props?.['data-su-search-results'] !== undefined).length, 0)
+  assert.equal(textOf(tree).includes('Before failure'), false)
+  instance.unmount()
+})
+
+test('apiStream parses SSE frames across chunk boundaries and rejects error frames', async () => {
+  const calls = []
+  let streamController
+  const encoder = new TextEncoder()
+  const makeBody = () => new ReadableStream({
+    start(controller) { streamController = controller }
+  })
+  let body = makeBody()
+  let mode = 'ok'
+  const fetch = async (url, init) => {
+    calls.push({ url, init })
+    if (url === '/session-utils/api/token') {
+      return { ok: true, status: 200, async json() { return { token: 'stream-token' } } }
+    }
+    if (mode === 'http-error') {
+      return { ok: false, status: 400, async json() { return { error: 'bad stream request' } } }
+    }
+    return { ok: true, status: 200, body }
+  }
+  const { ui } = await loadClient({ fetch })
+  assert.equal(ui.UI_SEARCH_STREAM_URL, '/session-utils/api/search/stream')
+  assert.equal(typeof ui.apiStream, 'function')
+  const frames = []
+  const pending = ui.apiStream(ui.UI_SEARCH_STREAM_URL, { pattern: 'x' }, {
+    onFrame: (frame) => frames.push(frame),
+    signal: new AbortController().signal
+  })
+  await flush()
+  streamController.enqueue(encoder.encode('event: start\ndata: {"totalSessions":2}\n\nevent: session\ndata: {"sessionId":"s-1","index":0,"count":1,"matches":[]}\n\nevent: pro'))
+  await flush()
+  streamController.enqueue(encoder.encode('gress\ndata: {"completedSessions":1,"totalSessions":2,"foundMatches":1,"matchedSessions":1,"elapsedMs":3}\n\nevent: done\ndata: {"result":{"ok":true,"total":1,"returned":1,"sessions":[]}}\n\n'))
+  streamController.close()
+  const result = await pending
+  assert.deepEqual(plain(result), { ok: true, total: 1, returned: 1, sessions: [] })
+  assert.deepEqual(plain(frames.map((frame) => frame.type)), ['start', 'session', 'progress', 'done'])
+  assert.equal(frames[1].sessionId, 's-1')
+  const apiCall = calls.find((call) => call.url === '/session-utils/api/search/stream')
+  assert.ok(apiCall)
+  assert.equal(apiCall.init.method, 'POST')
+  assert.equal(apiCall.init.headers['x-dsh-session-utils'], 'stream-token')
+  assert.equal(apiCall.init.body, JSON.stringify({ pattern: 'x' }))
+  assert.ok(apiCall.init.signal !== undefined)
+
+  body = makeBody()
+  const errorFrames = []
+  const failing = ui.apiStream(ui.UI_SEARCH_STREAM_URL, { pattern: 'y' }, { onFrame: (frame) => errorFrames.push(frame) })
+  await flush()
+  streamController.enqueue(encoder.encode('event: start\ndata: {"totalSessions":1}\n\nevent: error\ndata: {"error":"boom"}\n\n'))
+  streamController.close()
+  await assert.rejects(() => failing, /boom/)
+  assert.deepEqual(plain(errorFrames.map((frame) => frame.type)), ['start', 'error'])
+
+  body = makeBody()
+  const truncated = ui.apiStream(ui.UI_SEARCH_STREAM_URL, { pattern: 'z' })
+  await flush()
+  streamController.enqueue(encoder.encode('event: start\ndata: {"totalSessions":1}\n\n'))
+  streamController.close()
+  await assert.rejects(() => truncated, /ended before completion/)
+
+  mode = 'http-error'
+  await assert.rejects(() => ui.apiStream(ui.UI_SEARCH_STREAM_URL, { pattern: 'bad' }), /bad stream request/)
 })

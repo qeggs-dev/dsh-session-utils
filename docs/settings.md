@@ -36,7 +36,7 @@
 
 | 页面分组 | 包含工具 |
 |---|---|
-| 会话查询 | `session_list`、`session_exists`、`session_info`、`session_active`、`session_subagent_list`、`session_last_step`、`session_search`、`session_history`、`session_state`、`session_queue`、`session_projections`、`session_command_list`、`session_model_catalog`、`session_total_usage` |
+| 会话查询 | `session_list`、`session_exists`、`session_info`、`session_active`、`session_subagent_list`、`session_last_step`、`session_search`、`session_search_stream_start`、`session_search_stream_next`、`session_search_stream_cancel`、`session_history`、`session_state`、`session_queue`、`session_projections`、`session_command_list`、`session_model_catalog`、`session_total_usage` |
 | 会话管理 | `session_create`、`session_set_info`、`session_model`、`session_send`、`session_wait`、`session_cancel_sleep`、`session_cancel_wait`、`session_cancel`、`session_stop`、`session_jump_wait`、`session_acquiesce_and_continue`、`session_pin`、`session_pause`、`session_background`、`session_mark`、`session_reorder`、`session_ungroup`、`session_fork`、`session_move`、`session_archive`、`session_unarchive`、`session_export`、`session_import`、`session_access`、`session_queue_update`、`session_command_run`、`session_attachment` |
 | 工作区 | `workspace_list`、`workspace_resolve`、`workspace_info`、`workspace_check_resources`、`workspace_create`、`workspace_rename`、`workspace_delete`、`workspace_move`、`workspace_update_environment`、`workspace_initialize_default`、`workspace_archive_sessions` |
 | 工作区任务板 | `workspace_team_task_list`、`workspace_team_task_get`、`workspace_team_task_create`、`workspace_team_task_update`、`workspace_team_task_archive` |
@@ -54,6 +54,7 @@
 | 读 | `session_list` | 不审批 |
 | 读 | `session_subagent_list` | 不审批 |
 | 读 | `session_search` | 不审批 |
+| 读 | `session_search_stream_start` / `session_search_stream_next` / `session_search_stream_cancel` | 不审批 |
 | 读 | `session_active` | 不审批 |
 | 读 | `workspace_team_task_get` | 不审批 |
 | 读 | `workspace_team_task_list` | 不审批 |

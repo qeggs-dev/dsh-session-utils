@@ -105,6 +105,16 @@ const MAX_COLLECTED_MATCHES = 20000
 const DEFAULT_SCAN_SESSIONS = 50
 const MAX_SCAN_SESSIONS = 500
 const MAX_SEARCH_CONCURRENCY = 16
+/** Default page size for one session_search_stream_next batch (matched sessions). */
+const DEFAULT_STREAM_BATCH_SIZE = 5
+const MAX_STREAM_BATCH_SIZE = 100
+/** Default and maximum wait for the next streamed batch. */
+const DEFAULT_STREAM_WAIT_MS = 30000
+const MAX_STREAM_WAIT_MS = 120000
+/** Abandon an idle stream-search job after this long without a next()/cancel(). */
+const SEARCH_STREAM_JOB_TTL_MS = 5 * 60 * 1000
+const MAX_SEARCH_STREAM_JOBS = 16
+const MAX_SEARCH_STREAM_JOBS_PER_SESSION = 4
 
 /** Default search workers: one per CPU up to 8 (more adds memory, not speed). */
 const DEFAULT_SEARCH_CONCURRENCY = 8
@@ -187,6 +197,9 @@ const READ_TOOLS = Object.freeze([
   'session_list',
   'session_subagent_list',
   'session_search',
+  'session_search_stream_start',
+  'session_search_stream_next',
+  'session_search_stream_cancel',
   'session_active',
   'session_last_step',
   'session_total_usage',
@@ -213,7 +226,8 @@ const READ_TOOLS = Object.freeze([
 const TOOL_GROUP_DEFS = Object.freeze([
   { id: 'session-read', zh: '会话查询', en: 'Session queries', tools: Object.freeze([
     'session_list', 'session_exists', 'session_info', 'session_active', 'session_subagent_list',
-    'session_last_step', 'session_search', 'session_history', 'session_state', 'session_queue',
+    'session_last_step', 'session_search', 'session_search_stream_start', 'session_search_stream_next',
+    'session_search_stream_cancel', 'session_history', 'session_state', 'session_queue',
     'session_projections', 'session_command_list', 'session_total_usage', 'session_model_catalog'
   ]) },
   { id: 'session-manage', zh: '会话管理', en: 'Session management', tools: Object.freeze([
@@ -1053,6 +1067,18 @@ export function apply(ctx, config = {}) {
         ...(options.callId === undefined ? {} : { callId: options.callId })
       }
       return definition.execute({ ...args }, exec)
+    },
+    /**
+     * Stream one Session search as an async iterator of frames
+     * (start / session / progress / done / error). The final done frame
+     * carries the same result object as the synchronous session_search tool.
+     *
+     * @param {object} input - the same search filters session_search accepts.
+     * @param {{ signal?: AbortSignal }} [options] - cancellation signal.
+     * @returns {AsyncGenerator<object>} search frames in emission order.
+     */
+    searchStream(input, options = {}) {
+      return streamSessionSearch(input !== null && typeof input === 'object' ? input : {}, options)
     },
     /** Session backend registry, equivalent to the `sessionProviders` service. */
     providers: {
@@ -4823,294 +4849,990 @@ export function apply(ctx, config = {}) {
   })
 
   /**
-   * Search Session logs read-only for both the agent tool and the UI search box.
+   * Validate and normalize one search request shared by the synchronous tool,
+   * streamed tools, plugin stream service and UI endpoints.
+   */
+  function normalizeSearchInput(input) {
+    const patternText = typeof input.pattern === 'string' ? input.pattern : ''
+    const regexMode = input.regex === true
+    const caseSensitive = input.case_sensitive === true
+    const matcher = compileMatcher(patternText, { regex: regexMode, caseSensitive })
+    const mode = isSearchMode(input.mode) ? input.mode : 'session_log'
+    const limit = Math.min(positiveInteger(input.limit, DEFAULT_SEARCH_MATCHES), MAX_SEARCH_MATCHES)
+    const maxSessions = Math.min(positiveInteger(input.max_sessions, DEFAULT_SCAN_SESSIONS), MAX_SCAN_SESSIONS)
+    const maxScan = input.max_scan === 0
+      ? 0
+      : Math.min(positiveInteger(input.max_scan, general.maxSearchScan), MAX_COLLECTED_MATCHES)
+    const budget = maxScan === 0 ? Infinity : maxScan
+    const sessionCap = budget === Infinity ? MAX_COLLECTED_MATCHES : Math.min(budget, MAX_COLLECTED_MATCHES)
+    return { patternText, regexMode, caseSensitive, matcher, regex: matcher.regex, mode, limit, maxSessions, budget, sessionCap }
+  }
+
+  /** Yield briefly so SSE frames and sibling tools are not starved by a live scan. */
+  function yieldToSearchEventLoop() {
+    return new Promise((resolve) => setImmediate(resolve))
+  }
+
+  /**
+   * Run one search across every selected Session, reporting each completed
+   * Session and progress increment as soon as it is available. Both the
+   * synchronous result and every streaming surface are built from this pass.
+   */
+  async function runSessionSearchCore(input, signal, hooks = {}) {
+    const { patternText, regexMode, caseSensitive, regex, mode, limit, maxSessions, budget, sessionCap } = normalizeSearchInput(input)
+    const archived = archivedSet()
+    const owner = new Map()
+    for (const workspace of ctx.workspaceRegistry.list()) {
+      for (const id of workspace.sessionIds) if (!owner.has(id)) owner.set(id, workspace)
+    }
+    const filter = await resolveWorkspaceArg(input)
+    const filterDir = filter === undefined ? '' : workspaceDir(filter)
+    const listed = await ctx.sessionController.list({}, signal)
+    const items = Array.isArray(listed?.items) ? listed.items : []
+    const candidates = []
+    for (const summary of items) {
+      if (summary === null || typeof summary !== 'object') continue
+      const id = summary.sessionId
+      if (typeof id !== 'string' || id.length === 0) continue
+      if (input.include_archived !== true && archived.has(id)) continue
+      if (input.include_subagents !== true && summary.origin === 'subagent') continue
+      if (filter !== undefined && !belongsToWorkspace(owner.get(id)?.id, summary.cwd, filter, filterDir)) continue
+      candidates.push(summary)
+    }
+    candidates.sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
+    const scanned = candidates.slice(0, maxSessions)
+    const startedAt = Date.now()
+    const concurrency = Math.min(positiveInteger(input.concurrency, defaultSearchConcurrency()), MAX_SEARCH_CONCURRENCY)
+    const perSession = new Array(scanned.length)
+    let foundCount = 0
+    let stoppedEarly = false
+    let completedCount = 0
+    let readableCount = 0
+    let unreadableCount = 0
+    let matchedCount = 0
+    const shouldStop = () => signal?.aborted === true || (budget !== Infinity && foundCount >= budget)
+    const hook = (name, payload) => {
+      const callback = hooks?.[name]
+      if (typeof callback !== 'function') return
+      try {
+        callback(payload)
+      } catch {
+        // A failing observer must never fail the search itself.
+      }
+    }
+    hook('onStart', { totalSessions: scanned.length, pattern: patternText, mode, regex: regexMode, startedAt })
+    const indexDir = await searchIndexDirectory()
+    const pendingIndexPaths = new Set()
+    const indexOptions = indexDir === undefined
+      ? {}
+      : {
+          indexDir,
+          indexBuild: 'background',
+          indexMinBytes: SEARCH_INDEX_MIN_LOG_BYTES,
+          indexMaxLogBytes: SEARCH_INDEX_MAX_LOG_BYTES,
+          indexBlockBytes: SEARCH_INDEX_BLOCK_BYTES,
+          indexMaxCacheBytes: SEARCH_INDEX_MAX_CACHE_BYTES
+        }
+    const locations = await Promise.all(scanned.map(async (summary) => {
+      if (ctx.sessions.get(summary.sessionId) !== undefined) return undefined
+      return sessionLogPathOf(summary.sessionId, signal)
+    }))
+    const recordSession = (index, raw) => {
+      if (perSession[index] !== undefined) return false
+      const summary = scanned[index]
+      if (summary === undefined || raw === undefined || raw === null) return false
+      if (raw.indexPending === true && locations[index] !== undefined) pendingIndexPaths.add(locations[index].path)
+      let normalized
+      if (raw.unreadable === true) {
+        normalized = { unreadable: true }
+        unreadableCount += 1
+      } else {
+        const summaryTitle = titleFromValues(summary?.projections?.values)
+        const title = summaryTitle ?? raw.title
+        const workspace = raw.workspace ?? owner.get(summary.sessionId)?.title
+        const count = typeof raw.count === 'number' && raw.count >= 0 ? raw.count : 0
+        const matches = Array.isArray(raw.matches) ? raw.matches : []
+        normalized = {
+          ...(title === undefined ? {} : { title }),
+          ...(workspace === undefined ? {} : { workspace }),
+          count,
+          matches
+        }
+        foundCount += count
+        readableCount += 1
+        if (count > 0) matchedCount += 1
+      }
+      perSession[index] = normalized
+      completedCount += 1
+      if (normalized.unreadable !== true && normalized.count > 0) {
+        hook('onSession', {
+          index,
+          sessionId: summary.sessionId,
+          ...(normalized.title === undefined ? {} : { title: normalized.title }),
+          ...(normalized.workspace === undefined ? {} : { workspace: normalized.workspace }),
+          count: normalized.count,
+          matches: normalized.matches
+        })
+      }
+      hook('onProgress', {
+        completedSessions: completedCount,
+        totalSessions: scanned.length,
+        foundMatches: foundCount,
+        scanned: readableCount,
+        unreadable: unreadableCount,
+        matchedSessions: matchedCount,
+        elapsedMs: Date.now() - startedAt
+      })
+      if (shouldStop()) stoppedEarly = true
+      return true
+    }
+    const jobs = []
+    for (let index = 0; index < scanned.length; index += 1) {
+      const location = locations[index]
+      if (location !== undefined) jobs.push({ index, path: location.path, size: location.size })
+    }
+    let workerSessions = 0
+    if (jobs.length > 0) {
+      const fromWorkers = await scanInWorkers(jobs, {
+        concurrency,
+        mode,
+        pattern: patternText,
+        regex: regexMode,
+        caseSensitive,
+        maxMatches: sessionCap,
+        signal,
+        ...indexOptions,
+        onResult: (result) => {
+          recordSession(result.index, result)
+        },
+        shouldStop
+      })
+      workerSessions = fromWorkers.size
+      for (const [index, result] of fromWorkers) recordSession(index, result)
+    }
+    let cursor = 0
+    const scanOne = async () => {
+      while (true) {
+        const index = cursor
+        cursor += 1
+        if (index >= scanned.length) return
+        if (perSession[index] !== undefined) continue
+        if (shouldStop()) {
+          stoppedEarly = true
+          return
+        }
+        const summary = scanned[index]
+        const location = locations[index]
+        if (location !== undefined) {
+          const owned = owner.get(summary.sessionId)
+          try {
+            const result = scanLogFile(location.path, {
+              mode,
+              pattern: patternText,
+              regex: regexMode,
+              caseSensitive,
+              maxMatches: sessionCap,
+              shouldStop,
+              ...indexOptions,
+              ...(indexDir === undefined ? {} : { onIndexPending: () => pendingIndexPaths.add(location.path) })
+            })
+            if (result.aborted) {
+              stoppedEarly = true
+              return
+            }
+            recordSession(index, {
+              title: result.title,
+              workspace: owned?.title,
+              count: result.count,
+              matches: result.matches
+            })
+            continue
+          } catch {
+            recordSession(index, { unreadable: true })
+            continue
+          }
+        }
+        let inspection
+        try {
+          inspection = await inspectTarget(summary.sessionId, signal)
+        } catch {
+          recordSession(index, { unreadable: true })
+          continue
+        }
+        const owned = owner.get(summary.sessionId)
+        const title = await titleOfSummary(summary, signal)
+        const matches = []
+        let count = 0
+        let full = false
+        let chunkCount = 0
+        for (const chunk of iterateChunks(Array.isArray(inspection.events) ? inspection.events : [], mode)) {
+          if (full) break
+          if (signal?.aborted === true) {
+            stoppedEarly = true
+            return
+          }
+          if ((chunkCount++ & 0xff) === 0) await yieldToSearchEventLoop()
+          const remaining = sessionCap - count
+          if (remaining <= 0) {
+            full = true
+            break
+          }
+          for (const hit of findAll(regex, chunk.text, { limit: remaining })) {
+            if (count >= sessionCap) {
+              full = true
+              break
+            }
+            count += 1
+            matches.push({
+              ...(chunk.seq === undefined ? {} : { seq: chunk.seq }),
+              type: chunk.type,
+              ...(chunk.role === undefined ? {} : { role: chunk.role }),
+              match: hit.match,
+              snippet: hit.snippet
+            })
+          }
+        }
+        recordSession(index, { title, workspace: owned?.title, count, matches })
+      }
+    }
+    await Promise.all(
+      Array.from({ length: Math.max(1, Math.min(concurrency, scanned.length)) }, () => scanOne())
+    )
+    if (pendingIndexPaths.size > 0 && indexDir !== undefined) {
+      try {
+        requestBackgroundIndexBuild([...pendingIndexPaths], {
+          indexDir,
+          blockBytes: SEARCH_INDEX_BLOCK_BYTES,
+          maxCacheBytes: SEARCH_INDEX_MAX_CACHE_BYTES
+        })
+      } catch {
+        // Index building is best-effort; scans already returned correct results.
+      }
+    }
+    const durationMs = Date.now() - startedAt
+    return {
+      patternText,
+      regexMode,
+      mode,
+      limit,
+      budget,
+      sessionCap,
+      scanned,
+      perSession,
+      foundCount,
+      stoppedEarly,
+      workerSessions,
+      startedAt,
+      durationMs,
+      concurrency
+    }
+  }
+
+  /** Merge one core scan into the synchronous session_search result shape. */
+  function finalizeSessionSearchResult(core, inputLimit) {
+    const { scanned, perSession, stoppedEarly, durationMs, workerSessions, patternText, mode, regexMode } = core
+    const nodes = []
+    const collected = []
+    let total = 0
+    let capped = false
+    let unreadable = 0
+    let inspected = 0
+    for (let index = 0; index < scanned.length; index += 1) {
+      const result = perSession[index]
+      if (result === undefined) continue
+      if (result.unreadable === true) {
+        unreadable += 1
+        continue
+      }
+      inspected += 1
+      total += result.count
+      if (result.matches.length < result.count) capped = true
+      if (result.count === 0) continue
+      const nodeIndex = nodes.length
+      nodes.push({
+        sessionId: scanned[index].sessionId,
+        ...(result.title === undefined ? {} : { title: result.title }),
+        ...(result.workspace === undefined ? {} : { workspace: result.workspace }),
+        count: result.count
+      })
+      for (const match of result.matches) {
+        if (collected.length >= MAX_COLLECTED_MATCHES) {
+          capped = true
+          break
+        }
+        collected.push({ node: nodeIndex, match })
+      }
+    }
+    const range = resolveSlice(inputLimit, collected.length)
+    const window = collected.slice(range.start, range.end + 1)
+    const sessions = []
+    let currentIndex = -1
+    let current
+    for (const entry of window) {
+      if (current === undefined || currentIndex !== entry.node) {
+        currentIndex = entry.node
+        const node = nodes[entry.node]
+        current = {
+          sessionId: node.sessionId,
+          ...(node.title === undefined ? {} : { title: node.title }),
+          ...(node.workspace === undefined ? {} : { workspace: node.workspace }),
+          count: node.count,
+          matches: []
+        }
+        sessions.push(current)
+      }
+      current.matches.push(entry.match)
+    }
+    return {
+      ok: true,
+      pattern: patternText,
+      mode,
+      regex: regexMode,
+      total,
+      returned: window.length,
+      truncated: total > window.length,
+      range,
+      capped,
+      stoppedEarly,
+      scanned: inspected,
+      unreadable,
+      durationMs,
+      workers: workerSessions,
+      sessions
+    }
+  }
+
+  /** Final totals for one completed core scan (without slicing matches). */
+  function summarizeSessionSearchCore(core) {
+    let total = 0
+    let capped = false
+    let unreadable = 0
+    let inspected = 0
+    for (const result of core.perSession) {
+      if (result === undefined) continue
+      if (result.unreadable === true) {
+        unreadable += 1
+        continue
+      }
+      inspected += 1
+      total += result.count
+      if (result.matches.length < result.count) capped = true
+    }
+    return {
+      total,
+      capped,
+      unreadable,
+      scanned: inspected,
+      stoppedEarly: core.stoppedEarly,
+      durationMs: core.durationMs,
+      workers: core.workerSessions
+    }
+  }
+
+  /**
+   * Search Session logs read-only for the synchronous agent tool and UI JSON endpoint.
    *
    * @param {object} input - search request (pattern, mode, workspace_id, filters, limits).
    * @param {AbortSignal | undefined} signal - caller cancellation.
    * @returns {Promise<object>} grouped matches and scan metadata.
    */
   async function runSessionSearch(input, signal) {
-      const patternText = typeof input.pattern === 'string' ? input.pattern : ''
-      const regexMode = input.regex === true
-      const matcher = compileMatcher(patternText, { regex: regexMode, caseSensitive: input.case_sensitive === true })
-      const regex = matcher.regex
-      const mode = isSearchMode(input.mode) ? input.mode : 'session_log'
-      const limit = Math.min(positiveInteger(input.limit, DEFAULT_SEARCH_MATCHES), MAX_SEARCH_MATCHES)
-      const maxSessions = Math.min(positiveInteger(input.max_sessions, DEFAULT_SCAN_SESSIONS), MAX_SCAN_SESSIONS)
-      const maxScan = input.max_scan === 0
-        ? 0
-        : Math.min(positiveInteger(input.max_scan, general.maxSearchScan), MAX_COLLECTED_MATCHES)
-      const budget = maxScan === 0 ? Infinity : maxScan
-      const sessionCap = budget === Infinity ? MAX_COLLECTED_MATCHES : Math.min(budget, MAX_COLLECTED_MATCHES)
-      const archived = archivedSet()
-      const owner = new Map()
-      for (const workspace of ctx.workspaceRegistry.list()) {
-        for (const id of workspace.sessionIds) if (!owner.has(id)) owner.set(id, workspace)
-      }
-      const filter = await resolveWorkspaceArg(input)
-      const filterDir = filter === undefined ? '' : workspaceDir(filter)
+    const core = await runSessionSearchCore(input, signal, {})
+    return finalizeSessionSearchResult(core, input.limit)
+  }
 
-      const listed = await ctx.sessionController.list({}, signal)
-      const items = Array.isArray(listed?.items) ? listed.items : []
-      const candidates = []
-      for (const summary of items) {
-        if (summary === null || typeof summary !== 'object') continue
-        const id = summary.sessionId
-        if (typeof id !== 'string' || id.length === 0) continue
-        if (input.include_archived !== true && archived.has(id)) continue
-        if (input.include_subagents !== true && summary.origin === 'subagent') continue
-        if (filter !== undefined) {
-          if (!belongsToWorkspace(owner.get(id)?.id, summary.cwd, filter, filterDir)) continue
+  /**
+   * Stream one search as frames: start, session (per matched Session), progress,
+   * and done with the same final result object as runSessionSearch().
+   */
+  async function* streamSessionSearch(input, options = {}) {
+    if (disabledTools.has('session_search')) {
+      throw new Error('Tool "session_search" is disabled in Session Utils settings. Enable it in Settings -> 会话工具 -> 工具列表 before streaming search.')
+    }
+    const callerSignal = options?.signal
+    const controller = new AbortController()
+    const queue = []
+    let finished = false
+    let wake = null
+    const notify = () => {
+      queueMicrotask(() => {
+        if (wake !== null) {
+          const current = wake
+          wake = null
+          current()
         }
-        candidates.push(summary)
+      })
+    }
+    const onCallerAbort = () => {
+      try {
+        controller.abort()
+      } catch {
+        // Ignore duplicate abort.
       }
-      candidates.sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
-      const scanned = candidates.slice(0, maxSessions)
-
-      // Read and match several Sessions at once. A cold Session with an on-disk
-      // log is scanned by the worker pool (real parallel decompress + match);
-      // live or unlocatable Sessions fall back to the persistence read here.
-      const startedAt = Date.now()
-      const concurrency = Math.min(
-        positiveInteger(input.concurrency, defaultSearchConcurrency()),
-        MAX_SEARCH_CONCURRENCY
-      )
-      const perSession = new Array(scanned.length)
-      let foundCount = 0
-      let stoppedEarly = false
-      const shouldStop = () => budget !== Infinity && foundCount >= budget
-      const indexDir = await searchIndexDirectory()
-      const pendingIndexPaths = new Set()
-      const indexOptions = indexDir === undefined
-        ? {}
-        : {
-            indexDir,
-            indexBuild: 'background',
-            indexMinBytes: SEARCH_INDEX_MIN_LOG_BYTES,
-            indexMaxLogBytes: SEARCH_INDEX_MAX_LOG_BYTES,
-            indexBlockBytes: SEARCH_INDEX_BLOCK_BYTES,
-            indexMaxCacheBytes: SEARCH_INDEX_MAX_CACHE_BYTES
-          }
-
-      const locations = await Promise.all(scanned.map(async (summary) => {
-        if (ctx.sessions.get(summary.sessionId) !== undefined) return undefined
-        return sessionLogPathOf(summary.sessionId, signal)
-      }))
-      const jobs = []
-      for (let index = 0; index < scanned.length; index += 1) {
-        const location = locations[index]
-        if (location !== undefined) jobs.push({ index, path: location.path, size: location.size })
+      if (wake !== null) {
+        const current = wake
+        wake = null
+        current()
       }
-      let workerSessions = 0
-      if (jobs.length > 0) {
-        const fromWorkers = await scanInWorkers(jobs, {
-          concurrency,
-          mode,
-          pattern: patternText,
-          regex: regexMode,
-          caseSensitive: input.case_sensitive === true,
-          maxMatches: sessionCap,
-          signal,
-          ...indexOptions,
-          onResult: (result) => {
-            if (result.indexPending === true && locations[result.index] !== undefined) {
-              pendingIndexPaths.add(locations[result.index].path)
-            }
-            perSession[result.index] = result
-            if (typeof result.count === 'number') foundCount += result.count
-            if (shouldStop()) stoppedEarly = true
-          },
-          shouldStop
+    }
+    if (callerSignal?.aborted === true) onCallerAbort()
+    else callerSignal?.addEventListener?.('abort', onCallerAbort, { once: true })
+    const push = (frame) => {
+      queue.push(frame)
+      notify()
+    }
+    const running = (async () => {
+      try {
+        const core = await runSessionSearchCore(input, controller.signal, {
+          onStart: (info) => push({
+            type: 'start',
+            totalSessions: info.totalSessions,
+            pattern: info.pattern,
+            mode: info.mode,
+            regex: info.regex
+          }),
+          onSession: (info) => push({ type: 'session', ...info }),
+          onProgress: (info) => push({ type: 'progress', ...info })
         })
-        workerSessions = fromWorkers.size
-        for (const [index, result] of fromWorkers) perSession[index] = result
+        if (controller.signal.aborted) return
+        push({ type: 'done', result: finalizeSessionSearchResult(core, input?.limit) })
+      } catch (error) {
+        if (!controller.signal.aborted) push({ type: 'error', error: messageOf(error) })
+      } finally {
+        finished = true
+        notify()
       }
+    })()
+    try {
+      while (true) {
+        if (controller.signal.aborted) break
+        while (queue.length > 0) yield queue.shift()
+        if (finished || controller.signal.aborted) break
+        await new Promise((resolve) => {
+          let settled = false
+          wake = () => {
+            if (settled) return
+            settled = true
+            resolve()
+          }
+          if (controller.signal.aborted) wake()
+        })
+        wake = null
+      }
+    } finally {
+      callerSignal?.removeEventListener?.('abort', onCallerAbort)
+      try {
+        controller.abort()
+      } catch {
+        // Ignore duplicate abort.
+      }
+      void running
+    }
+  }
 
-      let cursor = 0
-      const scanOne = async () => {
-        while (true) {
-          const index = cursor
-          cursor += 1
-          if (index >= scanned.length) return
-          if (perSession[index] !== undefined) continue
-          if (shouldStop()) {
-            stoppedEarly = true
-            return
-          }
-          const summary = scanned[index]
-          // A cold Session with an on-disk log that a worker did not return
-          // (worker error or skipped slice) is scanned here with the same
-          // bounded streaming scanner instead of loading the whole log into
-          // the Host heap.
-          const location = locations[index]
-          if (location !== undefined) {
-            const owned = owner.get(summary.sessionId)
-            try {
-              const result = scanLogFile(location.path, {
-                mode,
-                pattern: patternText,
-                regex: regexMode,
-                caseSensitive: input.case_sensitive === true,
-                maxMatches: sessionCap,
-                shouldStop,
-                ...indexOptions,
-                ...(indexDir === undefined ? {} : { onIndexPending: () => pendingIndexPaths.add(location.path) })
-              })
-              if (result.aborted) {
-                stoppedEarly = true
-                return
-              }
-              perSession[index] = {
-                ...(result.title === undefined ? {} : { title: result.title }),
-                workspace: owned?.title,
-                count: result.count,
-                matches: result.matches
-              }
-              foundCount += result.count
-              if (shouldStop()) stoppedEarly = true
-              continue
-            } catch {
-              perSession[index] = { unreadable: true }
-              continue
-            }
-          }
-          let inspection
-          try {
-            inspection = await inspectTarget(summary.sessionId, signal)
-          } catch {
-            perSession[index] = { unreadable: true }
-            continue
-          }
-          const owned = owner.get(summary.sessionId)
-          const title = await titleOfSummary(summary, signal)
-          const matches = []
-          let count = 0
-          let full = false
-          // Iterate lazily so a live, very large Session never materialises every
-          // searchable chunk at once, and a reached budget stops the walk early.
-          for (const chunk of iterateChunks(Array.isArray(inspection.events) ? inspection.events : [], mode)) {
-            if (full) break
-            const remaining = sessionCap - count
-            if (remaining <= 0) {
-              full = true
-              break
-            }
-            for (const hit of findAll(regex, chunk.text, { limit: remaining })) {
-              if (count >= sessionCap) {
-                full = true
-                break
-              }
-              count += 1
-              matches.push({
-                ...(chunk.seq === undefined ? {} : { seq: chunk.seq }),
-                type: chunk.type,
-                ...(chunk.role === undefined ? {} : { role: chunk.role }),
-                match: hit.match,
-                snippet: hit.snippet
-              })
-            }
-          }
-          perSession[index] = { title, workspace: owned?.title, count, matches }
-          foundCount += count
-          if (shouldStop()) stoppedEarly = true
-        }
-      }
-      await Promise.all(
-        Array.from({ length: Math.max(1, Math.min(concurrency, scanned.length)) }, () => scanOne())
-      )
-      if (pendingIndexPaths.size > 0 && indexDir !== undefined) {
+  // ── session_search_stream_* job management ──────────────────────────────
+
+  const searchStreamJobs = new Map()
+
+  function removeSearchStreamJob(job) {
+    if (job.cleanupTimer !== undefined) {
+      clearTimeout(job.cleanupTimer)
+      job.cleanupTimer = undefined
+    }
+    if (searchStreamJobs.get(job.id) === job) searchStreamJobs.delete(job.id)
+  }
+
+  function scheduleSearchStreamCleanup(job, delay = SEARCH_STREAM_JOB_TTL_MS) {
+    if (job.cleanupTimer !== undefined) clearTimeout(job.cleanupTimer)
+    if (searchStreamJobs.get(job.id) !== job) return
+    job.cleanupTimer = setTimeout(() => {
+      if (searchStreamJobs.get(job.id) !== job) return
+      if (job.state === 'running') {
         try {
-          requestBackgroundIndexBuild([...pendingIndexPaths], {
-            indexDir,
-            blockBytes: SEARCH_INDEX_BLOCK_BYTES,
-            maxCacheBytes: SEARCH_INDEX_MAX_CACHE_BYTES
-          })
+          job.controller.abort()
         } catch {
-          // Index building is best-effort; scans already returned correct results.
+          // Already aborted.
         }
+        job.state = 'cancelled'
+        job.finishedAt = Date.now()
+        notifySearchStreamJob(job)
       }
+      removeSearchStreamJob(job)
+    }, delay)
+    job.cleanupTimer.unref?.()
+  }
 
-      // Merge in scan order so the slice stays deterministic.
-      const nodes = []
-      const collected = []
-      let total = 0
-      let capped = false
-      let unreadable = 0
-      let inspected = 0
-      for (let index = 0; index < scanned.length; index += 1) {
-        const result = perSession[index]
-        if (result === undefined) continue
-        if (result.unreadable === true) {
-          unreadable += 1
-          continue
-        }
-        inspected += 1
-        total += result.count
-        if (result.matches.length < result.count) capped = true
-        if (result.count === 0) continue
-        const nodeIndex = nodes.length
-        // A worker that stopped at its match budget may not have reached a
-        // later rename, so prefer the listed Session's current title projection.
-        const summaryTitle = titleFromValues(scanned[index]?.projections?.values)
-        const title = summaryTitle ?? result.title
-        nodes.push({
-          sessionId: scanned[index].sessionId,
-          ...(title === undefined ? {} : { title }),
-          ...(result.workspace === undefined ? {} : { workspace: result.workspace }),
-          count: result.count
+  function notifySearchStreamJob(job) {
+    for (const wakeWaiter of [...job.waiters]) {
+      try {
+        wakeWaiter()
+      } catch {
+        // A waiter must not break the job.
+      }
+    }
+  }
+
+  function cancelSearchStreamJob(job) {
+    if (job.state === 'running') {
+      try {
+        job.controller.abort()
+      } catch {
+        // Already aborted.
+      }
+    }
+    job.state = 'cancelled'
+    job.finishedAt = Date.now()
+    removeSearchStreamJob(job)
+    notifySearchStreamJob(job)
+  }
+
+  function enqueueSearchStreamSession(job, info) {
+    if (job.state !== 'running') return
+    let matches = info.matches
+    const remaining = MAX_COLLECTED_MATCHES - job.queuedMatches - job.deliveredMatches
+    if (matches.length > remaining) {
+      job.cappedByStreamLimit = true
+      matches = remaining > 0 ? matches.slice(0, remaining) : []
+    }
+    if (matches.length === 0) return
+    job.queue.push({
+      index: info.index,
+      sessionId: info.sessionId,
+      ...(info.title === undefined ? {} : { title: info.title }),
+      ...(info.workspace === undefined ? {} : { workspace: info.workspace }),
+      count: info.count,
+      matches
+    })
+    job.queuedMatches += matches.length
+    notifySearchStreamJob(job)
+  }
+
+  function createSearchStreamJob(ownerSessionId, input, normalized) {
+    const jobInput = {
+      pattern: normalized.patternText,
+      regex: normalized.regexMode,
+      mode: normalized.mode,
+      case_sensitive: normalized.caseSensitive,
+      include_archived: input.include_archived === true,
+      include_subagents: input.include_subagents === true,
+      ...(typeof input.workspace_id === 'string' ? { workspace_id: input.workspace_id } : {}),
+      ...(Number.isInteger(input.max_sessions) ? { max_sessions: input.max_sessions } : {}),
+      ...(Number.isInteger(input.concurrency) ? { concurrency: input.concurrency } : {}),
+      ...(Number.isInteger(input.max_scan) ? { max_scan: input.max_scan } : {})
+    }
+    const job = {
+      id: 'sstream-' + randomUUID(),
+      ownerSessionId,
+      input: jobInput,
+      pattern: normalized.patternText,
+      mode: normalized.mode,
+      regex: normalized.regexMode,
+      controller: new AbortController(),
+      state: 'running',
+      startedAt: Date.now(),
+      finishedAt: null,
+      totalSessions: undefined,
+      progress: {
+        completedSessions: 0,
+        matchedSessions: 0,
+        foundMatches: 0,
+        elapsedMs: 0,
+        scanned: 0,
+        unreadable: 0
+      },
+      queue: [],
+      queuedMatches: 0,
+      deliveredMatches: 0,
+      cappedByStreamLimit: false,
+      summary: null,
+      workerSessions: 0,
+      error: null,
+      waiters: new Set(),
+      nextChain: Promise.resolve(),
+      cleanupTimer: undefined
+    }
+    searchStreamJobs.set(job.id, job)
+    scheduleSearchStreamCleanup(job)
+    job.corePromise = (async () => {
+      try {
+        const core = await runSessionSearchCore(job.input, job.controller.signal, {
+          onStart: (info) => {
+            job.totalSessions = info.totalSessions
+            job.pattern = info.pattern
+            job.mode = info.mode
+            job.regex = info.regex
+            job.progress.totalSessions = info.totalSessions
+          },
+          onSession: (info) => enqueueSearchStreamSession(job, info),
+          onProgress: (info) => {
+            job.progress = { ...job.progress, ...info }
+            job.totalSessions = info.totalSessions
+          }
         })
-        for (const match of result.matches) {
-          if (collected.length >= MAX_COLLECTED_MATCHES) {
-            capped = true
-            break
-          }
-          collected.push({ node: nodeIndex, match })
+        if (job.state !== 'running') return
+        job.summary = summarizeSessionSearchCore(core)
+        job.workerSessions = core.workerSessions
+        job.totalSessions = core.scanned.length
+        job.finishedAt = Date.now()
+        job.state = 'done'
+        notifySearchStreamJob(job)
+        scheduleSearchStreamCleanup(job)
+      } catch (error) {
+        if (job.state !== 'running' || job.controller.signal.aborted) return
+        job.error = error instanceof Error ? error : new Error(messageOf(error))
+        job.state = 'error'
+        job.finishedAt = Date.now()
+        notifySearchStreamJob(job)
+        scheduleSearchStreamCleanup(job)
+      }
+    })()
+    return job
+  }
+
+  function waitForSearchStreamActivity(job, timeoutMs) {
+    return new Promise((resolve) => {
+      let settled = false
+      const wakeWaiter = () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        job.waiters.delete(wakeWaiter)
+        resolve()
+      }
+      const timer = setTimeout(wakeWaiter, Math.max(0, timeoutMs))
+      timer.unref?.()
+      job.waiters.add(wakeWaiter)
+      if (settled) return
+    })
+  }
+
+  function buildSearchStreamNextResult(job, sessions, flags) {
+    const summary = flags.done && job.summary !== null ? job.summary : null
+    const elapsedMs = summary !== null ? summary.durationMs : Math.max(0, Date.now() - job.startedAt)
+    const progress = job.progress
+    return {
+      ok: true,
+      searchId: job.id,
+      done: flags.done === true,
+      cancelled: flags.cancelled === true,
+      timedOut: flags.timedOut === true,
+      sessions: sessions.map((entry) => ({
+        index: entry.index,
+        sessionId: entry.sessionId,
+        ...(entry.title === undefined ? {} : { title: entry.title }),
+        ...(entry.workspace === undefined ? {} : { workspace: entry.workspace }),
+        count: entry.count,
+        matches: entry.matches
+      })),
+      returned: sessions.reduce((sum, entry) => sum + entry.matches.length, 0),
+      total: summary !== null ? summary.total : progress.foundMatches,
+      scanned: summary !== null ? summary.scanned : progress.scanned,
+      unreadable: summary !== null ? summary.unreadable : progress.unreadable,
+      capped: Boolean((summary !== null && summary.capped) || job.cappedByStreamLimit),
+      stoppedEarly: summary !== null ? summary.stoppedEarly : false,
+      durationMs: elapsedMs,
+      workers: summary !== null ? summary.workers : 0,
+      progress: {
+        completedSessions: progress.completedSessions,
+        matchedSessions: progress.matchedSessions,
+        foundMatches: progress.foundMatches,
+        elapsedMs,
+        ...(job.totalSessions === undefined ? {} : { totalSessions: job.totalSessions })
+      }
+    }
+  }
+
+  async function performNextSearchStream(job, batchSize, waitMs) {
+    const deadline = Date.now() + waitMs
+    while (true) {
+      if (job.state === 'error') {
+        const failure = job.error ?? new Error('Search stream failed.')
+        removeSearchStreamJob(job)
+        throw failure
+      }
+      if (job.state === 'cancelled') {
+        removeSearchStreamJob(job)
+        return buildSearchStreamNextResult(job, [], { done: true, cancelled: true, timedOut: false })
+      }
+      if (job.queue.length > 0) {
+        const sessions = job.queue.splice(0, batchSize)
+        let batchMatches = 0
+        for (const entry of sessions) {
+          batchMatches += entry.matches.length
+          job.queuedMatches -= entry.matches.length
+          job.deliveredMatches += entry.matches.length
+        }
+        const done = job.state === 'done' && job.queue.length === 0
+        const result = buildSearchStreamNextResult(job, sessions, { done, cancelled: false, timedOut: false })
+        if (done) removeSearchStreamJob(job)
+        else scheduleSearchStreamCleanup(job)
+        return result
+      }
+      if (job.state === 'done') {
+        const result = buildSearchStreamNextResult(job, [], { done: true, cancelled: false, timedOut: false })
+        removeSearchStreamJob(job)
+        return result
+      }
+      const remaining = deadline - Date.now()
+      if (waitMs <= 0 || remaining <= 0) {
+        return buildSearchStreamNextResult(job, [], { done: false, cancelled: false, timedOut: true })
+      }
+      await waitForSearchStreamActivity(job, remaining)
+    }
+  }
+
+  // ── session_search_stream_start / next / cancel tools ──────────────────
+
+  registerTool(ctx.tools, {
+    name: 'session_search_stream_start',
+    description:
+      'Start a streamed Session content search and return a searchId immediately. ' +
+      'Fetch matched Sessions in batches with session_search_stream_next, and stop early with session_search_stream_cancel. ' +
+      'The same search filters and budget semantics as session_search apply; results are read-only. ' +
+      'Unlike session_search, batches are returned in Session completion order (each Session carries its original scan index), ' +
+      'and a result is provisional until session_search_stream_next returns done=true. ' +
+      'Default literal search uses the lightweight query index when available and falls back to raw scans; regex=true never uses literal Bloom filters.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['pattern'],
+      properties: {
+        pattern: {
+          type: 'string',
+          description: 'Text to search; literal substring by default, a regular expression only when regex=true. Case-insensitive by default.'
+        },
+        regex: {
+          type: 'boolean',
+          description: 'Treat pattern as a regular expression; defaults to false (literal text).'
+        },
+        mode: {
+          type: 'string',
+          enum: SEARCH_MODES,
+          description: 'Search scope; defaults to session_log.'
+        },
+        workspace_id: WORKSPACE_ID_PARAM,
+        case_sensitive: { type: 'boolean', description: 'Match case exactly when true; defaults to false.' },
+        include_archived: { type: 'boolean', description: 'Include archived Sessions; defaults to false.' },
+        include_subagents: { type: 'boolean', description: 'Include subagent Sessions; defaults to false.' },
+        max_sessions: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_SCAN_SESSIONS,
+          description: 'Maximum Sessions to scan (most recently updated first); defaults to ' + DEFAULT_SCAN_SESSIONS + ', max ' + MAX_SCAN_SESSIONS + '.'
+        },
+        concurrency: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_SEARCH_CONCURRENCY,
+          description: 'Parallel read/match concurrency; defaults to available cores capped at ' + DEFAULT_SEARCH_CONCURRENCY + ' (1-' + MAX_SEARCH_CONCURRENCY + ').'
+        },
+        max_scan: {
+          type: 'integer',
+          minimum: 0,
+          maximum: MAX_COLLECTED_MATCHES,
+          description: 'Match budget before stopping; 0 means unlimited (still capped at ' + MAX_COLLECTED_MATCHES + '). Defaults to the configured search budget.'
         }
       }
-      const durationMs = Date.now() - startedAt
-
-      // `limit` is a slice over the collected matches: a number selects the
-      // first N, `{ s, e }` is an inclusive window (negative counts from the
-      // end). The slice never changes `total`.
-      const range = resolveSlice(input.limit, collected.length)
-      const window = collected.slice(range.start, range.end + 1)
-      const sessions = []
-      let currentIndex = -1
-      let current
-      for (const entry of window) {
-        if (current === undefined || currentIndex !== entry.node) {
-          currentIndex = entry.node
-          const node = nodes[entry.node]
-          current = {
-            sessionId: node.sessionId,
-            ...(node.title === undefined ? {} : { title: node.title }),
-            ...(node.workspace === undefined ? {} : { workspace: node.workspace }),
-            count: node.count,
-            matches: []
-          }
-          sessions.push(current)
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'searchId', 'pattern', 'mode', 'regex'],
+        properties: {
+          ok: { type: 'boolean' },
+          searchId: { type: 'string' },
+          pattern: { type: 'string' },
+          mode: { type: 'string' },
+          regex: { type: 'boolean' }
         }
-        current.matches.push(entry.match)
+      },
+      render: (_args, value) => jsonBlock(value)
+    },
+    timeoutMs: 180000,
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' && !Array.isArray(args) ? args : {}
+      const caller = callerSession(exec, 'session_search_stream_start')
+      await authorizeRead(exec, 'session_search_stream_start')
+      const normalized = normalizeSearchInput(input)
+      await resolveWorkspaceArg(input)
+      const ownerId = typeof caller?.id === 'string' ? caller.id : ''
+      let owned = 0
+      for (const job of searchStreamJobs.values()) if (job.ownerSessionId === ownerId) owned += 1
+      if (owned >= MAX_SEARCH_STREAM_JOBS_PER_SESSION) {
+        throw new Error('Too many active stream searches for this Session (' + MAX_SEARCH_STREAM_JOBS_PER_SESSION + '); wait for one to finish or cancel it first.')
       }
-
+      if (searchStreamJobs.size >= MAX_SEARCH_STREAM_JOBS) {
+        throw new Error('Too many active stream searches (' + MAX_SEARCH_STREAM_JOBS + '); finish or cancel one before starting another.')
+      }
+      const job = createSearchStreamJob(ownerId, input, normalized)
       return {
         ok: true,
-        pattern: patternText,
-        mode,
-        regex: regexMode,
-        total,
-        returned: window.length,
-        truncated: total > window.length,
-        range,
-        capped,
-        stoppedEarly,
-        scanned: inspected,
-        unreadable,
-        durationMs,
-        workers: workerSessions,
-        sessions
+        searchId: job.id,
+        pattern: normalized.patternText,
+        mode: normalized.mode,
+        regex: normalized.regexMode
       }
+    }
+  })
+
+  const SEARCH_MATCH_SCHEMA = {
+    type: 'object',
+    additionalProperties: false,
+    required: ['type', 'match', 'snippet'],
+    properties: {
+      seq: { type: 'number' },
+      type: { type: 'string' },
+      role: { type: 'string' },
+      match: { type: 'string' },
+      snippet: { type: 'string' }
+    }
   }
+
+  registerTool(ctx.tools, {
+    name: 'session_search_stream_next',
+    description:
+      'Read the next batch from a streamed Session search started by session_search_stream_start. ' +
+      'Returns up to batch_size matched Sessions (default ' + DEFAULT_STREAM_BATCH_SIZE + ', max ' + MAX_STREAM_BATCH_SIZE + '); ' +
+      'if none is ready yet, waits up to wait_ms (default ' + DEFAULT_STREAM_WAIT_MS + ', max ' + MAX_STREAM_WAIT_MS + ') and returns timedOut=true with progress. ' +
+      'When done=true the final authoritative total, scanned, unreadable, capped, stoppedEarly, durationMs and workers are included. ' +
+      'Batches follow Session completion order; each Session entry includes its original scan index; the searchId is no longer valid after done=true.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['searchId'],
+      properties: {
+        searchId: { type: 'string', description: 'The searchId returned by session_search_stream_start.' },
+        batch_size: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_STREAM_BATCH_SIZE,
+          description: 'Maximum matched Sessions returned in this batch; defaults to ' + DEFAULT_STREAM_BATCH_SIZE + ', max ' + MAX_STREAM_BATCH_SIZE + '.'
+        },
+        wait_ms: {
+          type: 'integer',
+          minimum: 0,
+          maximum: MAX_STREAM_WAIT_MS,
+          description: 'Maximum milliseconds to wait for a batch when none is ready; defaults to ' + DEFAULT_STREAM_WAIT_MS + ', max ' + MAX_STREAM_WAIT_MS + '. 0 returns immediately.'
+        }
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'searchId', 'done', 'cancelled', 'timedOut', 'sessions', 'returned', 'total', 'scanned', 'unreadable', 'capped', 'stoppedEarly', 'durationMs', 'workers', 'progress'],
+        properties: {
+          ok: { type: 'boolean' },
+          searchId: { type: 'string' },
+          done: { type: 'boolean' },
+          cancelled: { type: 'boolean' },
+          timedOut: { type: 'boolean' },
+          sessions: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['index', 'sessionId', 'count', 'matches'],
+              properties: {
+                index: { type: 'integer' },
+                sessionId: { type: 'string' },
+                title: { type: 'string' },
+                workspace: { type: 'string' },
+                count: { type: 'integer' },
+                matches: { type: 'array', items: SEARCH_MATCH_SCHEMA }
+              }
+            }
+          },
+          returned: { type: 'integer' },
+          total: { type: 'integer' },
+          scanned: { type: 'integer' },
+          unreadable: { type: 'integer' },
+          capped: { type: 'boolean' },
+          stoppedEarly: { type: 'boolean' },
+          durationMs: { type: 'integer' },
+          workers: { type: 'integer' },
+          progress: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['completedSessions', 'matchedSessions', 'foundMatches', 'elapsedMs'],
+            properties: {
+              completedSessions: { type: 'integer' },
+              totalSessions: { type: 'integer' },
+              matchedSessions: { type: 'integer' },
+              foundMatches: { type: 'integer' },
+              elapsedMs: { type: 'integer' }
+            }
+          }
+        }
+      },
+      render: (_args, value) => jsonBlock(value)
+    },
+    timeoutMs: 180000,
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' && !Array.isArray(args) ? args : {}
+      const caller = callerSession(exec, 'session_search_stream_next')
+      await authorizeRead(exec, 'session_search_stream_next')
+      const searchId = typeof input.searchId === 'string' ? input.searchId.trim() : ''
+      if (searchId.length === 0) throw new Error('searchId is required.')
+      const job = searchStreamJobs.get(searchId)
+      const ownerId = typeof caller?.id === 'string' ? caller.id : ''
+      if (job === undefined || job.ownerSessionId !== ownerId) throw new Error('Unknown or expired stream search "' + searchId + '".')
+      const batchSize = Math.min(positiveInteger(input.batch_size, DEFAULT_STREAM_BATCH_SIZE), MAX_STREAM_BATCH_SIZE)
+      const waitMs = input.wait_ms === 0
+        ? 0
+        : (typeof input.wait_ms === 'number' && Number.isFinite(input.wait_ms) && input.wait_ms > 0
+            ? Math.min(Math.round(input.wait_ms), MAX_STREAM_WAIT_MS)
+            : DEFAULT_STREAM_WAIT_MS)
+      const run = job.nextChain.then(() => performNextSearchStream(job, batchSize, waitMs))
+      job.nextChain = run.then(() => undefined, () => undefined)
+      return run
+    }
+  })
+
+  registerTool(ctx.tools, {
+    name: 'session_search_stream_cancel',
+    description:
+      'Cancel a streamed Session search started by session_search_stream_start, stopping remaining worker/live scans and discarding buffered results. ' +
+      'Read-only with respect to Session data; the searchId becomes invalid after cancellation.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['searchId'],
+      properties: {
+        searchId: { type: 'string', description: 'The searchId returned by session_search_stream_start.' }
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok', 'searchId', 'cancelled'],
+        properties: {
+          ok: { type: 'boolean' },
+          searchId: { type: 'string' },
+          cancelled: { type: 'boolean' }
+        }
+      },
+      render: (_args, value) => jsonBlock(value)
+    },
+    timeoutMs: 180000,
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const input = args !== null && typeof args === 'object' && !Array.isArray(args) ? args : {}
+      const caller = callerSession(exec, 'session_search_stream_cancel')
+      await authorizeRead(exec, 'session_search_stream_cancel')
+      const searchId = typeof input.searchId === 'string' ? input.searchId.trim() : ''
+      if (searchId.length === 0) throw new Error('searchId is required.')
+      const job = searchStreamJobs.get(searchId)
+      const ownerId = typeof caller?.id === 'string' ? caller.id : ''
+      if (job === undefined || job.ownerSessionId !== ownerId) throw new Error('Unknown or expired stream search "' + searchId + '".')
+      cancelSearchStreamJob(job)
+      return { ok: true, searchId, cancelled: true }
+    }
+  })
 
   // ── session_exists ──────────────────────────────────────────────────────
 
@@ -10578,6 +11300,16 @@ export function apply(ctx, config = {}) {
     toolShell,
     isShellEnabled: () => general.toolShellEnabled === true
   })
+  ctx.effect(() => () => {
+    for (const job of [...searchStreamJobs.values()]) {
+      try {
+        job.controller.abort()
+      } catch {
+        // Best effort during plugin disposal.
+      }
+      removeSearchStreamJob(job)
+    }
+  }, 'session-utils: cancel stream searches')
   ctx.effect(() => () => liveUpdates.dispose())
   ctx.on('agent/pre-step', async (payload, next) => {
     await pauseGate.wait(payload?.agent?.id, payload?.signal)
@@ -10964,6 +11696,42 @@ export function apply(ctx, config = {}) {
       }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
     })
 
+    /**
+     * Parse one management-panel search body into a runSessionSearch() input.
+     * @param {object} body - parsed JSON body.
+     * @returns {{ input?: object, error?: string }} either an input or a validation error.
+     */
+    function uiSearchInputFromBody(body) {
+      if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+        return { error: 'search request must be a JSON object' }
+      }
+      const pattern = typeof body.pattern === 'string' ? body.pattern : ''
+      if (pattern.length === 0) {
+        return { error: 'pattern must be non-empty search text or a regular expression.' }
+      }
+      if (body.mode !== undefined && !isSearchMode(body.mode)) {
+        return { error: `mode must be one of: ${SEARCH_MODES.join(', ')}` }
+      }
+      if (body.workspace_id !== undefined && typeof body.workspace_id !== 'string') {
+        return { error: 'workspace_id must be a string when provided' }
+      }
+      const input = {
+        pattern,
+        ...(body.mode === undefined ? {} : { mode: body.mode }),
+        ...(typeof body.workspace_id === 'string' && body.workspace_id.trim().length > 0
+          ? { workspace_id: body.workspace_id.trim() }
+          : {}),
+        case_sensitive: body.case_sensitive === true,
+        regex: body.regex === true,
+        include_archived: body.include_archived === true,
+        include_subagents: body.include_subagents === true
+      }
+      for (const key of ['limit', 'max_sessions', 'max_scan', 'concurrency']) {
+        if (body[key] !== undefined) input[key] = body[key]
+      }
+      return { input }
+    }
+
     route('/session-utils/api/search', (request, response) => {
       if (request.method !== 'POST') {
         response.writeHead(405).end()
@@ -10982,43 +11750,125 @@ export function apply(ctx, config = {}) {
           sendSettingsJson(response, 400, { error: 'invalid JSON body' })
           return
         }
-        if (body === null || typeof body !== 'object' || Array.isArray(body)) {
-          sendSettingsJson(response, 400, { error: 'search request must be a JSON object' })
+        const parsed = uiSearchInputFromBody(body)
+        if (parsed.error !== undefined) {
+          sendSettingsJson(response, 400, { error: parsed.error })
           return
-        }
-        const pattern = typeof body.pattern === 'string' ? body.pattern : ''
-        if (pattern.length === 0) {
-          sendSettingsJson(response, 400, { error: 'pattern must be non-empty search text or a regular expression.' })
-          return
-        }
-        if (body.mode !== undefined && !isSearchMode(body.mode)) {
-          sendSettingsJson(response, 400, { error: `mode must be one of: ${SEARCH_MODES.join(', ')}` })
-          return
-        }
-        if (body.workspace_id !== undefined && typeof body.workspace_id !== 'string') {
-          sendSettingsJson(response, 400, { error: 'workspace_id must be a string when provided' })
-          return
-        }
-        const input = {
-          pattern,
-          ...(body.mode === undefined ? {} : { mode: body.mode }),
-          ...(typeof body.workspace_id === 'string' && body.workspace_id.trim().length > 0
-            ? { workspace_id: body.workspace_id.trim() }
-            : {}),
-          case_sensitive: body.case_sensitive === true,
-          regex: body.regex === true,
-          include_archived: body.include_archived === true,
-          include_subagents: body.include_subagents === true
-        }
-        for (const key of ['limit', 'max_sessions', 'max_scan', 'concurrency']) {
-          if (body[key] !== undefined) input[key] = body[key]
         }
         if (denyToolGate(response, 'session_search', requestConfirmed(request, body))) return
         try {
-          const result = await runSessionSearch(input, undefined)
+          const result = await runSessionSearch(parsed.input, undefined)
           sendSettingsJson(response, 200, result)
         } catch (error) {
           sendSettingsJson(response, 400, { error: messageOf(error) })
+        }
+      }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
+    })
+
+    route('/session-utils/api/search/stream', (request, response) => {
+      if (request.method !== 'POST') {
+        response.writeHead(405).end()
+        return
+      }
+      if (denyUnadmitted(request, response)) return
+      if (!originAllowed(request) || denyToken(request, response)) {
+        sendSettingsJson(response, 403, { error: 'forbidden' })
+        return
+      }
+      readSettingsBody(request).then(async (text) => {
+        let body
+        try {
+          body = JSON.parse(text)
+        } catch {
+          sendSettingsJson(response, 400, { error: 'invalid JSON body' })
+          return
+        }
+        const parsed = uiSearchInputFromBody(body)
+        if (parsed.error !== undefined) {
+          sendSettingsJson(response, 400, { error: parsed.error })
+          return
+        }
+        if (denyToolGate(response, 'session_search', requestConfirmed(request, body))) return
+        const controller = new AbortController()
+        let closed = false
+        let heartbeat
+        const cleanup = () => {
+          if (closed) return
+          closed = true
+          if (heartbeat !== undefined) clearInterval(heartbeat)
+          heartbeat = undefined
+          try {
+            controller.abort()
+          } catch {
+            // Ignore duplicate abort.
+          }
+          request?.signal?.removeEventListener?.('abort', onPeerGone)
+          response.off?.('close', onPeerGone)
+          response.off?.('finish', onPeerGone)
+          response.off?.('error', onPeerGone)
+        }
+        const onPeerGone = () => {
+          cleanup()
+        }
+        const writeFrame = (event, payload) => {
+          if (closed || response.writableEnded === true || response.destroyed === true) return false
+          try {
+            response.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`)
+            return true
+          } catch {
+            cleanup()
+            return false
+          }
+        }
+        response.once('close', onPeerGone)
+        response.once('finish', onPeerGone)
+        response.once('error', onPeerGone)
+        request?.signal?.addEventListener?.('abort', onPeerGone, { once: true })
+        if (request?.signal?.aborted === true) {
+          cleanup()
+          return
+        }
+        try {
+          response.writeHead(200, {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-cache, no-transform',
+            connection: 'keep-alive',
+            'x-accel-buffering': 'no'
+          })
+          response.flushHeaders?.()
+        } catch {
+          cleanup()
+          return
+        }
+        heartbeat = setInterval(() => {
+          if (closed || response.writableEnded === true || response.destroyed === true) return
+          try {
+            response.write(': keep-alive\n\n')
+          } catch {
+            cleanup()
+          }
+        }, 15000)
+        heartbeat.unref?.()
+        try {
+          for await (const frame of streamSessionSearch(parsed.input, { signal: controller.signal })) {
+            if (closed) break
+            const { type, ...payload } = frame
+            if (!writeFrame(type, payload)) break
+            if (type === 'done' || type === 'error') break
+          }
+        } catch (error) {
+          if (!closed && !controller.signal.aborted) {
+            writeFrame('error', { error: messageOf(error) })
+          }
+        } finally {
+          cleanup()
+          if (response.writableEnded !== true && response.destroyed !== true) {
+            try {
+              response.end()
+            } catch {
+              // Peer already gone.
+            }
+          }
         }
       }).catch((error) => sendSettingsJson(response, 400, { error: messageOf(error) }))
     })

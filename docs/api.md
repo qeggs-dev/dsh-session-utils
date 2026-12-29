@@ -59,6 +59,17 @@ api.describe('session_send')
 
 工具目录入口 `session_utils_tools` 同样出现在 `api.operations()` 中：只读、无需审批，返回全部插件工具（含未注册/不可用项）、状态与属性，详见 [usage.md](usage.md)。
 
+### 流式搜索接口 `searchStream`
+
+```js
+for await (const frame of api.searchStream({ pattern: 'needle', mode: 'context' }, { signal })) {
+  // frame.type: 'start' | 'session' | 'progress' | 'done' | 'error'
+  if (frame.type === 'done') frame.result // 与 session_search 工具结果相同
+}
+```
+
+`searchStream(input, { signal })` 接受与 `session_search` 相同的筛选参数（含 `limit` 切片），按发生顺序产出：`start`（`totalSessions`/`pattern`/`mode`/`regex`）、每个匹配会话的 `session`（`index`/`sessionId`/`title?`/`workspace?`/`count`/`matches`，按完成顺序）、`progress`（`completedSessions`/`totalSessions`/`foundMatches`/`scanned`/`unreadable`/`matchedSessions`/`elapsedMs`）、`done`（`result` 与同步工具结果一致）或 `error`（`error`）。调用方 `signal` abort 或提前退出迭代都会中止后台扫描；`session_search` 被设置停用时抛错。
+
 ## 注册提供方
 
 `providers` 与 [providers.md](providers.md) 里的 `sessionProviders` 是同一注册表：
@@ -102,7 +113,7 @@ const report = api.providers.register('relay', {
 
 ## UI 接口（只读搜索、Total 用量与会话管理）
 
-Client 半侧的专属管理面板除直接使用 DSH 官方 Workspace Controller 与 Session Controller 外，还通过本插件 Host 的 `POST /session-utils/api/search` 提供搜索框接口：先用同源浏览器准入的 `GET /session-utils/api/token` 取页面令牌，再在 POST 上携带 `x-dsh-session-utils` 与 JSON 请求体（`pattern` 必填、默认按普通文本搜索；可选 `regex`（默认 false，true 时把 pattern 当正则表达式）、`mode` / `workspace_id` / `case_sensitive` / `include_archived` / `include_subagents` / `limit` 等）。它与 `session_search` 共用 `runSessionSearch()` 实现和结果结构，只接受 8 种 `mode`，需要浏览器准入、同源 Origin 与页面令牌，不修改任何会话。面板与输入区功能另外通过 `GET /session-utils/api/capabilities` 获取工具注册/审批状态：工具未注册/停用时功能不可用（Host 路由返回 409），工具开启审批时先二次确认再带 `confirm` 请求（Host 路由未确认返回 428）。输入框 Total 用量面板另有只读 `GET /session-utils/api/usage?session_id=<id>`：同样用 `GET /session-utils/api/token` 取令牌并在请求头带 `x-dsh-session-utils`，与 `session_total_usage` 共用 `collectSessionUsageTree()` 聚合核心，返回 `main`、`subagents`（`sessions` / `recorded` / `pending` / `running` / `tokens`）、`scope` 与 `totals`；缺 `session_id` 返回 400，未知/不可读会话返回 404，错误令牌返回 403。它只读日志、不审批、不修改任何会话，也不注册给模型。工作区生命周期与基础会话动作（重命名/置顶/归档/标记已读）使用 DSH Client 的 `ctx.workspaces`、`ctx.uiWorkspace`、`ctx.uiSession.sessionStatus`、`ctx.sessions` 官方授权通道；管理弹窗的其余能力使用页面令牌保护的 `GET /session-utils/api/session/detail`、`GET /session-utils/api/session/models` 与 `POST /session-utils/api/session/action`（取消/强停/继续/等待/队列/模型/权限/移动/移出/排序/分叉/导出/压缩/删除），详见 [panel.md](panel.md)。完整 UI 行为与请求/响应说明见 [panel.md](panel.md)。
+Client 半侧的专属管理面板除直接使用 DSH 官方 Workspace Controller 与 Session Controller 外，还通过本插件 Host 的 `POST /session-utils/api/search` 与流式 `POST /session-utils/api/search/stream` 提供搜索框接口：先用同源浏览器准入的 `GET /session-utils/api/token` 取页面令牌，再在 POST 上携带 `x-dsh-session-utils` 与 JSON 请求体（`pattern` 必填、默认按普通文本搜索；可选 `regex`（默认 false，true 时把 pattern 当正则表达式）、`mode` / `workspace_id` / `case_sensitive` / `include_archived` / `include_subagents` / `limit` 等）。两者与 `session_search` 共用同一搜索核心和结果结构，只接受 8 种 `mode`，需要浏览器准入、同源 Origin 与页面令牌，不修改任何会话；`/api/search/stream` 以 SSE 依次推送 `start` / `session` / `progress` / `done` / `error` 帧，请求体与鉴权相同，客户端断开即中止扫描。面板与输入区功能另外通过 `GET /session-utils/api/capabilities` 获取工具注册/审批状态：工具未注册/停用时功能不可用（Host 路由返回 409），工具开启审批时先二次确认再带 `confirm` 请求（Host 路由未确认返回 428）。输入框 Total 用量面板另有只读 `GET /session-utils/api/usage?session_id=<id>`：同样用 `GET /session-utils/api/token` 取令牌并在请求头带 `x-dsh-session-utils`，与 `session_total_usage` 共用 `collectSessionUsageTree()` 聚合核心，返回 `main`、`subagents`（`sessions` / `recorded` / `pending` / `running` / `tokens`）、`scope` 与 `totals`；缺 `session_id` 返回 400，未知/不可读会话返回 404，错误令牌返回 403。它只读日志、不审批、不修改任何会话，也不注册给模型。工作区生命周期与基础会话动作（重命名/置顶/归档/标记已读）使用 DSH Client 的 `ctx.workspaces`、`ctx.uiWorkspace`、`ctx.uiSession.sessionStatus`、`ctx.sessions` 官方授权通道；管理弹窗的其余能力使用页面令牌保护的 `GET /session-utils/api/session/detail`、`GET /session-utils/api/session/models` 与 `POST /session-utils/api/session/action`（取消/强停/继续/等待/队列/模型/权限/移动/移出/排序/分叉/导出/压缩/删除），详见 [panel.md](panel.md)。完整 UI 行为与请求/响应说明见 [panel.md](panel.md)。
 
 ## 与工具的关系
 

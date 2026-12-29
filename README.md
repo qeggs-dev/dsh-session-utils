@@ -9,7 +9,7 @@
 <p>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2f5fc4?style=flat-square"></a>
   <a href="https://github.com/qeggs-dev/dsh-session-utils"><img alt="DSH plugin" src="https://img.shields.io/badge/DSH-plugin-2f5fc4?style=flat-square"></a>
-  <img alt="Version" src="https://img.shields.io/badge/version-0.33.0-informational?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.34.0-informational?style=flat-square">
   <img alt="Tools" src="https://img.shields.io/badge/tools-63-2f5fc4?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/qeggs-dev/dsh-session-utils?style=flat-square">
   <img alt="Issues" src="https://img.shields.io/github/issues/qeggs-dev/dsh-session-utils?style=flat-square">
@@ -32,7 +32,7 @@
 - **上下文压缩（已归档）**：`session_compact` 让给定空闲会话调用 DSH 手动压缩（同 `/compact`），把较早历史总结并替换为持久摘要。它已归入设置的「归档」分组，**默认关闭、不注册给模型**，需要在设置页显式启用后才会注册；执行时仍要求 Host 挂载可选 `compaction` 服务，未挂载会返回可读错误。返回是否实际压缩、事件序号与 shadowed 数量/token 数；忙碌、取消、历史变化、摘要/提交/持久化错误分别报告
 - **协作**：`session_send`、`session_wait`、`session_stop`、`session_cancel`、`session_cancel_sleep`、`session_cancel_wait`、`session_approval_pass`、`session_access`（修改目标会话权限）
 - **UI 与工具一致**：管理面板和输入区控件按对应工具门控——工具未注册/已停用时入口隐藏或禁用并说明原因；工具开启审批时操作需要二次确认（GET 带 `confirm=1`，POST 带 `confirm: true`），Host 路由同样以 409/428 拒绝未授权的 UI 调用；设置页是工具开关本身的控制面
-- **检索与子代理**：`session_search`（8 种搜索范围；默认按普通文本（字面子串）搜索，`regex: true` 时才把输入当正则表达式解析；关闭正则时可用更激进的原始行字面预过滤跳过不相关事件；日志按 zstd 帧分批解压、按搜索范围只解析相关事件类型，达到匹配预算即提前停止，worker 堆有上限）、`session_subagent_list`
+- **检索与子代理**：`session_search`（8 种搜索范围；默认按普通文本（字面子串）搜索，`regex: true` 时才把输入当正则表达式解析；关闭正则时可用更激进的原始行字面预过滤跳过不相关事件；冷日志字面搜索在已有轻量查询索引时先按帧对齐块粗筛再回读候选块精确校验，索引缺失/失效/失败自动回退原扫描并在后台构建；日志按 zstd 帧分批解压、按搜索范围只解析相关事件类型，达到匹配预算即提前停止，worker 堆有上限）、`session_subagent_list`
 - **备份与迁移**：`session_export`（打包成 zip）、`session_import`（从 zip 还原成新会话）
 - **工作区任务板**：`workspace_team_task_create/get/list/update/archive`，同工作区会话共享任务（数据在 DSH storages，不进仓库）
 - **子代理可读 ID**：直接使用 DSH 可读 agent 名（`lead`、`agent-1`、`agent-1/worker`）；同时保留嵌套 `<根>/<子>/<孙>`、平铺 `<根>/<后代>` 与可选的 `<namespace>:` 前缀（`local` 为内置）
@@ -74,6 +74,7 @@ plugin_manager → install_bundle → github:qeggs-dev/dsh-session-utils
 | [docs/api.md](docs/api.md) | 插件接口：`sessionUtils` 执行操作与注册提供方 |
 | [docs/settings.md](docs/settings.md) | 设置页：权限审批开关、提供方管理、关于 |
 | [docs/configuration.md](docs/configuration.md) | 插件配置项 |
+| [docs/search-index.md](docs/search-index.md) | 会话搜索轻量查询索引：两级筛选、格式、增量/失效与边界 |
 | [docs/boundaries.md](docs/boundaries.md) | 已知边界 |
 | [docs/verification.md](docs/verification.md) | 安装后的验证清单 |
 

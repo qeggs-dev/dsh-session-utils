@@ -38,8 +38,14 @@ export const SEARCH_WORKER_MAX_OLD_GEN_MB = 128
  *   shouldStop?: () => boolean,
  *   workerUrl?: URL,
  *   createWorker?: (url: URL, options: object) => Worker,
- *   workerResourceLimits?: object
- * }} options - scan settings and optional factories for tests.
+ *   workerResourceLimits?: object,
+ *   indexDir?: string,
+ *   indexBuild?: 'background' | 'sync' | 'never',
+ *   indexMinBytes?: number,
+ *   indexMaxLogBytes?: number,
+ *   indexBlockBytes?: number,
+ *   indexMaxCacheBytes?: number
+ * }} options - scan settings, optional query-index options, and optional factories for tests.
  * @returns {Promise<Map<number, object>>} results keyed by scan index.
  */
 export async function scanInWorkers(jobs, options) {
@@ -82,6 +88,12 @@ export async function scanInWorkers(jobs, options) {
           regex: options.regex === true,
           caseSensitive: options.caseSensitive,
           maxMatches: options.maxMatches,
+          indexDir: options.indexDir,
+          indexBuild: options.indexBuild,
+          indexMinBytes: options.indexMinBytes,
+          indexMaxLogBytes: options.indexMaxLogBytes,
+          indexBlockBytes: options.indexBlockBytes,
+          indexMaxCacheBytes: options.indexMaxCacheBytes,
           control
         }
       })

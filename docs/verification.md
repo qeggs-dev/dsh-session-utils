@@ -56,3 +56,5 @@
 - 永久删除实测注意：先验证冷合成会话可成功 `session_remove` 并清除日志/搜索；若用 `session_create` 刚创建的合成会话，DSH 0.4.0-rc.1 仍持有该 live Agent 写句柄，`deleteSession` 会报 `SessionAlreadyOwnedError`。工具应返回明确说明同进程 live 占用并提示重启 DSH 后再删的错误；不要把它误报成另一个 DSH 进程。重启 DSH 后这些会话变冷，才能完成删除。
 
 - 远端提供方 `ssh-dshcli`：安装并启用 dsh-ssh 后，设置 → 会话工具 → 提供方出现 `ssh-dshcli` 卡片且点击进入详情页；未安装 dsh-ssh 时显示不可用说明且不注册命名空间。详情页选择 dsh-ssh 目标（例如指向装有 DSH CLI / Docker 容器的测试机）、填写远端命令前缀与 DSH 主目录后保存，测试连接返回远端 DSH 版本与会话数；远端会话区列出会话。用 `session_list({ namespace: "ssh-dshcli" })` 能列出远端会话，`session_info` / `session_history` / `session_exists` 读取远端会话，`session_send` + `session_wait` 能拿到远端回复；写发送仍走 `session_send` 的审批路径。第三方提供方的移除入口只在详情页。
+
+- 搜索查询索引：对一份合成的冷 zstd 日志（内容足以超过 Host 的索引阈值）执行字面 `session_search`，应返回与无索引扫描相同的结果；稍候 profile 的 `search-index/` 下出现对应 `.sui` 索引文件（带校验和），再次搜索同一日志结果不变且索引文件不被重写。把日志截短/重写后搜索应检测失效并重建；向索引文件写入垃圾字节时搜索仍成功（回退原扫描）。对无换行结尾的日志追加剩余 JSONL 与后续事件后，结果应与原始扫描一致；索引测试可通过 `node --test --test-isolation=none tests/search-index.test.mjs` 单独验证。

@@ -5,12 +5,13 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { zstdCompressSync } from 'node:zlib'
 
+import { buildLogIndex } from '../search-index.js'
 import { createLiteralLinePrefilter, scanLogFile } from '../search-log.js'
 import { SEARCH_MODES, collectChunks, compileMatcher, compilePattern, findAll } from '../search.js'
 
@@ -243,7 +244,7 @@ test('literal raw-line prefilter skips JSON.parse for non-matching lines', () =>
     const path = writeFrames(directory, 'prefilter', events.map((event) => frame(line(event))))
     let parses = 0
     JSON.parse = (...args) => {
-      parses += 1
+      if (typeof args[0] === 'string' && args[0].includes('"seq"')) parses += 1
       return originalParse(...args)
     }
     const literal = scanLogFile(path, { mode: 'context', pattern: 'zzzNoMatch', maxMatches: 5 })
@@ -257,6 +258,66 @@ test('literal raw-line prefilter skips JSON.parse for non-matching lines', () =>
     assert.equal(parses, events.length, 'regex mode parses every type-matching line because the pattern is arbitrary')
   } finally {
     JSON.parse = originalParse
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('scanLogFile uses index candidate blocks and falls back on abort or index failure', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-search-log-'))
+  try {
+    const events = [{ type: 'session/title', seq: 0, data: { title: 'Indexed title' } }]
+    for (let seq = 1; seq <= 30; seq += 1) {
+      events.push({
+        type: 'assistant/message',
+        seq,
+        data: { message: { content: [{ type: 'text', text: 'ordinary indexed padding ' + seq }] } }
+      })
+    }
+    const frames = events.map((event) => frame(line(event)))
+    // Split one message line across two frames to exercise line carries.
+    const splitEvent = { type: 'user/message', seq: 31, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'needleAcrossIndexedFrames' }] } }
+    const splitLine = line(splitEvent)
+    const cut = Math.floor(splitLine.length / 2)
+    frames.push(frame(splitLine.slice(0, cut)), frame(splitLine.slice(cut)))
+    const path = writeFrames(directory, 'indexed', frames)
+    const indexDir = join(directory, 'index')
+    buildLogIndex(path, { indexDir, blockBytes: 128 })
+
+    const request = { mode: 'context', pattern: 'zzzNoMatch', maxMatches: 5 }
+    const raw = scanLogFile(path, request)
+    const originalParse = JSON.parse
+    let parses = 0
+    JSON.parse = (...args) => {
+      if (typeof args[0] === 'string' && args[0].includes('"seq"')) parses += 1
+      return originalParse(...args)
+    }
+    let indexed
+    let indexedParses
+    try {
+      indexed = scanLogFile(path, { ...request, indexDir, indexBuild: 'never', indexMinBytes: 0 })
+      indexedParses = parses
+    } finally {
+      JSON.parse = originalParse
+    }
+    assert.deepEqual(JSON.parse(JSON.stringify(indexed)), JSON.parse(JSON.stringify(raw)))
+    assert.equal(indexed.count, 0)
+    assert.equal(indexed.title, 'Indexed title')
+    assert.equal(indexedParses, 0, 'a literal miss with no candidate blocks parses nothing')
+
+    const cross = { mode: 'user_input', pattern: 'needleAcrossIndexedFrames', maxMatches: 10 }
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(scanLogFile(path, { ...cross, indexDir, indexBuild: 'never', indexMinBytes: 0 }))),
+      JSON.parse(JSON.stringify(scanLogFile(path, cross)))
+    )
+
+    const stopped = scanLogFile(path, { mode: 'user_input', pattern: 'needle', maxMatches: 10, indexDir, indexBuild: 'never', indexMinBytes: 0, shouldStop: () => true })
+    assert.deepEqual(stopped, { count: 0, matches: [], aborted: true })
+
+    // Corrupt index in never mode silently falls back to the raw scan.
+    writeFileSync(join(indexDir, readdirSync(indexDir)[0]), Buffer.from('broken'))
+    const corrupt = scanLogFile(path, { ...cross, indexDir, indexBuild: 'never', indexMinBytes: 0 })
+    assert.deepEqual(JSON.parse(JSON.stringify(corrupt)), JSON.parse(JSON.stringify(scanLogFile(path, cross))))
+  } finally {
     rmSync(directory, { recursive: true, force: true })
   }
 })

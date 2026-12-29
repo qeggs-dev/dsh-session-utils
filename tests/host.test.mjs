@@ -19,6 +19,7 @@ import { zstdCompressSync } from 'node:zlib'
 process.env.DSH_PROFILE_DIR = mkdtempSync(join(tmpdir(), 'dsh-session-utils-test-'))
 
 import { apply, inject, name } from '../host.js'
+import { awaitBackgroundIndexBuilds, indexFilePath, readIndexFile } from '../search-index.js'
 import { CONCEPT_SKILLS, INITIAL_PROMPT, conceptSkillIndex } from '../concepts.js'
 import { PROVIDER_OPERATIONS } from '../providers.js'
 
@@ -6176,6 +6177,77 @@ test('session_search streams a cold zstd log from its persistence location and p
     assert.equal(result.sessions[0].matches[0].type, 'assistant/message')
   } finally {
     rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('session_search builds a background query index for a large cold log and reuses it', async () => {
+  const h = harness()
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-search-host-index-'))
+  const indexDir = join(process.env.DSH_PROFILE_DIR, 'search-index')
+  try {
+    let seed = 0x9e3779b9
+    const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/'
+    const randomText = (length) => {
+      let text = ''
+      for (let index = 0; index < length; index += 1) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+        text += alphabet[seed >>> 26]
+      }
+      return text
+    }
+    const events = [
+      { type: 'session/title', seq: 0, time: 1, data: { title: 'Indexed cold title' } },
+      { type: 'user/message', seq: 1, time: 2, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'hostIndexNeedleOne ' + randomText(90000) }] } },
+      { type: 'user/message', seq: 2, time: 3, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'hostIndexNeedleTwo ' + randomText(90000) }] } },
+      { type: 'user/message', seq: 3, time: 4, data: { source: { kind: 'user' }, content: [{ type: 'text', text: randomText(90000) }] } },
+      { type: 'user/message', seq: 4, time: 5, data: { source: { kind: 'user' }, content: [{ type: 'text', text: randomText(90000) }] } },
+      { type: 'user/message', seq: 5, time: 6, data: { source: { kind: 'user' }, content: [{ type: 'text', text: randomText(90000) }] } },
+      { type: 'session/title', seq: 6, time: 7, data: { title: 'Indexed cold final title' } }
+    ]
+    const logPath = join(directory, 'session.v4.jsonl.zstd')
+    writeFileSync(logPath, Buffer.concat(events.map((event) => zstdCompressSync(Buffer.from(JSON.stringify(event) + '\n', 'utf8')))))
+    assert.ok(statSync(logPath).size > 256 * 1024, 'compressed synthetic log exceeds the Host index threshold')
+    h.addSession('session-zstd-indexed', {
+      events,
+      summary: { updatedAt: 9100, projections: { values: { title: 'Projection indexed title' } } }
+    })
+    const persistence = h.ctx.sessionPersistence
+    const originalStat = persistence.stat
+    persistence.stat = async function statWithLocation(id, options) {
+      const base = await originalStat.call(this, id, options)
+      if (id !== 'session-zstd-indexed') return base
+      return { ...base, sizeBytes: statSync(logPath).size, location: { path: logPath } }
+    }
+
+    const first = await h.tools.get('session_search').execute(
+      { description: 'test', pattern: 'hostIndexNeedleOne', mode: 'user_input', max_sessions: 100 },
+      h.exec
+    )
+    assert.equal(first.total, 1)
+    assert.equal(first.workers, 1)
+    assert.equal(first.sessions[0].sessionId, 'session-zstd-indexed')
+    assert.equal(first.sessions[0].title, 'Projection indexed title')
+    assert.equal(first.sessions[0].matches[0].match, 'hostIndexNeedleOne')
+
+    await awaitBackgroundIndexBuilds()
+    const loaded = readIndexFile(logPath, indexDir)
+    assert.equal(loaded.ok, true, 'the Host schedules a background index build for the cold log')
+    assert.equal(loaded.index.header.covered, statSync(logPath).size)
+    const indexPath = indexFilePath(indexDir, logPath)
+    const builtMtime = statSync(indexPath).mtimeMs
+
+    const second = await h.tools.get('session_search').execute(
+      { description: 'test', pattern: 'hostIndexNeedleTwo', mode: 'user_input', max_sessions: 100 },
+      h.exec
+    )
+    assert.equal(second.total, 1)
+    assert.equal(second.workers, 1)
+    assert.equal(second.sessions[0].matches[0].match, 'hostIndexNeedleTwo')
+    await awaitBackgroundIndexBuilds()
+    assert.equal(statSync(indexPath).mtimeMs, builtMtime, 'a fresh index is reused without rewriting')
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+    rmSync(indexDir, { recursive: true, force: true })
   }
 })
 

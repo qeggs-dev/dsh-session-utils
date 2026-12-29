@@ -8,13 +8,14 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Worker } from 'node:worker_threads'
 import { zstdCompressSync } from 'node:zlib'
 
+import { buildLogIndex, indexFilePath } from '../search-index.js'
 import { scanInWorkers } from '../search-pool.js'
 
 /** Write a concatenated-zstd JSONL log and return its scan job fields. */
@@ -213,6 +214,95 @@ test('search pool scans a large multi-frame log inside a 64 MB worker heap', asy
     assert.equal(result.title, 'new large title')
     assert.equal(result.count, 2)
     assert.deepEqual(result.matches.map((match) => match.seq), [1, 2500])
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('search pool passes query-index options to workers and flags missing indexes', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-search-pool-'))
+  try {
+    const indexDir = join(directory, 'index')
+    const indexedJob = { index: 0, ...writeLog(directory, 'indexed', [titleEvent('Indexed title', 0), userEvent('needle indexed', 1)]) }
+    buildLogIndex(indexedJob.path, { indexDir, blockBytes: 128 })
+    const created = []
+    const state = { terminations: 0 }
+    const results = await scanInWorkers([indexedJob], {
+      concurrency: 1,
+      mode: 'user_input',
+      pattern: 'needle',
+      caseSensitive: false,
+      maxMatches: 10,
+      indexDir,
+      indexBuild: 'never',
+      indexMinBytes: 0,
+      createWorker: trackedWorkerFactory(created, state)
+    })
+    assert.equal(state.terminations, 0)
+    assert.equal(results.get(0).count, 1)
+    assert.equal(results.get(0).title, 'Indexed title')
+    assert.equal(results.get(0).indexPending, undefined)
+
+    const missingJob = { index: 0, ...writeLog(directory, 'missing-index', [userEvent('needle pending index', 0)]) }
+    const pending = await scanInWorkers([missingJob], {
+      concurrency: 1,
+      mode: 'user_input',
+      pattern: 'needle',
+      caseSensitive: false,
+      maxMatches: 10,
+      indexDir,
+      indexBuild: 'background',
+      indexMinBytes: 0,
+      createWorker: trackedWorkerFactory([], { terminations: 0 })
+    })
+    assert.equal(pending.get(0).count, 1)
+    assert.equal(pending.get(0).indexPending, true, 'the worker asks the Host to build the missing index')
+    assert.equal(existsSync(indexFilePath(indexDir, missingJob.path)), false, 'workers never write index files themselves')
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('search pool scans with a fresh index inside a 64 MB worker heap', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-search-pool-'))
+  try {
+    let seed = 0x1234567
+    const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/'
+    const randomText = (length) => {
+      let text = ''
+      for (let index = 0; index < length; index += 1) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+        text += alphabet[seed >>> 26]
+      }
+      return text
+    }
+    const events = [titleEvent('old indexed title', 0)]
+    for (let seq = 1; seq <= 300; seq += 1) {
+      const prefix = seq === 1 || seq === 300 ? 'needleIndexedLarge ' : ''
+      events.push(userEvent(prefix + randomText(1500), seq))
+    }
+    events.push(titleEvent('new indexed title', 301))
+    const job = { index: 0, ...writeLog(directory, 'indexed-large', events) }
+    const indexDir = join(directory, 'index')
+    buildLogIndex(job.path, { indexDir })
+    const results = await scanInWorkers([job], {
+      concurrency: 1,
+      mode: 'user_input',
+      pattern: 'needleIndexedLarge',
+      caseSensitive: false,
+      maxMatches: 10,
+      indexDir,
+      indexBuild: 'never',
+      indexMinBytes: 0,
+      workerResourceLimits: { maxOldGenerationSizeMb: 64 },
+      createWorker: trackedWorkerFactory([], { terminations: 0 })
+    })
+    const result = results.get(0)
+    assert.ok(result)
+    assert.equal(result.error, undefined)
+    assert.equal(result.title, 'new indexed title')
+    assert.equal(result.count, 2)
+    assert.deepEqual(result.matches.map((match) => match.seq), [1, 300])
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }

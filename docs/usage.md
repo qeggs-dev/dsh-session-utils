@@ -372,6 +372,8 @@ assistantMessages / userMessages / toolCalls / toolResults / textChars）、`eve
 
 **管理面板搜索框**：侧栏「会话工具」的搜索页用同一个只读核心（`runSessionSearch`），可选全部 8 种范围与工作区范围，每次最多显示前 50 条匹配，详情与 UI 接口见 [panel.md](panel.md)。
 
+**轻量查询索引（默认字面搜索）**：冷磁盘会话的日志若位于 profile 的 `search-index/` 且已有新鲜索引，字面搜索先用按 zstd 帧对齐的压缩块目录（`modeMask` + 自适应字符 bigram/trigram Bloom）粗筛候选块，再只解压并解析候选块做精确校验与 `snippet`；结果与无索引扫描逐条一致。索引只保存块偏移/行边界/模式位/Bloom/标题时间线与原始批次边界，不复制原始内容；支持追加增量更新、无换行尾部重排、重写/截断失效重建。索引缺失/失效/损坏/候选比例过高时自动回退原始流式扫描，Host 会把缺失或失效的冷日志交给后台 worker 构建，首次查询不会同步阻塞在建索引上。默认覆盖 256 KB–256 MB 的冷日志，缓存上限 256 MB；live 会话仍走内存事件扫描，远端 `ssh-dshcli` 暂不建远端索引；`regex: true` 只在已有新鲜索引时按 `modeMask` 跳过无关块，否则回退全量扫描。设计、格式与边界详见 [search-index.md](search-index.md)。
+
 **并行扫描与流式读取**：冷会话如果 persistence 给了日志文件路径（`snapshot.location.path`），整条链路（读文件 → zstd 解帧 → JSONL 解析 → 分桶 → 正则匹配）都放进 worker 线程，默认并发 = `min(CPU 可用核心数, 8)`（可用 `concurrency` 调高到 16）；worker 按压缩日志大小均衡分片，每个 worker 的旧生代堆上限为 128 MB，任何 worker 失败时其未完成会话由主线程继续处理（仍按流式扫描，不把整份日志读成事件数组）。live 会话始终走主线程的内存快照，同样惰性逐事件投影。结果里的 `durationMs` 是扫描耗时、`workers` 是实际由 worker 处理的会话数。
 
 **低内存设计**：日志是拼接的 zstd 帧（每次追加可能只有几百字节），逐帧调用解压开销很大，整份解压成字符串再 `JSON.parse` 成大数组又会在大日志上耗尽堆内存。因此扫描按多个完整帧组成有界批次（≤ 512 KB 压缩字节且 ≤ 2048 帧）调用一次 `zstdDecompressSync`，逐批解析与匹配后立即释放；解析前按 `mode` 与 `session/title` 的 `"type"` 字段做行级过滤，只对可能相关的事件 `JSON.parse`（`session_log` 需要全部事件，仍逐批处理）。内存只与「单个压缩文件 + 一个批次」相关，不随解压后日志大小增长；命中达到会话/全局预算时在批次与文本块之间检查并立即停止，不再解压后续帧。`session/title` 始终被读取用于结果标题，但 Host 会优先采用会话列表里的当前标题投影。

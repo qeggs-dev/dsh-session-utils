@@ -24,7 +24,7 @@ import { parentPort, workerData } from 'node:worker_threads'
 
 import { scanLogFile } from './search-log.js'
 
-const { jobs, mode, pattern, regex, caseSensitive, maxMatches, control } = workerData
+const { jobs, mode, pattern, regex, caseSensitive, maxMatches, control, indexDir, indexMinBytes, indexMaxLogBytes, indexBlockBytes, indexMaxCacheBytes, indexBuild } = workerData
 const stopView = control instanceof SharedArrayBuffer ? new Int32Array(control) : undefined
 const stopRequested = () => stopView !== undefined && Atomics.load(stopView, 0) !== 0
 
@@ -35,13 +35,28 @@ for (const job of jobs) {
     break
   }
   try {
+    let indexPending = false
+    const indexOptions = typeof indexDir === 'string' && indexDir !== ''
+      ? {
+          indexDir,
+          indexBuild: indexBuild === 'sync' ? 'sync' : indexBuild === 'never' ? 'never' : 'background',
+          ...(Number.isFinite(indexMinBytes) ? { indexMinBytes } : {}),
+          ...(Number.isFinite(indexMaxLogBytes) ? { indexMaxLogBytes } : {}),
+          ...(Number.isFinite(indexBlockBytes) ? { indexBlockBytes } : {}),
+          ...(Number.isFinite(indexMaxCacheBytes) ? { indexMaxCacheBytes } : {}),
+          onIndexPending: () => {
+            indexPending = true
+          }
+        }
+      : {}
     const result = scanLogFile(job.path, {
       mode,
       pattern,
       regex: regex === true,
       caseSensitive: caseSensitive === true,
       maxMatches,
-      shouldStop: stopRequested
+      shouldStop: stopRequested,
+      ...indexOptions
     })
     if (result.aborted) {
       aborted = true
@@ -51,6 +66,7 @@ for (const job of jobs) {
       type: 'session',
       result: {
         index: job.index,
+        ...(indexPending ? { indexPending: true } : {}),
         ...(result.title === undefined ? {} : { title: result.title }),
         count: result.count,
         matches: result.matches

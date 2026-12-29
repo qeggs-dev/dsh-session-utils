@@ -54,6 +54,14 @@ import { effortState } from './reasoning-effort.js'
 import { copyModelSelection, normalizeModelRequest, planModelSelection, sameModelSelection } from './model-settings.js'
 import { compactionErrorMessage, summarizeCompaction } from './compaction.js'
 import { scanInWorkers } from './search-pool.js'
+import {
+  SEARCH_INDEX_BLOCK_BYTES,
+  SEARCH_INDEX_DIR_NAME,
+  SEARCH_INDEX_MAX_CACHE_BYTES,
+  SEARCH_INDEX_MAX_LOG_BYTES,
+  SEARCH_INDEX_MIN_LOG_BYTES,
+  requestBackgroundIndexBuild
+} from './search-index.js'
 import { activeScheduleSummaries, movedWorkspaceOrder, pendingInteractionKind, readingFlags, reusableBlankId } from './manager.js'
 import { CONCEPT_SKILLS, INITIAL_PROMPT, conceptSkillIndex } from './concepts.js'
 import { SSH_DSHCLI_NAMESPACE, createSshDshcliProvider, normalizeSshDshcliConfig, validateSshDshcliConfig } from './ssh-dshcli.js'
@@ -806,6 +814,22 @@ export function apply(ctx, config = {}) {
   function requiresApproval(toolName) {
     if (approvalOverrides.has(toolName)) return approvalOverrides.get(toolName) === true
     return WRITE_TOOLS.includes(toolName)
+  }
+
+  /** Directory holding the lightweight session-search query index (resolved once). */
+  let searchIndexDirectoryPromise
+  function searchIndexDirectory() {
+    if (searchIndexDirectoryPromise === undefined) {
+      searchIndexDirectoryPromise = (async () => {
+        try {
+          const directory = await profileDirectory()
+          return typeof directory === 'string' && directory !== '' ? join(directory, SEARCH_INDEX_DIR_NAME) : undefined
+        } catch {
+          return undefined
+        }
+      })()
+    }
+    return searchIndexDirectoryPromise
   }
 
   /** Resolve the profile directory that holds the settings file. */
@@ -4657,6 +4681,7 @@ export function apply(ctx, config = {}) {
       '扫描默认按本机 CPU 可用核心数并行读取与匹配（concurrency 可调），结果按会话分组（树形：先会话标题 + id，再它下面的匹配），' +
       '`limit` 只限制返回的条目数；`max_scan` 是最大扫描预算（默认 500，0 = 不限），' +
       '达到预算就停止扫描并返回（此时 `total` 是停止前已找到的数量，`stoppedEarly=true`）。' +
+      '默认字面搜索在已有轻量查询索引时按帧对齐块粗筛候选并只回读命中块精确校验，索引缺失/失效自动回退原扫描并在后台构建；regex: true 不使用字面 Bloom。' +
       '只读工具，不需要授权。',
     parameters: {
       type: 'object',
@@ -4854,6 +4879,18 @@ export function apply(ctx, config = {}) {
       let foundCount = 0
       let stoppedEarly = false
       const shouldStop = () => budget !== Infinity && foundCount >= budget
+      const indexDir = await searchIndexDirectory()
+      const pendingIndexPaths = new Set()
+      const indexOptions = indexDir === undefined
+        ? {}
+        : {
+            indexDir,
+            indexBuild: 'background',
+            indexMinBytes: SEARCH_INDEX_MIN_LOG_BYTES,
+            indexMaxLogBytes: SEARCH_INDEX_MAX_LOG_BYTES,
+            indexBlockBytes: SEARCH_INDEX_BLOCK_BYTES,
+            indexMaxCacheBytes: SEARCH_INDEX_MAX_CACHE_BYTES
+          }
 
       const locations = await Promise.all(scanned.map(async (summary) => {
         if (ctx.sessions.get(summary.sessionId) !== undefined) return undefined
@@ -4874,7 +4911,11 @@ export function apply(ctx, config = {}) {
           caseSensitive: input.case_sensitive === true,
           maxMatches: sessionCap,
           signal,
+          ...indexOptions,
           onResult: (result) => {
+            if (result.indexPending === true && locations[result.index] !== undefined) {
+              pendingIndexPaths.add(locations[result.index].path)
+            }
             perSession[result.index] = result
             if (typeof result.count === 'number') foundCount += result.count
             if (shouldStop()) stoppedEarly = true
@@ -4911,7 +4952,9 @@ export function apply(ctx, config = {}) {
                 regex: regexMode,
                 caseSensitive: input.case_sensitive === true,
                 maxMatches: sessionCap,
-                shouldStop
+                shouldStop,
+                ...indexOptions,
+                ...(indexDir === undefined ? {} : { onIndexPending: () => pendingIndexPaths.add(location.path) })
               })
               if (result.aborted) {
                 stoppedEarly = true
@@ -4975,6 +5018,17 @@ export function apply(ctx, config = {}) {
       await Promise.all(
         Array.from({ length: Math.max(1, Math.min(concurrency, scanned.length)) }, () => scanOne())
       )
+      if (pendingIndexPaths.size > 0 && indexDir !== undefined) {
+        try {
+          requestBackgroundIndexBuild([...pendingIndexPaths], {
+            indexDir,
+            blockBytes: SEARCH_INDEX_BLOCK_BYTES,
+            maxCacheBytes: SEARCH_INDEX_MAX_CACHE_BYTES
+          })
+        } catch {
+          // Index building is best-effort; scans already returned correct results.
+        }
+      }
 
       // Merge in scan order so the slice stays deterministic.
       const nodes = []

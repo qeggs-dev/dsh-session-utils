@@ -3264,3 +3264,237 @@ test('apiStream parses SSE frames across chunk boundaries and rejects error fram
   mode = 'http-error'
   await assert.rejects(() => ui.apiStream(ui.UI_SEARCH_STREAM_URL, { pattern: 'bad' }), /bad stream request/)
 })
+
+
+test('createPanelActions prechecks installation directories and retries only with explicit acceptance', async () => {
+  const { ui } = await loadClient()
+  const calls = []
+  const snapshot = { items: [{ workspaceId: 'ws-old', title: 'Old', path: '/install/old' }] }
+  const workspaces = {
+    list: { getSnapshot: () => snapshot },
+    async insideInstallationDirectory(path) {
+      calls.push(['inside', path])
+      return path === '/install/new' || path === '/install/old'
+    },
+    async create(input) {
+      calls.push(['create', input])
+      if (input.path === '/install/reject' && input.acceptInstallationDirectory !== true) {
+        throw Object.assign(new Error('workspace create failed: workspace/installation-directory'), {
+          rpcError: {
+            code: 'workspace/installation-directory',
+            message: '"/install/reject" is inside the installation directory, which an application update replaces',
+            details: { path: '/install/reject' }
+          }
+        })
+      }
+      if (input.path === '/install/new' || input.path === '/install/reject') {
+        const name = input.path.split('/').pop()
+        const created = { workspaceId: 'ws-' + name, title: name, path: input.path }
+        snapshot.items = [created, ...snapshot.items]
+        return created
+      }
+      return snapshot.items.find((row) => row.path === input.path) ?? snapshot.items[0]
+    },
+    async rename(id, title) {
+      calls.push(['rename', id, title])
+      const found = snapshot.items.find((row) => row.workspaceId === id)
+      if (found !== undefined) found.title = title
+      return { workspaceId: id, title, path: found?.path ?? '/install/new' }
+    }
+  }
+  const actions = ui.createPanelActions(workspaces, () => true, async () => ({ ok: true }))
+
+  // Both the official WorkspaceCreateError shape and the preflight error shape carry code + details.path.
+  const rpcInfo = ui.uiInstallationDirectoryError({
+    rpcError: { code: 'workspace/installation-directory', message: 'risk', details: { path: '/install/x' } }
+  })
+  assert.equal(rpcInfo.code, 'workspace/installation-directory')
+  assert.equal(rpcInfo.path, '/install/x')
+  assert.equal(rpcInfo.message, 'risk')
+  const directInfo = ui.uiInstallationDirectoryError({
+    code: 'workspace/installation-directory', message: 'precheck', details: { path: '/install/y' }
+  })
+  assert.equal(directInfo.path, '/install/y')
+  assert.equal(ui.uiInstallationDirectoryError({ rpcError: { code: 'workspace/invalid-path', message: 'other' } }), null)
+  assert.equal(ui.uiInstallationDirectoryError(new Error('plain')), null)
+  assert.equal(ui.uiInstallationDirectoryError(null), null)
+
+  // New Host feature-detect: insideInstallationDirectory answers before workspaces.create is called.
+  await assert.rejects(
+    () => actions.createWorkspace({ path: '  /install/new  ', title: '  New Title  ' }),
+    (failure) => {
+      const info = ui.uiInstallationDirectoryError(failure)
+      assert.ok(info)
+      assert.equal(info.code, 'workspace/installation-directory')
+      assert.equal(info.path, '/install/new')
+      return true
+    }
+  )
+  assert.deepEqual(plain(calls), [['inside', '/install/new']], 'precheck refuses without calling workspaces.create')
+
+  // Acceptance skips the precheck, creates with the controller flag, and still applies the title only to a new workspace.
+  const accepted = await actions.createWorkspace({ path: '  /install/new  ', title: '  New Title  ', acceptInstallationDirectory: true })
+  assert.equal(accepted.created, true)
+  assert.equal(accepted.titleApplied, true)
+  assert.equal(accepted.workspace.title, 'New Title')
+  assert.deepEqual(plain(calls.slice(1)), [
+    ['create', { path: '/install/new', acceptInstallationDirectory: true }],
+    ['rename', 'ws-new', 'New Title']
+  ])
+
+  // Already registered folders inside the installation directory skip the precheck and are never renamed.
+  const existing = await actions.createWorkspace({ path: '/install/old', title: 'Should not rename' })
+  assert.equal(existing.created, false)
+  assert.equal(existing.titleApplied, false)
+  assert.deepEqual(plain(calls.at(-1)), ['create', { path: '/install/old' }])
+  assert.equal(calls.filter((call) => call[0] === 'rename').length, 1)
+  assert.equal(calls.some((call) => call[0] === 'inside' && call[1] === '/install/old'), false, 'known folders do not trigger the precheck')
+
+  // A Host refusal for a path not answered by the precheck surfaces the official rpcError code and is retried with acceptance.
+  await assert.rejects(
+    () => actions.createWorkspace({ path: '/install/reject' }),
+    (failure) => ui.uiInstallationDirectoryError(failure)?.path === '/install/reject'
+  )
+  assert.deepEqual(plain(calls.slice(-2)), [
+    ['inside', '/install/reject'],
+    ['create', { path: '/install/reject' }]
+  ])
+  const retried = await actions.createWorkspace({ path: '/install/reject', acceptInstallationDirectory: true })
+  assert.equal(retried.created, true)
+  assert.deepEqual(
+    plain(calls.filter((call) => call[0] === 'create' && call[1].path === '/install/reject').map((call) => call[1])),
+    [{ path: '/install/reject' }, { path: '/install/reject', acceptInstallationDirectory: true }]
+  )
+
+  // Old Host without insideInstallationDirectory falls back to the plain create request.
+  const legacyCalls = []
+  const legacyActions = ui.createPanelActions({
+    list: { getSnapshot: () => ({ items: [] }) },
+    async create(input) {
+      legacyCalls.push(['create', input])
+      return { workspaceId: 'ws-legacy', title: 'Legacy', path: input.path }
+    }
+  }, () => true, async () => ({ ok: true }))
+  const legacy = await legacyActions.createWorkspace({ path: '/plain' })
+  assert.equal(legacy.created, true)
+  assert.deepEqual(plain(legacyCalls), [['create', { path: '/plain' }]], 'missing feature keeps the old request shape')
+})
+
+test('WorkspacesView warns on installation-directory rejection and retries only after confirmation', async () => {
+  const { ui, reactRuntime } = await loadClient()
+  const calls = []
+  const installationError = () => Object.assign(new Error('workspace create failed: workspace/installation-directory'), {
+    rpcError: {
+      code: 'workspace/installation-directory',
+      message: '"/install/app" is inside the installation directory, which an application update replaces',
+      details: { path: '/install/app' }
+    }
+  })
+  const actions = {
+    async createWorkspace(input) {
+      calls.push(plain(input))
+      if (input.acceptInstallationDirectory !== true) throw installationError()
+      return { created: true, titleApplied: true, workspace: { workspaceId: 'ws-new', title: 'Risk Title', path: input.path } }
+    }
+  }
+  const snapshot = { items: [{ workspaceId: 'ws-a', title: 'Alpha', path: '/alpha', sessionIds: [] }], archivedSessionIds: [], state: 'ready', error: null }
+  const instance = mount(ui.WorkspacesView, { t: undefined, snapshot, actions, canCreate: true, useWorkspaceAccess: () => true, onNotice: () => {} }, reactRuntime)
+  let tree = instance.rerender()
+  let inputs = all(tree, (node) => node.type === 'input')
+  inputs[0].props.onChange({ target: { value: '  /install/app  ' } })
+  tree = instance.rerender()
+  all(tree, (node) => node.type === 'input')[1].props.onChange({ target: { value: '  Risk Title  ' } })
+  tree = instance.rerender()
+  all(tree, (node) => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  await flush()
+  tree = instance.rerender()
+
+  assert.deepEqual(plain(calls), [{ path: '/install/app', title: '  Risk Title  ' }], 'the first attempt sends no acceptance flag')
+  let confirmCard = all(tree, (node) => node.props?.['data-su-installation-confirm'] === 'true')[0]
+  assert.ok(confirmCard, 'installation-directory warning is shown')
+  const warning = textOf(confirmCard)
+  assert.match(warning, /安装目录内/)
+  assert.match(warning, /应用更新会整体替换该目录/)
+  assert.match(warning, /\/install\/app/)
+  assert.match(warning, /仍要添加/)
+  assert.equal(textOf(tree).includes('已添加工作区'), false, 'no workspace is reported before confirmation')
+
+  // Cancel dismisses the warning without retrying.
+  const cancelButton = all(confirmCard, (node) => node.type === 'button' && textOf(node).trim() === '取消')[0]
+  assert.ok(cancelButton)
+  cancelButton.props.onClick()
+  tree = instance.rerender()
+  assert.equal(all(tree, (node) => node.props?.['data-su-installation-confirm'] === 'true').length, 0)
+  assert.equal(calls.length, 1)
+
+  // Resubmitting and confirming retries with acceptInstallationDirectory: true.
+  all(tree, (node) => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  await flush()
+  tree = instance.rerender()
+  confirmCard = all(tree, (node) => node.props?.['data-su-installation-confirm'] === 'true')[0]
+  const confirmButton = all(confirmCard, (node) => node.type === 'button' && textOf(node).trim() === '仍要添加')[0]
+  assert.ok(confirmButton)
+  confirmButton.props.onClick()
+  await flush()
+  tree = instance.rerender()
+  assert.deepEqual(plain(calls), [
+    { path: '/install/app', title: '  Risk Title  ' },
+    { path: '/install/app', title: '  Risk Title  ' },
+    { path: '/install/app', title: '  Risk Title  ', acceptInstallationDirectory: true }
+  ])
+  assert.match(textOf(tree), /已添加工作区「Risk Title」。/)
+  assert.equal(all(tree, (node) => node.props?.['data-su-installation-confirm'] === 'true').length, 0)
+  inputs = all(tree, (node) => node.type === 'input')
+  assert.equal(inputs[0].props.value, '', 'path clears after the accepted create')
+  assert.equal(inputs[1].props.value, '', 'title clears after the accepted create')
+
+  // Editing the path dismisses a stale warning without creating anything.
+  calls.length = 0
+  inputs[0].props.onChange({ target: { value: '/install/app' } })
+  tree = instance.rerender()
+  all(tree, (node) => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  await flush()
+  tree = instance.rerender()
+  assert.equal(all(tree, (node) => node.props?.['data-su-installation-confirm'] === 'true').length, 1)
+  assert.equal(calls.length, 1)
+  all(tree, (node) => node.type === 'input')[0].props.onChange({ target: { value: '/install/other' } })
+  tree = instance.rerender()
+  assert.equal(all(tree, (node) => node.props?.['data-su-installation-confirm'] === 'true').length, 0, 'editing the path clears the warning')
+  assert.equal(calls.length, 1)
+  instance.unmount()
+
+  // Tool approval happens first; the installation warning appears only after the approval-gated attempt runs.
+  const gatedCalls = []
+  const gatedActions = {
+    async createWorkspace(input) {
+      gatedCalls.push(plain(input))
+      if (input.acceptInstallationDirectory !== true) throw installationError()
+      return { created: true, titleApplied: false, workspace: { workspaceId: 'ws-gated', title: 'app', path: input.path } }
+    }
+  }
+  const capabilities = { ok: true, features: { 'panel.workspace.create': { available: true, approval: true, tool: 'workspace_create' } } }
+  const gated = mount(ui.WorkspacesView, {
+    t: undefined, snapshot, actions: gatedActions, canCreate: true, useWorkspaceAccess: () => true, onNotice: () => {}, capabilities
+  }, reactRuntime)
+  tree = gated.rerender()
+  all(tree, (node) => node.type === 'input')[0].props.onChange({ target: { value: '/install/app' } })
+  tree = gated.rerender()
+  all(tree, (node) => node.type === 'form')[0].props.onSubmit({ preventDefault() {} })
+  tree = gated.rerender()
+  assert.equal(gatedCalls.length, 0, 'the first submit asks for tool approval')
+  let prompt = all(tree, (node) => node.type === ui.UiApprovalPrompt && node.props.feature === 'panel.workspace.create')[0]
+  assert.ok(prompt)
+  prompt.props.onConfirm()
+  await flush()
+  tree = gated.rerender()
+  assert.equal(gatedCalls.length, 1, 'the approved attempt reaches the Host and is refused')
+  const gatedCard = all(tree, (node) => node.props?.['data-su-installation-confirm'] === 'true')[0]
+  assert.ok(gatedCard, 'the risk warning follows the tool-approval confirmation')
+  const gatedConfirm = all(gatedCard, (node) => node.type === 'button' && textOf(node).trim() === '仍要添加')[0]
+  gatedConfirm.props.onClick()
+  await flush()
+  tree = gated.rerender()
+  assert.equal(gatedCalls.length, 2)
+  assert.equal(gatedCalls[1].acceptInstallationDirectory, true)
+  gated.unmount()
+})

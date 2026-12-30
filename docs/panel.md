@@ -7,14 +7,14 @@
 ## 工作区
 
 - 按 Host 注册表顺序列出所有工作区：标题、主目录路径、未归档会话数。
-- **添加工作区**：输入本机已存在目录的绝对路径与可选显示标题。已注册的路径直接复用（`WorkspaceCommand.create` 的幂等结果），不会重命名已有工作区；只有新建的工作区才应用标题。
+- **添加工作区**：输入本机已存在目录的绝对路径与可选显示标题。已注册的路径直接复用（`WorkspaceCommand.create` 的幂等结果），不会重命名已有工作区；只有新建的工作区才应用标题。`DSH 0.4.1-alpha.1` 起，若 Host 配置了 `installationDirectory`（Windows 安装版 desktop profile），位于该安装目录内且尚未注册的目录会被 `workspace/create` 以 `workspace/installation-directory` 拒绝（`WorkspaceCreateError.rpcError.code`，`rpcError.details.path` 为目录路径）：面板捕获后显示风险确认卡片，明确提示「该目录位于 DSH 安装目录内，应用更新会整体替换该目录，其中的文件可能被删除」，在用户点击 **仍要添加** 之前不会再次调用创建；点击取消、修改目录或标题会清除提示。确认后以 `{ path, acceptInstallationDirectory: true }` 重试。创建前若 `ctx.workspaces.insideInstallationDirectory` 可用，会提前探测并直接进入同一确认；探测失败、路径未预检命中或旧 Host 没有该方法时仍走创建 RPC 的错误识别，旧 Host 保持原来的 `{ path }` 请求。快照中已注册的路径跳过预检，也不触发确认，既有标题语义不变。
 - **新建会话**：调用 `ctx.uiWorkspace.startSession(workspaceId)` 打开该工作区的空白会话，与侧栏新建按钮同一条路径；需要该工作区上的 `session/create`。
 - **重命名**：行内编辑，非空白；允许与其他工作区同名（DSH 0.4）。Enter 保存、Escape 取消；空白标题留在行内报错，不发请求。
 - **拖动排序与菜单**：每行左侧有点阵拖拽手柄，按住手柄拖到另一行可在其上半区（之前）或下半区（之后）插入，通过 `ctx.workspaces.insertBefore(id, beforeId)` 持久化工作区顺序；拖到原位置不调用接口。右侧三点按钮展开主题化菜单，包含 **新建会话 / 重命名 / 上移 / 下移 / 删除**（首尾方向禁用）。菜单与下拉均支持点击外部或 Escape 关闭，拖拽时显示前后插入线与拖动行降低透明度。
 - **归档全部会话**：右侧菜单还提供「归档全部会话」；行内确认后调用 `ctx.workspaces.archiveAllSessions(workspaceId)`，只归档该工作区中未归档的会话，遇到活动工作会整体拒绝并显示原因。
 - **删除**：先显示行内确认，明确只注销工作区、目录与会话日志均保留；确认后调用 `ctx.workspaces.delete(workspaceId)`。删除后属于原工作区的会话变为未分组。
 - 权限：创建表单由 `useRemoteAccess('workspace/create')` 门控；行内新建会话、重命名、排序、删除分别由 `useWorkspaceAccess(id, 'session/create' | 'workspace/rename' | 'workspace/insertBefore' | 'workspace/delete')` 门控。
-- 所有写操作走 DSH 官方 Workspace Controller，因此侧栏、其他窗口和本面板会同步更新；失败时显示 Host 返回的可读消息，不吞异常。
+- 所有写操作走 DSH 官方 Workspace Controller，因此侧栏、其他窗口和本面板会同步更新；失败时显示 Host 返回的可读消息，不吞异常（安装目录拒绝在确认前被转化为风险确认，其他失败仍显示可读错误）。
 
 ## 会话
 

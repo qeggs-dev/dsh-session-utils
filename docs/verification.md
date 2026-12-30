@@ -10,6 +10,7 @@
   `pinned: true`；`session_unarchive` 后已归档会话回到列表原位（不恢复置顶）；
   `workspace_archive_sessions` 只归档该工作区未归档成员，遇到活跃成员整体拒绝；
   `session_archive` 遇到残留活动会报错并列出活动，只有 `stop_activity: true` 才停止并归档。
+- **DSH 0.4.1-alpha.1 安装目录约束（升级后待实机验证）**：在 Windows 安装版 desktop profile（Host 配置了 `installationDirectory`）上升级并重启后验证：在管理面板输出安装目录内的临时目录，**不**带确认直接提交时，若 Host 先返回 `workspace/installation-directory`，界面显示风险文案与「仍要添加/取消」；点取消不创建，点「仍要添加」会带 `acceptInstallationDirectory: true` 成功创建（新目录应用标题；已注册目录复用且不改名）。若 `insideInstallationDirectory` 预检命中，则不产生首次失败的创建请求，直接出现同一确认。编辑目录/标题会清除旧确认。另验证旧 Host（当前 0.4.0-rc.1 没有该方法/错误码）行为不变；Host 端当前错误码形状以官方 `WorkspaceCreateError.rpcError.code` / `details.path` 为准，实机上确认一次。升级后也回归 `workspace_update_environment` 工具（它直接走注册表 API，不经过控制器的安装目录校验）。
 - 工作区生命周期（用临时目录验证，不拿真实项目试删）：`workspace_create` 后新工作区出现在
   `workspace_list` 最前；`workspace_rename` 后标题更新且允许与其他工作区同名（id 仍唯一）；`workspace_move` 调整顺序；
   `workspace_delete` 只移除注册项，目录与会话日志仍在。

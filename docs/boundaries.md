@@ -25,6 +25,7 @@
 - `session_create` 的空白会话复用需要显式 `reuse_blank: true`，只对已注册工作区按管理器规则选
   “列表首个满足条件的空白会话”（未归档、属于该工作区、cwd 等于工作区默认环境主目录、preset 兼容）；默认仍然总是新建。
   Host 若判定不可复用会新建并返回另一个 id，结果 `reused: false`。
+- DSH 0.4.1-alpha.1 的安装目录约束（`installationDirectory` 仅 Windows 安装版 desktop profile 配置）：Workspace Controller 的 `workspace/create` 拒绝位于安装目录内且尚未注册的目录，错误形状为 `WorkspaceCreateError`，其中 `rpcError.code === 'workspace/installation-directory'`、`rpcError.details.path` 为目录路径；`workspace/updateEnvironment` 对新增的安装目录内目录同样拒绝。Session Utils 管理面板在 `createPanelActions` 中 feature-detect `typeof workspaces.insideInstallationDirectory === 'function'` 做创建前预检（已注册路径跳过，失败静默回退），并在 `WorkspacesView` 捕获拒绝后展示风险确认；只有用户确认后才携带 `acceptInstallationDirectory: true` 重试，确认前不重试、不创建。旧 Host 缺少新方法时保持 `{ path }` 原请求，完全回退现有流程。Session Utils 没有 `workspaces.updateEnvironment` 调用点；Host 工具 `workspace_create` / `workspace_update_environment` 仍直接调用 `workspaceRegistry`（不经过控制器命令层的安装目录校验，也没有该确认参数）。
 - 工作区生命周期工具只操作注册表：`workspace_delete` 保留目录、会话日志与历史（会话变为无工作区归属，
   重新创建会得到新的工作区 id）；`workspace_rename` 要求标题非空白，但 DSH 0.4 允许与其他工作区同名（按 id 精确寻址；同名或共享主目录时按名称/路径解析取注册表顺序第一个）；`workspace_move` 调整的是
   持久工作区顺序（DOM insertBefore 语义），不会改变管理器里浏览器本地的临时视图状态。

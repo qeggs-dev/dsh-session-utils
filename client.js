@@ -732,6 +732,10 @@ window.__ModuleLoader__.load({
       'ui.workspaces.exists': '该目录已注册为工作区「{title}」。',
       'ui.workspaces.pathRequired': '请输入已存在目录的绝对路径。',
       'ui.workspaces.noPermissionCreate': '当前访问权限不允许添加工作区。',
+      'ui.workspaces.installationWarning': '目录「{path}」位于 DSH 安装目录内。应用更新会整体替换该目录，其中的文件可能被删除。仍要把它注册为工作区吗？',
+      'ui.workspaces.installationConfirm': '仍要添加',
+      'ui.workspaces.installationCancel': '取消',
+      'ui.workspaces.installationTitle': '安装目录内的工作区',
       'ui.workspaces.sessions': '{count} 个会话',
       'ui.workspaces.rename': '重命名',
       'ui.workspaces.save': '保存',
@@ -1045,6 +1049,10 @@ window.__ModuleLoader__.load({
       'ui.workspaces.exists': 'That folder is already registered as "{title}".',
       'ui.workspaces.pathRequired': 'Enter the absolute path of an existing folder.',
       'ui.workspaces.noPermissionCreate': 'Your current access does not allow adding workspaces.',
+      'ui.workspaces.installationWarning': 'Folder "{path}" is inside the DSH installation directory. Application updates replace that directory as a whole, which can delete files stored there. Register it as a workspace anyway?',
+      'ui.workspaces.installationConfirm': 'Add anyway',
+      'ui.workspaces.installationCancel': 'Cancel',
+      'ui.workspaces.installationTitle': 'Workspace inside installation directory',
       'ui.workspaces.sessions': '{count} sessions',
       'ui.workspaces.rename': 'Rename',
       'ui.workspaces.save': 'Save',
@@ -4022,6 +4030,29 @@ window.__ModuleLoader__.load({
       return String(error)
     }
 
+    /** Workspace Controller error code when a folder lies inside the application installation directory. */
+    const INSTALLATION_DIRECTORY_ERROR = 'workspace/installation-directory'
+
+    /**
+     * Recognize a Workspace Controller installation-directory refusal across
+     * client error shapes: the official WorkspaceCreateError carries rpcError
+     * with code and details.path; the preflight check below throws the same
+     * code/details fields directly.
+     *
+     * @param {unknown} failure - rejected create result.
+     * @returns {{ code: string, path: string, message: string } | null} structured refusal, or null for other failures.
+     */
+    function uiInstallationDirectoryError(failure) {
+      if (failure === null || typeof failure !== 'object') return null
+      const rpc = failure.rpcError !== null && typeof failure.rpcError === 'object' ? failure.rpcError : failure
+      if (rpc.code !== INSTALLATION_DIRECTORY_ERROR) return null
+      const details = rpc.details !== null && typeof rpc.details === 'object'
+        ? rpc.details
+        : (failure.details !== null && typeof failure.details === 'object' ? failure.details : {})
+      const path = typeof details.path === 'string' && details.path.length > 0 ? details.path : ''
+      return { code: INSTALLATION_DIRECTORY_ERROR, path, message: uiErrorMessage(failure) }
+    }
+
     /** Stable workspace id across DSH 0.4 (workspaceId) and older client views. */
     function uiWorkspaceId(workspace) {
       if (workspace === null || typeof workspace !== 'object') return ''
@@ -4041,8 +4072,35 @@ window.__ModuleLoader__.load({
         async createWorkspace(input) {
           const path = typeof input?.path === 'string' ? input.path.trim() : ''
           if (path.length === 0) throw new Error('path is required')
-          const before = new Set((workspaces.list.getSnapshot()?.items ?? []).map(uiWorkspaceId))
-          const created = await workspaces.create({ path })
+          const acceptInstallationDirectory = input?.acceptInstallationDirectory === true
+          const snapshotItems = workspaces.list.getSnapshot()?.items ?? []
+          const before = new Set(snapshotItems.map(uiWorkspaceId))
+          if (!acceptInstallationDirectory && typeof workspaces.insideInstallationDirectory === 'function') {
+            // DSH 0.4.1+ can answer before the create RPC. Skip already registered
+            // folders because the Host resolves them without the installation check.
+            const key = path.replace(/[\\/]+$/u, '').toLowerCase()
+            const known = Array.isArray(snapshotItems) && snapshotItems.some((workspace) => {
+              const candidate = typeof workspace?.path === 'string' ? workspace.path : ''
+              return candidate !== '' && candidate.replace(/[\\/]+$/u, '').toLowerCase() === key
+            })
+            let inside = false
+            if (!known) {
+              try {
+                inside = (await workspaces.insideInstallationDirectory(path)) === true
+              } catch {
+                inside = false
+              }
+            }
+            if (inside) {
+              const failure = new Error('"' + path + '" is inside the installation directory, which an application update replaces')
+              failure.code = INSTALLATION_DIRECTORY_ERROR
+              failure.details = { path }
+              throw failure
+            }
+          }
+          const created = await workspaces.create(acceptInstallationDirectory
+            ? { path, acceptInstallationDirectory: true }
+            : { path })
           const id = uiWorkspaceId(created)
           const wasNew = id !== '' && !before.has(id)
           const title = typeof input?.title === 'string' ? input.title.trim() : ''
@@ -4654,6 +4712,7 @@ window.__ModuleLoader__.load({
       const [drag, setDrag] = React.useState(null)
       const [movingId, setMovingId] = React.useState('')
       const [approvalRequest, setApprovalRequest] = React.useState(null)
+      const [installationConfirm, setInstallationConfirm] = React.useState(null)
       const [listApproved, setListApproved] = React.useState(false)
       const notify = (tone, text) => setNotice({ tone, text })
       const requestApproval = (featureId, tool, run) => setApprovalRequest({ featureId, tool, run })
@@ -4729,11 +4788,14 @@ window.__ModuleLoader__.load({
         setDrag(null)
         void commitDragMove(sourceId, targetId, half, false)
       }
-      const performCreate = async (absolutePath, titleValue) => {
+      const performCreate = async (absolutePath, titleValue, acceptInstallationDirectory = false) => {
         setBusy(true)
         setNotice(null)
+        setInstallationConfirm(null)
         try {
-          const result = await actions.createWorkspace({ path: absolutePath, title: titleValue })
+          const payload = { path: absolutePath, title: titleValue }
+          if (acceptInstallationDirectory) payload.acceptInstallationDirectory = true
+          const result = await actions.createWorkspace(payload)
           const workspaceTitle = String(result?.workspace?.title ?? '') || absolutePath
           if (result?.created === true) {
             setPath('')
@@ -4743,10 +4805,25 @@ window.__ModuleLoader__.load({
             notify('ok', t('ui.workspaces.exists', { title: workspaceTitle }))
           }
         } catch (failure) {
+          const installation = uiInstallationDirectoryError(failure)
+          if (installation !== null && !acceptInstallationDirectory) {
+            setInstallationConfirm({
+              path: absolutePath,
+              title: titleValue,
+              reportedPath: installation.path || absolutePath
+            })
+            return
+          }
           notify('error', t('ui.workspaces.failed', { message: uiErrorMessage(failure) }))
         } finally {
           setBusy(false)
         }
+      }
+      const confirmInstallation = () => {
+        if (installationConfirm === null || busy) return
+        const pending = installationConfirm
+        setInstallationConfirm(null)
+        void performCreate(pending.path, pending.title, true)
       }
       const create = () => {
         if (busy) return
@@ -4785,10 +4862,10 @@ window.__ModuleLoader__.load({
               h('div', { className: 'su-ui-form-row' },
                 h('label', { className: 'su-ui-field' },
                   h('span', null, t('ui.workspaces.pathLabel')),
-                  h('input', { type: 'text', className: 'su-ui-input', value: path, disabled: busy, placeholder: t('ui.workspaces.pathPlaceholder'), autoComplete: 'off', spellCheck: false, onChange: (event) => setPath(event.target.value) })),
+                  h('input', { type: 'text', className: 'su-ui-input', value: path, disabled: busy, placeholder: t('ui.workspaces.pathPlaceholder'), autoComplete: 'off', spellCheck: false, onChange: (event) => { setInstallationConfirm(null); setPath(event.target.value) } })),
                 h('label', { className: 'su-ui-field' },
                   h('span', null, t('ui.workspaces.titleLabel')),
-                  h('input', { type: 'text', className: 'su-ui-input', value: title, disabled: busy, placeholder: t('ui.workspaces.titlePlaceholder'), onChange: (event) => setTitle(event.target.value) })),
+                  h('input', { type: 'text', className: 'su-ui-input', value: title, disabled: busy, placeholder: t('ui.workspaces.titlePlaceholder'), onChange: (event) => { setInstallationConfirm(null); setTitle(event.target.value) } })),
                 h('button', { type: 'submit', className: 'su-ui-btn su-ui-btn-primary', disabled: busy }, busy ? t('ui.workspaces.adding') : t('ui.workspaces.add'))))
           : h('div', { className: 'su-ui-card' }, h('div', { className: 'su-ui-muted' }, canCreate ? t('ui.gate.unavailable', { tool: createCap.tool }) : t('ui.workspaces.noPermissionCreate'))),
         approvalRequest !== null ? h('div', { className: 'su-ui-card' }, h(UiApprovalPrompt, {
@@ -4799,6 +4876,15 @@ window.__ModuleLoader__.load({
           onConfirm: () => { const req = approvalRequest; setApprovalRequest(null); req.run() },
           onCancel: () => setApprovalRequest(null)
         })) : null,
+        installationConfirm !== null ? h('div', { className: 'su-ui-card su-ui-installation-confirm', 'data-su-installation-confirm': 'true' },
+          h('div', { className: 'su-ui-card-heading' },
+            h('span', { className: 'su-ui-icon-tile su-ui-icon-tile-sm', 'aria-hidden': true }, h(UiIconWorkspace)),
+            h('div', null,
+              h('h2', { className: 'su-ui-card-title' }, t('ui.workspaces.installationTitle')),
+              h('p', { className: 'su-ui-desc', role: 'alert' }, t('ui.workspaces.installationWarning', { path: installationConfirm.reportedPath })))),
+          h('div', { className: 'su-ui-confirm-actions' },
+            h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm su-ui-btn-primary', disabled: busy, onClick: confirmInstallation }, t('ui.workspaces.installationConfirm')),
+            h('button', { type: 'button', className: 'su-ui-btn su-ui-btn-sm', disabled: busy, onClick: () => setInstallationConfirm(null) }, t('ui.workspaces.installationCancel')))) : null,
         notice === null ? null : h('div', { className: 'su-ui-notice', 'data-tone': notice.tone, role: notice.tone === 'error' ? 'alert' : 'status' }, notice.text),
         h('div', { className: 'su-ui-card', 'aria-busy': loading ? 'true' : 'false' },
           h('div', { className: 'su-ui-card-head' },
@@ -6782,6 +6868,7 @@ window.__ModuleLoader__.load({
         SessionUtilsPanel,
         createPanelActions,
         uiErrorMessage,
+        uiInstallationDirectoryError,
         uiWorkspaceId,
         USAGE_ENTRY_ID,
         usageTotal,
